@@ -1,0 +1,118 @@
+{
+  "id": "sdxl_edit",
+  "name": "SDXL (Edit)",
+  "category": "Edit",
+  "description": "SDXL Lightning img2img · Edit strength dial",
+  "kind": "image",
+  "order": 14,
+  "enabled": true,
+  "requires_models": [
+    "checkpoints/sd_xl_base_1.0.safetensors",
+    "loras/sdxl_lightning_4step_lora.safetensors"
+  ],
+  "notes": "Strength: ~0.35 retouch, ~0.55 restyle, ~0.75 reinterpret. Crop near 1024² for speed.",
+  "input": {
+    "kind": "image",
+    "node": "45",
+    "input": "image"
+  },
+  "params": {
+    "prompt": {
+      "node": "6",
+      "input": "text"
+    },
+    "negative": {
+      "node": "7",
+      "input": "text"
+    },
+    "seed": {
+      "node": "3",
+      "input": "seed"
+    },
+    "steps": {
+      "node": "3",
+      "input": "steps"
+    },
+    "cfg": {
+      "node": "3",
+      "input": "cfg"
+    },
+    "denoise": {
+      "node": "3",
+      "input": "denoise"
+    },
+    "checkpoint": {
+      "node": "4",
+      "input": "ckpt_name"
+    },
+    "lora": {
+      "node": "10",
+      "input": "lora_name"
+    },
+    "filename_prefix": {
+      "node": "9",
+      "input": "filename_prefix"
+    }
+  },
+  "defaults": {
+    "checkpoint": "sd_xl_base_1.0.safetensors",
+    "lora": "sdxl_lightning_4step_lora.safetensors",
+    "steps": 5,
+    "cfg": 1.0,
+    "denoise": 0.55
+  },
+  "fields": [
+    {
+      "key": "checkpoint",
+      "label": "Checkpoint",
+      "type": "select",
+      "default": "sd_xl_base_1.0.safetensors",
+      "options": [
+        "sd_xl_base_1.0.safetensors"
+      ],
+      "advanced": true
+    },
+    {
+      "key": "denoise",
+      "label": "Edit strength",
+      "type": "float",
+      "default": 0.55,
+      "min": 0.1,
+      "max": 0.95,
+      "step": 0.05
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "int",
+      "default": 5,
+      "min": 2,
+      "max": 30,
+      "advanced": true
+    },
+    {
+      "key": "cfg",
+      "label": "CFG",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 10.0,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    }
+  ],
+  "lora_base": {
+    "node": "4",
+    "model_out": 0,
+    "clip_out": 1
+  }
+}

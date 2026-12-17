@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Outputs · Kiyora</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="/static/icon-512.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon-180.png">
+  <script src="/static/theme.js?v={{ asset_version }}"></script>
+  <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
+  <link rel="stylesheet" href="/static/outputs.css?v={{ asset_version }}">
+</head>
+<body class="outputs-page" data-mode="{{ mode }}" data-home-url="{{ home_url }}">
+  <header class="topbar">
+    <a class="brand" href="{{ home_url }}" title="Back to Kiyora">
+      <img class="logo" src="/static/brand/kiyora-mark.svg" alt="">
+      <span class="brand-name">Kiyora</span>
+      <span class="version">v{{ version }}</span>
+    </a>
+    <div class="mode-switch" role="group" aria-label="Local or Paid scope">
+      <a class="mode-option{{ ' active' if mode == 'local' else '' }}"
+         data-scope-mode="local"
+         href="{{ local_url }}" title="Local — this machine's GPU"
+         {%- if mode == 'local' %} aria-current="page"{% endif %}>Local</a>
+      {% if paid_available or mode == 'paid' %}
+      <a class="mode-option{{ ' active' if mode == 'paid' else '' }}"
+         data-scope-mode="paid"
+         href="{{ paid_url }}" title="Paid — remote GPU runs; metered backends draw from your pool"
+         {%- if mode == 'paid' %} aria-current="page"{% endif %}>
+        <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-paid"></use></svg>
+        Paid
+      </a>
+      {% else %}
+      <span class="mode-option disabled" aria-disabled="true"
+            title="Enable paid-gpu in backends.json, then restart Kiyora">
+        <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-paid"></use></svg>
+        Paid
+      </span>
+      {% endif %}
+    </div>
+    <div class="outputs-summary muted tiny" id="outputs-summary"
+         data-truncated="{{ '1' if truncated else '0' }}">
+      {{ cards|length }} job{{ "" if cards|length == 1 else "s" }}
+      · {{ file_count }} file{{ "" if file_count == 1 else "s" }}
+      {%- if truncated %} · latest 400{% endif %}
+    </div>
+    <div class="top-actions">
+      <a class="ghost small" href="{{ home_url }}">Back to Kiyora</a>
+    </div>
+  </header>
+
+  <main class="outputs-main">
+    <h1 class="sr-only">Outputs</h1>
+    <div class="outputs-tools">
+      <label class="outputs-search">
+        <span class="sr-only">Search this page</span>
+        <input type="search" id="outputs-filter" autocomplete="off"
+               placeholder="Search this page…" aria-label="Search outputs on this page">
+      </label>
+      <label class="outputs-filter">
+        <span class="sr-only">Folder</span>
+        <select id="outputs-folder" aria-label="Filter by folder">
+          <option value="__all__">All folders</option>
+        </select>
+      </label>
+      <label class="outputs-filter">
+        <span class="sr-only">Tag</span>
+        <select id="outputs-tag" aria-label="Filter by tag">
+          <option value="">All tags</option>
+        </select>
+      </label>
+      <button class="ghost small" id="outputs-trash-toggle" type="button"
+              aria-pressed="false">Show trash</button>
+      <span class="tiny muted" id="outputs-count"></span>
+    </div>
+
+    <div class="outputs-selection-tools">
+      <label class="check">
+        <input type="checkbox" id="outputs-select-page">
+        <span>Select visible</span>
+      </label>
+      <div class="outputs-bulk hidden" id="outputs-bulk"
+           role="group" aria-label="Selected output actions">
+        <span class="tiny muted" id="outputs-selected-count">0 selected</span>
+        <button class="ghost small" id="outputs-bulk-organize" type="button">Organize</button>
+        <button class="ghost small" id="outputs-bulk-trash" type="button">Move selected to trash</button>
+        <button class="ghost small" id="outputs-clear-selection" type="button">Clear</button>
+      </div>
+      <span class="tiny muted outputs-results-status" id="outputs-results-status"
+            role="status" aria-live="polite" tabindex="-1">Loading outputs…</span>
+    </div>
+
+    <div class="outputs-bulk-result hidden" id="outputs-bulk-result"
+         role="status" aria-live="polite" tabindex="-1"></div>
+
+    <section class="outputs-grid" id="outputs-grid">
+      {% if cards %}
+      {% for card in cards %}
+      <article class="output-card" data-files="{{ card.files|length }}"
+               data-search="{{ (card.title ~ ' ' ~ card.profile ~ ' ' ~ card.prompt ~ ' ' ~ card.files|map(attribute='name')|join(' '))|lower }}">
+        <a class="output-media" href="{{ card.job_url }}"
+           title="Open “{{ card.title }}” in the Kiyora result pane">
+          {% if card.thumb %}
+          <img src="{{ card.thumb }}" alt="" loading="lazy" onerror="this.remove()">
+          {% else %}
+          <span class="output-fallback">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-image"></use></svg>
+          </span>
+          {% endif %}
+          {% if card.video %}
+          <span class="output-play" aria-hidden="true">
+            <svg class="ui-icon"><use href="/static/icons.svg#icon-play"></use></svg>
+          </span>
+          {% endif %}
+          <span class="output-kind">{{ card.profile }}</span>
+        </a>
+        <div class="output-actions">
+          <a class="output-action" href="{{ card.files[0].download_url }}" download
+             title="Download" aria-label="Download">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14"/>
+            </svg>
+          </a>
+          <button class="output-action" type="button" data-folder="{{ card.id }}"
+                  title="Open output folder" aria-label="Open output folder">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>
+            </svg>
+          </button>
+        </div>
+        <div class="output-body">
+          <a class="output-title" href="{{ card.job_url }}"
+             title="{{ card.prompt or card.title }}">{{ card.title }}</a>
+          <div class="output-meta tiny muted">{{ card.when }}{% if card.files|length > 1 %} · {{ card.files|length }} files{% endif %}</div>
+          {% if card.files|length > 1 %}
+          <div class="output-files">
+            {% for file in card.files %}
+            <a href="{{ file.url }}" target="_blank" rel="noopener"
+               title="{{ file.name }}">{{ file.label }}</a>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </article>
+      {% endfor %}
+      {% endif %}
+    </section>
+    {% if not cards %}
+    <p class="muted" id="outputs-empty-fallback">
+      No outputs yet.
+      <a href="{{ home_url }}">
+        Generate something
+        <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-arrow-right"></use></svg>
+      </a>
+    </p>
+    {% endif %}
+    <p class="muted hidden" id="outputs-empty">No outputs yet.</p>
+
+    <nav class="outputs-pagination" aria-label="Outputs pages">
+      <button class="ghost small" id="outputs-page-previous" type="button">Previous</button>
+      <span class="tiny muted" id="outputs-page-label">0–0 of 0</span>
+      <button class="ghost small" id="outputs-page-next" type="button">Next</button>
+    </nav>
+  </main>
+
+  <dialog class="outputs-organize-dialog" id="outputs-organize-dialog"
+          aria-labelledby="outputs-organize-title">
+    <form id="outputs-organize-form">
+      <div class="modal-head">
+        <h2 id="outputs-organize-title">Organize outputs</h2>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Folder</span>
+          <input id="outputs-organize-folder" maxlength="80" autocomplete="off"
+                 placeholder="Leave blank for Unfiled">
+        </label>
+        <label class="field">
+          <span>Tags</span>
+          <input id="outputs-organize-tags" autocomplete="off"
+                 placeholder="portrait, hero">
+          <span class="tiny muted">Separate tags with commas. Up to 24 unique tags.</span>
+        </label>
+        <div class="field-error hidden" id="outputs-organize-error"
+             role="alert" tabindex="-1"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost" id="outputs-organize-cancel" type="button">Cancel</button>
+        <button class="primary" type="submit">Save organization</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/outputs.js?v={{ asset_version }}"></script>
+</body>
+</html>

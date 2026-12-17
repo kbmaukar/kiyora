@@ -1,0 +1,85 @@
+{
+  "contract": "kiyora-llm-runtime-v1",
+  "runtime_id": "macos-arm64-metal-qwen",
+  "states": {
+    "plan": ["provisionable", "ready", "blocked"],
+    "status": ["ready", "unavailable", "blocked"]
+  },
+  "pins": {
+    "server": {
+      "name": "llama.cpp",
+      "release": "b13368",
+      "revision": "7b923e60af99239b876f33c192b736623ab573cf",
+      "filename": "llama-b13368-bin-macos-arm64.tar.gz",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-macos-arm64.tar.gz",
+      "sha256": "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c",
+      "size_bytes": 17629551,
+      "archive_root": "llama-b13368",
+      "executable": "llama-b13368/llama-server"
+    },
+    "model": {
+      "name": "Qwen2.5-3B-Instruct-Q4_K_M",
+      "repository": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+      "revision": "7dabda4d13d513e3e842b20f0d435c732f172cbe",
+      "filename": "qwen2.5-3b-instruct-q4_k_m.gguf",
+      "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf",
+      "sha256": "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",
+      "size_bytes": 2104932768,
+      "expected_model_id": "qwen3"
+    },
+    "source_documents": [
+      "https://github.com/ggml-org/llama.cpp/releases/tag/b13368",
+      "https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/tools/server/README.md",
+      "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/tree/7dabda4d13d513e3e842b20f0d435c732f172cbe"
+    ]
+  },
+  "handoff": {
+    "scope": "tested serialization subsets from actual plan/status/launch methods",
+    "plan": "read-only; never creates files, starts a process or opens a transfer",
+    "provision": "explicit only; verifies staged server archive and model bytes before publication",
+    "start": "launches only an already-verified managed install; never downloads or provisions",
+    "launch": "public plan/launch handoff is a non-executable preview; start() alone builds and executes argv after integrity verification",
+    "external": "an explicitly configured endpoint is probed only and is never stopped or replaced",
+    "renderer_impact": "LLM failures do not mutate renderer state"
+  },
+  "serialized_subsets": {
+    "plan_provisionable": {
+      "contract": "kiyora-llm-runtime-v1",
+      "runtime_id": "macos-arm64-metal-qwen",
+      "state": "provisionable",
+      "actions": ["provision_managed"],
+      "existing_runtime": null,
+      "launch": null
+    },
+    "plan_ready_managed": {
+      "contract": "kiyora-llm-runtime-v1",
+      "runtime_id": "macos-arm64-metal-qwen",
+      "state": "ready",
+      "actions": ["start_managed"],
+      "launch": {
+        "mode": "managed",
+        "expected_model_id": "qwen3",
+        "host": "127.0.0.1",
+        "port": 8080,
+        "command": null,
+        "executable": false
+      }
+    },
+    "status_ready": {
+      "contract": "kiyora-llm-runtime-v1",
+      "runtime_id": "macos-arm64-metal-qwen",
+      "state": "ready",
+      "kind": "managed",
+      "completion_ready": true,
+      "renderer_impact": "none"
+    },
+    "status_unavailable": {
+      "contract": "kiyora-llm-runtime-v1",
+      "runtime_id": "macos-arm64-metal-qwen",
+      "state": "unavailable",
+      "kind": "managed",
+      "completion_ready": false,
+      "renderer_impact": "none"
+    }
+  }
+}

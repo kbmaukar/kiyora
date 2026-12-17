@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "runtime_contract": {
+    "contract": "kiyora-comfy-runtime-plan-v1",
+    "runtime_id": "macos-arm64-mps",
+    "states": ["provisionable", "verified_mps", "blocked"]
+  },
+  "variant": {
+    "id": "starter-image-sdxl-4step-mac",
+    "profile": "sdxl_lightning_mac",
+    "default": false,
+    "repository": "ByteDance/SDXL-Lightning",
+    "revision": "c9a24f48e1c025556787b0c58dd67a091ece2e44",
+    "source": "sdxl_lightning_4step.safetensors",
+    "destination": "checkpoints/sdxl_lightning_4step.safetensors",
+    "sha256": "e0d996ee0013e79d9d3561f50fcafb9a17e3ff07b780358e3b66d67932c4d490",
+    "backends": ["mps"],
+    "os": ["macos"],
+    "architectures": ["arm64"],
+    "os_min_version": "14.0",
+    "unified_memory_min_mib": null,
+    "unified_memory_recommended_mib": 32768,
+    "vram_min_mib": null,
+    "vram_recommended_mib": null,
+    "recommendation_note": "32 GiB is a provisional combined recommendation, not a measured minimum."
+  },
+  "profile": {
+    "id": "sdxl_lightning_mac",
+    "enabled": false,
+    "kind": "image",
+    "requires_models": ["checkpoints/sdxl_lightning_4step.safetensors"],
+    "supports_loras": false,
+    "defaults": {
+      "checkpoint": "sdxl_lightning_4step.safetensors",
+      "width": 768,
+      "height": 768,
+      "steps": 4,
+      "cfg": 1.0,
+      "seed": -1
+    },
+    "stock_nodes": [
+      "CheckpointLoaderSimple",
+      "CLIPTextEncode",
+      "EmptyLatentImage",
+      "KSampler",
+      "SaveImage",
+      "VAEDecode"
+    ]
+  },
+  "hardware": {
+    "os": "macos",
+    "os_version": "14.0",
+    "arch": "arm64",
+    "runtime": {
+      "mps": {
+        "state": "verified_mps",
+        "runtime_id": "macos-arm64-mps",
+        "version": "mock",
+        "device": "mps:0",
+        "endpoint": {
+          "ready": true
+        },
+        "completion_ready": true,
+        "profile_ready": true
+      },
+      "cuda": {
+        "state": "missing",
+        "version": null,
+        "vram_total_mib": null,
+        "vram_free_mib": null
+      }
+    },
+    "ram_total_mib": 32768,
+    "ram_available_mib": 24576,
+    "unified_memory_total_mib": 32768,
+    "unified_memory_available_mib": 24576,
+    "disk": {
+      "destination_free_bytes": 40000000000,
+      "staging_free_bytes": 40000000000,
+      "destination_writable": true,
+      "staging_writable": true
+    },
+    "models_root": "models"
+  },
+  "fit_cases": [
+    {
+      "id": "verified-32-gib",
+      "overrides": {},
+      "verdict": "recommended",
+      "selected_variant_id": "starter-image-sdxl-4step-mac",
+      "reason_codes": []
+    },
+    {
+      "id": "verified-below-provisional-recommendation",
+      "overrides": {
+        "ram_total_mib": 16384,
+        "unified_memory_total_mib": 16384
+      },
+      "verdict": "runs_slower",
+      "selected_variant_id": "starter-image-sdxl-4step-mac",
+      "reason_codes": ["unified_memory_below_recommended"]
+    },
+    {
+      "id": "provisionable-not-verified",
+      "overrides": {
+        "runtime.mps.state": "provisionable"
+      },
+      "verdict": "exceeds_specs",
+      "selected_variant_id": null,
+      "reason_codes": ["runtime_provisionable"]
+    },
+    {
+      "id": "blocked-runtime",
+      "overrides": {
+        "runtime.mps.state": "blocked"
+      },
+      "verdict": "unsupported",
+      "selected_variant_id": null,
+      "reason_codes": ["no_compatible_backend"]
+    },
+    {
+      "id": "wrong-architecture",
+      "overrides": {
+        "arch": "x86_64",
+        "unified_memory_total_mib": null
+      },
+      "verdict": "unsupported",
+      "selected_variant_id": null,
+      "reason_codes": ["unsupported_architecture"]
+    },
+    {
+      "id": "below-mps-os-floor",
+      "overrides": {
+        "os_version": "13.6"
+      },
+      "verdict": "unsupported",
+      "selected_variant_id": null,
+      "reason_codes": ["unsupported_os_version"]
+    },
+    {
+      "id": "unified-memory-unknown",
+      "overrides": {
+        "unified_memory_total_mib": null
+      },
+      "verdict": "exceeds_specs",
+      "selected_variant_id": null,
+      "reason_codes": ["unified_memory_unknown"]
+    },
+    {
+      "id": "verified-state-without-completion",
+      "overrides": {
+        "runtime.mps.completion_ready": false
+      },
+      "verdict": "exceeds_specs",
+      "selected_variant_id": null,
+      "reason_codes": ["runtime_unverified"]
+    },
+    {
+      "id": "wrong-runtime-identity",
+      "overrides": {
+        "runtime.mps.runtime_id": "other-mps"
+      },
+      "verdict": "exceeds_specs",
+      "selected_variant_id": null,
+      "reason_codes": ["runtime_unverified"]
+    },
+    {
+      "id": "endpoint-alone-does-not-prove-mps",
+      "overrides": {
+        "runtime.mps.completion_ready": false,
+        "runtime.mps.state": "provisionable"
+      },
+      "verdict": "exceeds_specs",
+      "selected_variant_id": null,
+      "reason_codes": ["runtime_provisionable"]
+    }
+  ],
+  "preview": {
+    "job_id": "mac-preview",
+    "prompt": "a quiet alpine meadow at sunrise",
+    "negative": "blurry",
+    "params": {
+      "seed": 19
+    },
+    "workflow": {
+      "4": {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {
+          "ckpt_name": "sdxl_lightning_4step.safetensors"
+        }
+      },
+      "6": {
+        "class_type": "CLIPTextEncode",
+        "inputs": {
+          "text": "a quiet alpine meadow at sunrise",
+          "clip": ["4", 1]
+        }
+      },
+      "7": {
+        "class_type": "CLIPTextEncode",
+        "inputs": {
+          "text": "blurry",
+          "clip": ["4", 1]
+        }
+      },
+      "5": {
+        "class_type": "EmptyLatentImage",
+        "inputs": {
+          "width": 768,
+          "height": 768,
+          "batch_size": 1
+        }
+      },
+      "3": {
+        "class_type": "KSampler",
+        "inputs": {
+          "seed": 19,
+          "steps": 4,
+          "cfg": 1.0,
+          "sampler_name": "euler",
+          "scheduler": "sgm_uniform",
+          "denoise": 1.0,
+          "model": ["4", 0],
+          "positive": ["6", 0],
+          "negative": ["7", 0],
+          "latent_image": ["5", 0]
+        }
+      },
+      "8": {
+        "class_type": "VAEDecode",
+        "inputs": {
+          "samples": ["3", 0],
+          "vae": ["4", 2]
+        }
+      },
+      "9": {
+        "class_type": "SaveImage",
+        "inputs": {
+          "filename_prefix": "kiyora/mac-preview",
+          "images": ["8", 0]
+        }
+      }
+    },
+    "values": {
+      "checkpoint": "sdxl_lightning_4step.safetensors",
+      "width": 768,
+      "height": 768,
+      "steps": 4,
+      "cfg": 1.0,
+      "seed": 19,
+      "prompt": "a quiet alpine meadow at sunrise",
+      "negative": "blurry",
+      "filename_prefix": "kiyora/mac-preview",
+      "loras": []
+    }
+  }
+}

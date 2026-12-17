@@ -1,0 +1,86 @@
+[project]
+name = "kiyora"
+version = "0.1.0"
+description = "Kiyora — a local prompt-to-media studio for ComfyUI"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "jinja2>=3.1",
+  "python-multipart>=0.0.9",
+  "httpx>=0.27",
+  "pillow>=10.4",
+  "websockets>=13",
+  "python-dotenv>=1.0",
+]
+
+[project.scripts]
+kiyora = "app.cli:main"
+
+[project.optional-dependencies]
+dev = [
+  "build>=1.2",
+  "pytest>=8",
+  "pytest-asyncio>=0.24",
+  "ruff>=0.17",
+]
+postprocess = [
+  "opencv-python-headless>=4.10",
+  "rembg[cpu]>=2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.hatch.build.targets.wheel.force-include]
+".opencode" = "app/resources/.opencode"
+"templates" = "app/resources/templates"
+"static" = "app/resources/static"
+"workflows" = "app/resources/workflows"
+"studio/templates" = "app/resources/studio/templates"
+"loras" = "app/resources/loras"
+"models/catalog.json" = "app/resources/models/catalog.json"
+"docs/assistant-map.md" = "app/resources/docs/assistant-map.md"
+"AGENTS.md" = "app/resources/AGENTS.md"
+"README.md" = "app/resources/README.md"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/app",
+  "/.opencode",
+  "/templates",
+  "/static",
+  "/workflows",
+  "/studio",
+  "/loras",
+  "/models/catalog.json",
+  "/docs/assistant-map.md",
+  "/AGENTS.md",
+  "/tests",
+  "/README.md",
+  "/pyproject.toml",
+  "/requirements-dev.lock",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "RUF"]
+# FastAPI dependency/factory defaults are calls by design; unicode dashes are
+# deliberate in prose and prompts.
+ignore = ["B008", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]

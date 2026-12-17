@@ -1,0 +1,2572 @@
+/* Studio view — projects, draft → lock → produce. Vanilla JS, no build step. */
+const STUDIO = {
+  projects: [],
+  templates: [],
+  project: null,
+  selectedItemId: null,
+  poll: null,
+  loading: false,
+  projectFormMode: "create",
+  itemProfiles: {},
+  continueModes: {},
+  paramsOpen: {},
+  draftProjectId: null,
+  sheetOpen: false,
+  sheetReturnFocus: null,
+  sheetReturnSelector: null,
+  sheetInertElements: [],
+  nestedDialog: null,
+  nestedReturnFocus: null,
+  nestedReturnKey: null,
+  batchJobs: new Map(),
+  batchRequests: new Map(),
+  projectRequest: 0,
+};
+window.STUDIO = STUDIO;
+
+const STUDIO_TEMPLATE_GROUPS = [
+  { label: "Image", ids: ["character", "free"] },
+  { label: "Video", ids: ["animation", "video_free"] },
+];
+
+const STUDIO_ACTION_ICONS = {
+  rename: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+  delete: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
+  save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6Z"/><path d="M12 12v9"/></svg>',
+};
+
+function studioTemplateGroups(media = null) {
+  const byId = Object.fromEntries((STUDIO.templates || []).map((item) => [item.id, item]));
+  return STUDIO_TEMPLATE_GROUPS
+    .map((group) => ({
+      label: group.label,
+      templates: group.ids
+        .map((id) => byId[id])
+        .filter((template) => template && (!media || template.kind === media)),
+    }))
+    .filter((group) => group.templates.length);
+}
+
+function studioIconButton(kind, title, handler) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `icon-action ${kind}`;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.innerHTML = STUDIO_ACTION_ICONS[kind] || "";
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    handler(event);
+  });
+  return button;
+}
+
+const STUDIO_STAGE_LABELS = {
+  draft: "Draft",
+  locked: "Locked",
+  producing: "Producing",
+  done: "Done",
+};
+
+function studioStageLabel(stage) {
+  return STUDIO_STAGE_LABELS[stage] || stage || "Draft";
+}
+
+function studioSceneNumber(index) {
+  return String(index + 1).padStart(2, "0");
+}
+
+function studioItemState(item) {
+  const jobs = item?.jobs || [];
+  const statuses = new Set(jobs.map((job) => job.status));
+  const accepted = Boolean(item?.chosen_job_id);
+  if (statuses.has("running")) {
+    return {
+      icon: "running",
+      label: accepted ? "Accepted · Generating" : "Generating",
+      tone: "running",
+      accepted,
+    };
+  }
+  if (statuses.has("queued")) {
+    return {
+      icon: "queued",
+      label: accepted ? "Accepted · Queued" : "Queued",
+      tone: "queued",
+      accepted,
+    };
+  }
+  if (accepted) {
+    return { icon: "succeeded", label: "Accepted", tone: "accepted" };
+  }
+  if (statuses.has("succeeded")) {
+    return { icon: "ready", label: "Take ready", tone: "ready" };
+  }
+  if (statuses.has("failed") || statuses.has("cancelled")) {
+    return { icon: "failed", label: "Needs attention", tone: "failed" };
+  }
+  return { icon: "idle", label: "Draft", tone: "draft" };
+}
+
+function studioSelectedItem() {
+  if (!STUDIO.project) return null;
+  return (STUDIO.project.items || []).find(
+    (item) => item.id === STUDIO.selectedItemId,
+  ) || null;
+}
+
+function studioTargetMedia(project = STUDIO.project) {
+  if (!project) return "image";
+  return project.output_media || (project.kind === "video" ? "video" : "image");
+}
+
+function studioAnchorMedia(project = STUDIO.project) {
+  const anchor = project?.anchor || {};
+  return anchor.media || "image";
+}
+
+function studioContinueOptions(project) {
+  const target = studioTargetMedia(project);
+  if (target === "video") {
+    return [
+      { value: "edit", label: "Restyle the clip" },
+      { value: "seed", label: "Prompt + seed" },
+    ];
+  }
+  return [
+    { value: "edit", label: "Edit reference" },
+    { value: "seed", label: "Prompt + seed" },
+  ];
+}
+
+function studioJobThumb(job) {
+  if (!job) return "";
+  const output = (job.outputs || [])[0];
+  if (output) {
+    return withToken(output.kind === "image"
+      ? output.url
+      : "/media/thumbnails/" + job.id + ".jpg");
+  }
+  return withToken("/media/thumbnails/" + job.id + ".jpg");
+}
+
+function studioItemCover(item) {
+  const jobs = (item.jobs || []).filter((job) => job.status === "succeeded" && job.outputs?.length);
+  const chosen = jobs.find((job) => job.id === item.chosen_job_id);
+  const job = chosen || jobs[0];
+  return job ? studioJobThumb(job) : "";
+}
+
+function studioStartPolling() {
+  if (STUDIO.poll) {
+    clearInterval(STUDIO.poll);
+    STUDIO.poll = null;
+  }
+  if (!STUDIO.project || !STUDIO.project.active) return;
+  STUDIO.poll = setInterval(() => {
+    if (!STUDIO.project || $("#view-studio").classList.contains("hidden")) {
+      clearInterval(STUDIO.poll);
+      STUDIO.poll = null;
+      return;
+    }
+    refreshStudioProject({ quiet: true });
+  }, 1500);
+}
+
+async function loadStudioTemplates() {
+  try {
+    const data = await api("/api/studio/templates");
+    STUDIO.templates = data.templates || [];
+  } catch (error) {
+    console.warn("studio templates failed", error);
+    STUDIO.templates = [];
+  }
+  renderStudioTemplates();
+  renderStudioProjectTemplates();
+}
+
+function renderStudioTemplates() {
+  const list = $("#studio-template-list");
+  if (!list) return;
+  list.innerHTML = "";
+  const groups = studioTemplateGroups();
+  if (!groups.length) {
+    const empty = document.createElement("p");
+    empty.className = "tiny muted";
+    empty.textContent = "No starters available.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const group of groups) {
+    const box = document.createElement("div");
+    box.className = "studio-template-group";
+    const head = document.createElement("h4");
+    head.className = "studio-subhead";
+    head.textContent = group.label;
+    const grid = document.createElement("div");
+    grid.className = "studio-template-list";
+    for (const template of group.templates) {
+      const button = document.createElement("button");
+      button.className = "studio-template";
+      button.type = "button";
+      button.title = template.description || template.name;
+      const sample = (template.samples || [])[0];
+      if (sample) {
+        button.classList.add("has-sample");
+        const thumb = document.createElement("img");
+        thumb.className = "studio-template-thumb";
+        thumb.src = withToken(sample.poster_url || sample.url);
+        thumb.alt = "";
+        thumb.loading = "lazy";
+        button.appendChild(thumb);
+      }
+      const name = document.createElement("strong");
+      name.textContent = template.rail_name || template.name;
+      const note = document.createElement("span");
+      note.className = "tiny muted";
+      note.textContent = template.description || template.kind;
+      button.append(name, note);
+      button.addEventListener("click", () => openStudioProjectModal(template.id));
+      grid.appendChild(button);
+    }
+    box.append(head, grid);
+    list.appendChild(box);
+  }
+}
+
+function renderStudioProjectTemplates(media = null) {
+  const select = $("#studio-project-template");
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = "";
+  for (const group of studioTemplateGroups(media)) {
+    for (const template of group.templates) {
+      const option = document.createElement("option");
+      option.value = template.id;
+      option.textContent = template.name;
+      select.appendChild(option);
+    }
+  }
+  const available = [...select.options].map((option) => option.value);
+  if (current && available.includes(current)) select.value = current;
+  else if (available.length) select.selectedIndex = 0;
+}
+
+async function loadStudioProjects() {
+  try {
+    const data = await api("/api/studio/projects");
+    STUDIO.projects = data.projects || [];
+  } catch (error) {
+    console.warn("studio projects failed", error);
+    STUDIO.projects = [];
+  }
+  renderStudioProjects();
+}
+
+function studioNavigationFocusKey(list, active = document.activeElement) {
+  if (!list?.contains(active)) return null;
+  return {
+    projectId: active.dataset?.projectId || null,
+    itemId: active.dataset?.studioItemId || null,
+  };
+}
+
+function restoreStudioNavigationFocus(list, key) {
+  if (!key) return;
+  const candidates = [...list.querySelectorAll(
+    "[data-project-id], [data-studio-item-id]",
+  )];
+  const target = key.itemId
+    ? candidates.find((node) => node.dataset.studioItemId === key.itemId)
+    : candidates.find((node) => node.dataset.projectId === key.projectId);
+  target?.focus();
+}
+
+function renderStudioProjects() {
+  const list = $("#studio-project-list");
+  if (!list) return;
+  const focusKey = studioNavigationFocusKey(list);
+  list.innerHTML = "";
+  if (!STUDIO.projects.length) {
+    const empty = document.createElement("div");
+    empty.className = "studio-empty";
+    empty.textContent = "No projects yet. Start from a template.";
+    list.appendChild(empty);
+    return;
+  }
+  const groups = [
+    { label: "Image", projects: [] },
+    { label: "Video", projects: [] },
+  ];
+  for (const project of STUDIO.projects) {
+    const video = project.output_media === "video" || project.kind === "video";
+    groups[video ? 1 : 0].projects.push(project);
+  }
+  for (const group of groups) {
+    if (!group.projects.length) continue;
+    const head = document.createElement("h4");
+    head.className = "studio-subhead studio-project-group";
+    head.textContent = group.label;
+    list.appendChild(head);
+    for (const project of group.projects) {
+      const tile = document.createElement("div");
+      tile.className = "studio-project" +
+        (STUDIO.project && STUDIO.project.id === project.id ? " active" : "");
+      const row = document.createElement("div");
+      row.className = "studio-project-row";
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "studio-project-open";
+      open.dataset.projectId = project.id;
+      const current = STUDIO.project && STUDIO.project.id === project.id;
+      open.setAttribute("aria-pressed", String(Boolean(current)));
+      const heading = document.createElement("span");
+      heading.className = "studio-project-heading";
+      const name = document.createElement("span");
+      name.className = "studio-project-name";
+      name.textContent = project.name;
+      const stage = document.createElement("span");
+      stage.className = "studio-project-stage " + (project.stage || "draft");
+      setStatusLabel(
+        stage,
+        project.stage === "producing" ? "running"
+          : project.stage === "locked" ? "ready"
+            : project.stage === "done" ? "succeeded"
+              : "idle",
+        studioStageLabel(project.stage),
+      );
+      heading.append(name, stage);
+      const meta = document.createElement("span");
+      meta.className = "studio-project-meta tiny muted";
+      meta.textContent = [
+        studioStageLabel(project.stage),
+        `${project.item_count || 0} item${project.item_count === 1 ? "" : "s"}`,
+        project.job_count ? `${project.job_count} job${project.job_count === 1 ? "" : "s"}` : null,
+      ].filter(Boolean).join(" · ");
+      open.append(heading, meta);
+      open.addEventListener("click", () => openStudioProject(project.id));
+
+      const actions = document.createElement("div");
+      actions.className = "studio-project-actions";
+      actions.append(
+        studioIconButton("rename", "Rename project", async () => {
+          await openStudioProject(project.id);
+          if (STUDIO.project?.id === project.id) openStudioRenameModal();
+        }),
+        studioIconButton("refresh", "Refresh project", async () => {
+          if (STUDIO.project?.id === project.id) await refreshStudioProject();
+          else await loadStudioProjects();
+        }),
+        studioIconButton("delete", "Delete project", () => deleteStudioProject(project)),
+      );
+      row.append(open, actions);
+      tile.appendChild(row);
+      if (current && STUDIO.project?.items?.length) {
+        const scenes = document.createElement("div");
+        scenes.className = "studio-scene-tree";
+        scenes.setAttribute("aria-label", `${project.name} scenes`);
+        for (const [itemIndex, item] of STUDIO.project.items.entries()) {
+          const scene = document.createElement("button");
+          scene.type = "button";
+          scene.className = "studio-tree-scene" +
+            (item.id === STUDIO.selectedItemId ? " active" : "");
+          scene.dataset.studioItemId = item.id;
+          scene.setAttribute("aria-pressed", String(item.id === STUDIO.selectedItemId));
+          const number = document.createElement("span");
+          number.className = "studio-scene-number";
+          number.textContent = studioSceneNumber(itemIndex);
+          const label = document.createElement("span");
+          label.className = "studio-tree-scene-label";
+          label.textContent = item.label || item.prompt || "Untitled scene";
+          const state = studioItemState(item);
+          const stateLabel = document.createElement("span");
+          stateLabel.className = "studio-state " + state.tone;
+          setStatusLabel(stateLabel, state.icon, state.label);
+          scene.append(number, label, stateLabel);
+          scene.title = `Scene ${itemIndex + 1}: ${label.textContent} · ${state.label}`;
+          scene.addEventListener("click", (event) => selectStudioItem(item.id, {
+            openSheet: true,
+            returnFocus: event.currentTarget,
+          }));
+          scenes.appendChild(scene);
+        }
+        tile.appendChild(scenes);
+      }
+      list.appendChild(tile);
+    }
+  }
+  restoreStudioNavigationFocus(list, focusKey);
+}
+
+function selectStudioItem(itemId, {
+  openSheet = false,
+  returnFocus = document.activeElement,
+} = {}) {
+  const returnSelector = returnFocus?.closest?.(".studio-card")
+    ? ".studio-card"
+    : ".studio-tree-scene";
+  STUDIO.selectedItemId = itemId;
+  updateUrl({ item: itemId });
+  renderStudio();
+  if (openSheet) openStudioInspectorSheet({ returnFocus, returnSelector });
+}
+
+async function openStudioView(projectId = null) {
+  if (!state.profiles.length) {
+    try {
+      await loadProfiles();
+    } catch (error) {
+      console.warn("studio profiles failed", error);
+    }
+  }
+  $("#view-create").classList.add("hidden");
+  $("#view-studio").classList.remove("hidden");
+  $("#settings-modal").classList.add("hidden");
+  $("#docs-modal").classList.add("hidden");
+  const requestedItem = new URLSearchParams(location.search).get("item");
+  updateUrl({
+    view: "studio",
+    project: projectId || null,
+    item: projectId ? requestedItem : null,
+    panel: null,
+    tab: null,
+  });
+  await Promise.all([
+    loadStudioTemplates(),
+    loadStudioProjects(),
+  ]);
+  const target = projectId || STUDIO.projects[0]?.id || null;
+  if (requestedItem) STUDIO.selectedItemId = requestedItem;
+  if (target) await openStudioProject(target);
+  else renderStudio();
+}
+
+function closeStudioView() {
+  if (STUDIO.poll) {
+    clearInterval(STUDIO.poll);
+    STUDIO.poll = null;
+  }
+  $("#view-studio").classList.add("hidden");
+  $("#view-create").classList.remove("hidden");
+  closeStudioInspectorSheet({ restoreFocus: false });
+  closeStudioProjectModal();
+  updateUrl({ view: null, project: null, item: null, panel: null, tab: null });
+}
+
+async function openStudioProject(projectId) {
+  const request = ++STUDIO.projectRequest;
+  try {
+    const project = await api("/api/studio/projects/" + encodeURIComponent(projectId));
+    if (request !== STUDIO.projectRequest) return;
+    STUDIO.project = project;
+    STUDIO.selectedItemId = (project.items || []).some(
+      (item) => item.id === STUDIO.selectedItemId,
+    )
+      ? STUDIO.selectedItemId
+      : (project.items || [])[0]?.id || null;
+    updateUrl({
+      view: "studio",
+      project: projectId,
+      item: STUDIO.selectedItemId || null,
+      panel: null,
+      tab: null,
+    });
+    renderStudio();
+    studioStartPolling();
+  } catch (error) {
+    if (request !== STUDIO.projectRequest) return;
+    toast(error.message, "error");
+    STUDIO.project = null;
+    updateUrl({ project: null, item: null });
+    renderStudio();
+  }
+}
+
+async function refreshStudioProject({ quiet = false } = {}) {
+  if (!STUDIO.project || STUDIO.loading) return;
+  const projectId = STUDIO.project.id;
+  STUDIO.loading = true;
+  try {
+    const project = await api("/api/studio/projects/" + encodeURIComponent(projectId));
+    if (STUDIO.project?.id !== projectId) return;
+    STUDIO.project = project;
+    if (!(project.items || []).some(
+      (item) => item.id === STUDIO.selectedItemId,
+    )) {
+      STUDIO.selectedItemId = (project.items || [])[0]?.id || null;
+    }
+    const active = document.activeElement;
+    const tag = active?.tagName;
+    const editing = Boolean(
+      active
+      && ["INPUT", "TEXTAREA", "SELECT"].includes(tag)
+      && (active.closest("#studio-inspector-body") || active.closest("#studio-draft")),
+    );
+    renderStudio({ preserveEditor: editing });
+    studioStartPolling();
+    loadStudioProjects();
+  } catch (error) {
+    if (STUDIO.project?.id !== projectId) return;
+    if (!quiet) toast(error.message, "error");
+    if (STUDIO.poll) {
+      clearInterval(STUDIO.poll);
+      STUDIO.poll = null;
+    }
+  } finally {
+    STUDIO.loading = false;
+  }
+}
+
+function studioSheetLayout() {
+  return window.matchMedia("(max-width: 700px)").matches;
+}
+
+function setStudioSheetBackgroundInert(active) {
+  if (active) {
+    if (STUDIO.sheetInertElements.length) return;
+    for (const element of [
+      document.querySelector(".topbar"),
+      $("#studio-view-bar"),
+      $(".studio-rail"),
+      $(".studio-main"),
+    ]) {
+      if (element && !element.inert) {
+        element.inert = true;
+        STUDIO.sheetInertElements.push(element);
+      }
+    }
+    return;
+  }
+  for (const element of STUDIO.sheetInertElements) element.inert = false;
+  STUDIO.sheetInertElements = [];
+}
+
+function studioSheetFocusableElements() {
+  const inspector = $("#studio-inspector");
+  if (!inspector) return [];
+  return Array.from(inspector.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), '
+      + 'textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+  )).filter((element) => (
+    !element.closest(".hidden, [hidden]")
+      && (typeof element.getClientRects !== "function" || element.getClientRects().length > 0)
+  ));
+}
+
+function syncStudioInspectorSheet() {
+  const inspector = $("#studio-inspector");
+  const scrim = $("#studio-inspector-scrim");
+  if (!inspector || !scrim) return;
+  const narrow = studioSheetLayout();
+  if (!narrow) {
+    STUDIO.sheetOpen = false;
+    inspector.classList.remove("sheet-open");
+    inspector.inert = false;
+    inspector.setAttribute("aria-hidden", "false");
+    inspector.setAttribute("role", "region");
+    inspector.removeAttribute("aria-modal");
+    scrim.classList.add("hidden");
+    setStudioSheetBackgroundInert(false);
+    return;
+  }
+  inspector.classList.toggle("sheet-open", STUDIO.sheetOpen);
+  const nestedOpen = STUDIO.nestedDialog && !STUDIO.nestedDialog.classList.contains("hidden");
+  inspector.inert = !STUDIO.sheetOpen || nestedOpen;
+  inspector.setAttribute("aria-hidden", String(!STUDIO.sheetOpen || nestedOpen));
+  inspector.setAttribute("role", "dialog");
+  if (STUDIO.sheetOpen) inspector.setAttribute("aria-modal", "true");
+  else inspector.removeAttribute("aria-modal");
+  scrim.classList.toggle("hidden", !STUDIO.sheetOpen);
+  setStudioSheetBackgroundInert(STUDIO.sheetOpen);
+}
+
+function openStudioInspectorSheet({ returnFocus = document.activeElement, returnSelector = null } = {}) {
+  if (!studioSheetLayout() || !STUDIO.project) return;
+  STUDIO.sheetReturnFocus = returnFocus && returnFocus !== document.body
+    ? returnFocus
+    : null;
+  STUDIO.sheetReturnSelector = returnSelector;
+  STUDIO.sheetOpen = true;
+  syncStudioInspectorSheet();
+  requestAnimationFrame(() => {
+    const close = $("#studio-inspector-close");
+    const target = $("#studio-draft:not(.hidden) summary")
+      || $("#studio-item-label")
+      || $("#studio-cast:not(.hidden) summary")
+      || close;
+    target?.focus();
+  });
+}
+
+function openStudioInspector(event) {
+  if (studioSheetLayout()) {
+    openStudioInspectorSheet({ returnFocus: event?.currentTarget || document.activeElement });
+    return;
+  }
+  const target = $("#studio-item-label")
+    || $("#studio-draft:not(.hidden) summary")
+    || $("#studio-cast:not(.hidden) summary")
+    || $("#studio-inspector");
+  target?.focus();
+}
+
+function closeStudioInspectorSheet({ restoreFocus = true } = {}) {
+  if (!STUDIO.sheetOpen) {
+    syncStudioInspectorSheet();
+    return;
+  }
+  STUDIO.sheetOpen = false;
+  syncStudioInspectorSheet();
+  const previous = STUDIO.sheetReturnFocus;
+  const previousSelector = STUDIO.sheetReturnSelector;
+  STUDIO.sheetReturnFocus = null;
+  STUDIO.sheetReturnSelector = null;
+  if (!restoreFocus) return;
+  const fallback = [...document.querySelectorAll("[data-studio-item-id]")]
+    .filter((element) => !previousSelector || element.matches(previousSelector))
+    .find((element) => element.dataset.studioItemId === STUDIO.selectedItemId);
+  const target = previous?.isConnected ? previous : fallback;
+  target?.focus();
+}
+
+function handleStudioSheetKeyboard(event) {
+  if (
+    !STUDIO.sheetOpen
+    || !studioSheetLayout()
+    || !$("#loom-stopped")?.classList.contains("hidden")
+  ) return;
+  if (STUDIO.nestedDialog && !STUDIO.nestedDialog.classList.contains("hidden")) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeStudioInspectorSheet();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const inspector = $("#studio-inspector");
+  const focusable = studioSheetFocusableElements();
+  if (!focusable.length) {
+    event.preventDefault();
+    inspector.focus();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const outside = !inspector.contains(document.activeElement);
+  if (event.shiftKey && (document.activeElement === first || outside)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (document.activeElement === last || outside)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function openStudioNestedDialog(dialog) {
+  if (!STUDIO.sheetOpen || !dialog || STUDIO.nestedDialog === dialog) return false;
+  STUDIO.nestedDialog = dialog;
+  STUDIO.nestedReturnFocus = document.activeElement;
+  STUDIO.nestedReturnKey = {
+    id: document.activeElement?.id || null,
+    action: document.activeElement?.dataset?.studioTakeAction || null,
+    jobId: document.activeElement?.dataset?.studioJobId || null,
+    castId: document.activeElement?.dataset?.studioCastId || null,
+  };
+  dialog.classList.add("studio-nested-dialog");
+  const inspector = $("#studio-inspector");
+  inspector.inert = true;
+  inspector.setAttribute("aria-hidden", "true");
+  return true;
+}
+
+function closeStudioNestedDialog(dialog) {
+  if (!STUDIO.nestedDialog || STUDIO.nestedDialog !== dialog) return false;
+  dialog.classList.remove("studio-nested-dialog");
+  STUDIO.nestedDialog = null;
+  const returnFocus = STUDIO.nestedReturnFocus;
+  const returnKey = STUDIO.nestedReturnKey;
+  STUDIO.nestedReturnFocus = null;
+  STUDIO.nestedReturnKey = null;
+  if (STUDIO.sheetOpen && studioSheetLayout()) {
+    const inspector = $("#studio-inspector");
+    inspector.inert = false;
+    inspector.setAttribute("aria-hidden", "false");
+    requestAnimationFrame(() => {
+      if (returnFocus?.isConnected) {
+        returnFocus.focus();
+        return;
+      }
+      const replacement = returnKey?.id
+        ? document.getElementById(returnKey.id)
+        : returnKey?.action && returnKey?.jobId
+          ? [...inspector.querySelectorAll("[data-studio-take-action]")]
+              .find((node) =>
+                node.dataset.studioTakeAction === returnKey.action
+                  && node.dataset.studioJobId === returnKey.jobId,
+              )
+          : returnKey?.castId
+            ? [...inspector.querySelectorAll("[data-studio-cast-id]")]
+                .find((node) => node.dataset.studioCastId === returnKey.castId)
+            : null;
+      (replacement || $("#studio-inspector-close"))?.focus();
+    });
+  }
+  return true;
+}
+
+function suspendStudioForStopped() {
+  const nested = STUDIO.nestedDialog;
+  if (nested) {
+    nested.classList.remove("studio-nested-dialog");
+    nested.classList.add("hidden");
+  }
+  STUDIO.nestedDialog = null;
+  STUDIO.nestedReturnFocus = null;
+  STUDIO.nestedReturnKey = null;
+  STUDIO.sheetOpen = false;
+  STUDIO.sheetReturnFocus = null;
+  STUDIO.sheetReturnSelector = null;
+  syncStudioInspectorSheet();
+  setStudioSheetBackgroundInert(false);
+}
+
+function studioNestedFocusable(dialog) {
+  return Array.from(dialog.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), '
+      + 'textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+  )).filter((element) => (
+    !element.closest(".hidden, [hidden]")
+      && (typeof element.getClientRects !== "function" || element.getClientRects().length > 0)
+  ));
+}
+
+function handleStudioNestedDialogKeyboard(event) {
+  const dialog = STUDIO.nestedDialog;
+  if (
+    !dialog
+    || dialog.classList.contains("hidden")
+    || !$("#loom-stopped")?.classList.contains("hidden")
+  ) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (dialog.id === "studio-cast-modal") closeStudioCastModal();
+    else if (dialog.id === "compare-modal" && typeof closeCompare === "function") closeCompare();
+    else dialog.classList.add("hidden");
+    return;
+  }
+  if (event.key !== "Tab") return;
+  event.stopImmediatePropagation();
+  const focusable = studioNestedFocusable(dialog);
+  if (!focusable.length) {
+    event.preventDefault();
+    dialog.focus();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const outside = !dialog.contains(document.activeElement);
+  if (event.shiftKey && (document.activeElement === first || outside)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (document.activeElement === last || outside)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function renderStudio({ preserveEditor = false } = {}) {
+  const project = STUDIO.project;
+  $("#studio-project-name").textContent = project ? project.name : "No project selected";
+  $("#studio-project-meta").textContent = project
+    ? [
+        studioStageLabel(project.stage),
+        `${(project.items || []).length} item${(project.items || []).length === 1 ? "" : "s"}`,
+        project.active ? `${project.active} running` : null,
+        project.template_meta?.name || project.template,
+      ].filter(Boolean).join(" · ")
+    : "Pick a project or start from a template.";
+  $("#studio-status").textContent = project?.active
+    ? `${project.active} job${project.active === 1 ? "" : "s"} running`
+    : "";
+  $("#studio-unlock").classList.toggle(
+    "hidden",
+    !project || !project.anchor?.upload_id,
+  );
+  $("#studio-inspector-open").classList.toggle("hidden", !project);
+  $("#studio-batch").classList.toggle("hidden", !project);
+
+  renderStudioAnchor();
+  renderStudioBrief();
+  renderStudioDraft({ preserveEditor });
+  renderStudioStage();
+  renderStudioBoard();
+  renderStudioCast();
+  renderStudioInspector({ preserveEditor });
+  renderStudioStrip();
+  renderStudioBatchProgress();
+  syncStudioBatchControls();
+  renderStudioProjects();
+  syncStudioInspectorSheet();
+}
+
+function renderStudioBatchProgress() {
+  const box = $("#studio-batch-progress");
+  const bar = $("#studio-batch-progress-bar");
+  const label = $("#studio-batch-progress-label");
+  if (!box || !bar || !label || !STUDIO.project) {
+    box?.classList.add("hidden");
+    return;
+  }
+  const originJobs = STUDIO.batchJobs.get(STUDIO.project.id);
+  const current = new Map(originJobs || []);
+  for (const item of STUDIO.project.items || []) {
+    for (const job of item.jobs || []) {
+      if (current.has(job.id)) current.set(job.id, job);
+    }
+  }
+  STUDIO.batchJobs.set(STUDIO.project.id, current);
+  if (!current.size) {
+    box.classList.add("hidden");
+    return;
+  }
+  const jobs = Array.from(current.values());
+  const counts = { queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
+  let progress = 0;
+  for (const job of jobs) {
+    const status = counts[job.status] === undefined ? "failed" : job.status;
+    counts[status] += 1;
+    if (["succeeded", "failed", "cancelled"].includes(job.status)) progress += 100;
+    else if (job.status === "running") {
+      const pct = Number(job.progress_pct);
+      progress += Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 5;
+    }
+  }
+  const average = Math.round(progress / jobs.length);
+  const active = counts.queued + counts.running;
+  bar.style.width = average + "%";
+  bar.classList.toggle("indeterminate", active > 0 && average === 0);
+  label.textContent = [
+    `${average}%`,
+    counts.running ? `${counts.running} running` : null,
+    counts.queued ? `${counts.queued} queued` : null,
+    counts.succeeded ? `${counts.succeeded} complete` : null,
+    counts.failed + counts.cancelled
+      ? `${counts.failed + counts.cancelled} need attention`
+      : null,
+  ].filter(Boolean).join(" · ");
+  box.classList.remove("hidden");
+  box.setAttribute("aria-label", `Batch progress: ${label.textContent}`);
+}
+
+function syncStudioBatchControls() {
+  const projectId = STUDIO.project?.id || null;
+  const busy = Boolean(projectId && STUDIO.batchRequests.has(projectId));
+  const add = $("#btn-studio-batch-add");
+  const generate = $("#btn-studio-batch-generate");
+  if (add) {
+    add.disabled = busy;
+    add.textContent = "Add items";
+  }
+  if (generate) {
+    generate.disabled = busy;
+    generate.textContent = "Add & generate";
+  }
+}
+
+function renderStudioAnchor() {
+  const box = $("#studio-anchor");
+  const project = STUDIO.project;
+  const anchor = project?.anchor || {};
+  if (!project || !anchor.upload_id) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  box.innerHTML = "";
+  const source = withToken("/media/inputs/" + anchor.upload_id);
+  if ((anchor.media || "image") === "video") {
+    const clip = document.createElement("video");
+    clip.className = "studio-anchor-thumb";
+    clip.src = source;
+    clip.muted = true;
+    clip.loop = true;
+    clip.playsInline = true;
+    clip.controls = true;
+    clip.preload = "metadata";
+    box.append(clip);
+  } else {
+    const thumb = document.createElement("img");
+    thumb.className = "studio-anchor-thumb";
+    thumb.src = source;
+    thumb.alt = "";
+    box.append(thumb);
+  }
+  const body = document.createElement("div");
+  body.className = "studio-anchor-body";
+  const title = document.createElement("div");
+  title.className = "studio-anchor-title";
+  title.textContent = "Locked direction";
+  const prompt = document.createElement("div");
+  prompt.className = "tiny muted studio-anchor-prompt";
+  prompt.textContent = anchor.prompt || "";
+  const meta = document.createElement("div");
+  meta.className = "tiny muted";
+  const continuationLabel = anchor.continuation === "seed"
+    ? "prompt + seed"
+    : studioTargetMedia(project) === "video" && (anchor.media || "image") === "image"
+      ? "animated still"
+      : "edit reference";
+  meta.textContent = [
+    anchor.profile,
+    anchor.media === "video" ? "clip" : "still",
+    anchor.seed !== undefined && anchor.seed !== null ? `seed ${anchor.seed}` : null,
+    continuationLabel,
+  ].filter(Boolean).join(" · ");
+  body.append(title, prompt, meta);
+  const cast = document.createElement("button");
+  cast.type = "button";
+  cast.className = "ghost small";
+  cast.textContent = "Add to cast";
+  cast.title = "Save the locked direction as a named cast reference";
+  cast.addEventListener("click", () => openStudioCastModal({
+    jobId: anchor.job_id || null,
+    uploadId: anchor.upload_id || null,
+    prompt: anchor.prompt || "",
+  }));
+  body.appendChild(cast);
+  box.append(body);
+}
+
+function renderStudioBrief() {
+  const box = $("#studio-brief");
+  const project = STUDIO.project;
+  box.classList.toggle("hidden", !project);
+  if (!project) return;
+  const description = $("#studio-project-description");
+  if (description && document.activeElement !== description) {
+    description.value = project.settings?.description ||
+      project.template_meta?.description || "";
+  }
+  const list = $("#studio-pin-list");
+  list.innerHTML = "";
+  const pins = project.pins || [];
+  if (!pins.length) {
+    const empty = document.createElement("p");
+    empty.className = "tiny muted";
+    empty.textContent = "No pinned references yet.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const pin of pins) {
+    const row = document.createElement("div");
+    row.className = "studio-pin";
+    const link = document.createElement("a");
+    link.className = "studio-pin-open";
+    link.href = withToken(pin.url);
+    link.target = "_blank";
+    link.rel = "noopener";
+    if (pin.kind === "video") {
+      const clip = document.createElement("video");
+      clip.src = withToken(pin.url);
+      clip.muted = true;
+      clip.loop = true;
+      clip.playsInline = true;
+      clip.preload = "metadata";
+      link.appendChild(clip);
+    } else {
+      const img = document.createElement("img");
+      img.src = withToken(pin.url);
+      img.alt = "";
+      link.appendChild(img);
+    }
+    const name = document.createElement("span");
+    name.className = "studio-pin-name";
+    name.textContent = pin.original_name || pin.id;
+    link.appendChild(name);
+    row.append(link, studioIconButton("delete", "Remove pinned reference", () => removeStudioPin(pin.id)));
+    list.appendChild(row);
+  }
+}
+
+async function saveStudioDescription() {
+  if (!STUDIO.project) return;
+  const value = $("#studio-project-description")?.value.trim() || "";
+  const settings = { ...(STUDIO.project.settings || {}), description: value };
+  try {
+    await api("/api/studio/projects/" + encodeURIComponent(STUDIO.project.id), {
+      method: "PATCH",
+      json: { settings },
+    });
+    STUDIO.project.settings = settings;
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function removeStudioPin(uploadId) {
+  if (!STUDIO.project) return;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/pins/" + encodeURIComponent(uploadId),
+      { method: "DELETE" },
+    );
+    toast("Reference removed", "ok");
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function pinStudioFiles(fileList) {
+  if (!STUDIO.project) return;
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  for (const file of files) {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const upload = await api("/api/uploads", { method: "POST", body: form });
+      await api("/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) + "/pins", {
+        method: "POST",
+        json: { upload_id: upload.id },
+      });
+    } catch (error) {
+      toast(error.message, "error");
+      return;
+    }
+  }
+  toast(`Pinned ${files.length} reference${files.length === 1 ? "" : "s"}`, "ok");
+  await refreshStudioProject();
+}
+
+async function pinStudioTake(job) {
+  if (!STUDIO.project) return;
+  try {
+    await api("/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) + "/pins", {
+      method: "POST",
+      json: { job_id: job.id },
+    });
+    toast("Pinned to project", "ok");
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function studioGenerateLabel(item, profile) {
+  const base = item.chosen_job_id ? "Generate next take" : "Generate";
+  const paid = state.mode === "paid" || profile?.tier === "paid";
+  if (!paid) return base;
+  const estimate = paidEstimate(profile, currentBackend());
+  return estimate > 0 ? `${base} · ≈$${estimate.toFixed(2)}` : `${base} · Paid`;
+}
+
+function renderStudioDraft({ preserveEditor = false } = {}) {
+  const box = $("#studio-draft");
+  const project = STUDIO.project;
+  const show = Boolean(project && !project.anchor?.upload_id);
+  box.classList.toggle("hidden", !show);
+  if (project && STUDIO.draftProjectId !== project.id) {
+    STUDIO.draftProjectId = project.id;
+    const prompt = $("#studio-draft-prompt");
+    if (prompt) prompt.value = project.template_meta?.draft_prompt || "";
+  }
+  if (!show) return;
+  const target = studioTargetMedia(project);
+  const select = $("#studio-draft-profile");
+  if (preserveEditor && select.options.length && select.dataset.project === project.id) return;
+  const wanted = project.settings?.draft_profile || "";
+  const current = select.dataset.project === project.id
+    ? (select.value || wanted)
+    : wanted;
+  select.dataset.project = project.id;
+  select.innerHTML = "";
+  const candidates = state.profiles.filter(
+    (profile) => profile.kind === target && !profile.utility &&
+      profile.available && profile.max_inputs === 0,
+  );
+  for (const profile of candidates) {
+    const option = document.createElement("option");
+    option.value = profile.id;
+    option.textContent = profile.name;
+    select.appendChild(option);
+  }
+  if (candidates.some((profile) => profile.id === current)) select.value = current;
+  renderStudioContinueMode(project);
+}
+
+function renderStudioContinueMode(project) {
+  const mode = $("#studio-continue-mode");
+  if (!mode) return;
+  const options = studioContinueOptions(project);
+  const signature = options.map((option) => option.value).join(",");
+  if (mode.dataset.signature !== signature) {
+    mode.dataset.signature = signature;
+    const previous = STUDIO.continueModes[project.id];
+    mode.innerHTML = "";
+    for (const option of options) {
+      const element = document.createElement("option");
+      element.value = option.value;
+      element.textContent = option.label;
+      mode.appendChild(element);
+    }
+    const fallback = project.settings?.continue_from;
+    const wanted = [previous, fallback].find((value) =>
+      options.some((option) => option.value === value),
+    );
+    mode.value = wanted || options[0].value;
+  }
+  const storedMode = STUDIO.continueModes[project.id];
+  if (storedMode && options.some((option) => option.value === storedMode)) {
+    mode.value = storedMode;
+  }
+}
+
+function renderStudioStage() {
+  const stage = $("#studio-stage");
+  const project = STUDIO.project;
+  if (!project) {
+    stage.classList.add("hidden");
+    return;
+  }
+  stage.classList.remove("hidden");
+  const target = studioTargetMedia(project);
+  const noun = target === "video" ? "clip" : "image";
+  if (project.anchor?.upload_id) {
+    const anchorMedia = studioAnchorMedia(project);
+    if (target === "video" && anchorMedia === "image") {
+      stage.textContent = project.stage === "producing"
+        ? "Animating the locked still. Accept a clip to keep continuity for the next shot."
+        : "Still locked. Generate to animate it, then accept a clip to move on.";
+    } else {
+      stage.textContent = project.stage === "producing"
+        ? `Producing ${noun}s from the locked direction. Accept takes to keep continuity.`
+        : `Direction locked. Generate an item, then accept a take to move on.`;
+    }
+  } else {
+    stage.textContent = target === "video"
+      ? "Draft a few cheap clips, then lock the motion that feels right."
+      : "Draft a few cheap takes, then lock the one that feels right.";
+  }
+}
+
+function renderStudioBoard() {
+  const board = $("#studio-board");
+  board.innerHTML = "";
+  const project = STUDIO.project;
+  const layout = project?.template_meta?.layout || "grid";
+  for (const name of ["strip", "sheet", "shots"]) {
+    board.classList.toggle(`layout-${name}`, layout === name);
+  }
+  if (!project) {
+    board.innerHTML = '<div class="studio-empty">Create a project to start.</div>';
+    return;
+  }
+  if (!(project.items || []).length) {
+    const empty = document.createElement("div");
+    empty.className = "studio-empty";
+    empty.textContent = "No items yet. Draft takes or add an item.";
+    board.appendChild(empty);
+  }
+  for (const [itemIndex, item] of (project.items || []).entries()) {
+    const card = document.createElement("button");
+    card.type = "button";
+    const presentation = studioItemState(item);
+    card.className = "studio-card" +
+      (item.id === STUDIO.selectedItemId ? " active" : "") +
+      " state-" + presentation.tone;
+    card.dataset.studioItemId = item.id;
+    card.setAttribute("aria-pressed", String(item.id === STUDIO.selectedItemId));
+    card.setAttribute(
+      "aria-label",
+      `Scene ${itemIndex + 1}: ${item.label || item.prompt || "Untitled item"} · ${presentation.label}`,
+    );
+    const scene = document.createElement("span");
+    scene.className = "studio-card-scene";
+    const number = document.createElement("span");
+    number.className = "studio-scene-number";
+    number.textContent = studioSceneNumber(itemIndex);
+    const state = document.createElement("span");
+    state.className = "studio-state " + presentation.tone;
+    setStatusLabel(state, presentation.icon, presentation.label);
+    scene.append(number, state);
+    const cover = studioItemCover(item);
+    if (cover) {
+      const img = document.createElement("img");
+      img.className = "studio-card-image";
+      img.src = cover;
+      img.alt = "";
+      img.onerror = () => img.remove();
+      card.appendChild(img);
+    } else {
+      const placeholder = document.createElement("div");
+      placeholder.className = "studio-card-placeholder";
+      placeholder.appendChild(uiIcon("image"));
+      card.appendChild(placeholder);
+    }
+    const label = document.createElement("span");
+    label.className = "studio-card-label";
+    label.textContent = item.label || item.prompt || "Untitled item";
+    const meta = document.createElement("span");
+    meta.className = "studio-card-meta tiny muted";
+    const takes = (item.jobs || []).length;
+    meta.textContent = [
+      item.kind,
+      item.state,
+      takes ? `${takes} take${takes === 1 ? "" : "s"}` : null,
+      item.chosen_job_id ? "accepted" : null,
+    ].filter(Boolean).join(" · ");
+    card.append(scene, label, meta);
+    card.addEventListener("click", (event) => selectStudioItem(item.id, {
+      openSheet: true,
+      returnFocus: event.currentTarget,
+    }));
+    board.appendChild(card);
+  }
+  const canAdd = project.stage !== "draft" || Boolean(project.anchor?.upload_id);
+  const add = document.createElement("button");
+  add.type = "button";
+  add.id = "studio-add-item";
+  add.className = "studio-card studio-card-add";
+  add.disabled = !canAdd;
+  add.title = canAdd ? "Add a board item" : "Lock a direction first";
+  add.innerHTML =
+    '<span class="studio-card-add-icon" aria-hidden="true">+</span>' +
+    '<span class="studio-card-label">Add item</span>' +
+    `<span class="studio-card-meta tiny muted">${canAdd ? "New board item" : "Lock a direction first"}</span>`;
+  add.addEventListener("click", addStudioItem);
+  board.appendChild(add);
+}
+
+function renderStudioInspector({ preserveEditor = false } = {}) {
+  const headBox = $("#studio-inspector-head");
+  const body = $("#studio-inspector-body");
+  if (preserveEditor && studioSelectedItem() && $("#studio-item-prompt")) return;
+  headBox.innerHTML = "";
+  body.innerHTML = "";
+  const item = studioSelectedItem();
+  const inspectorTitle = $("#studio-inspector-title");
+  const inspectorContext = $("#studio-inspector-context");
+  if (!item) {
+    if (inspectorTitle) inspectorTitle.textContent = "Inspector";
+    if (inspectorContext) inspectorContext.textContent = "Select a scene";
+    const hint = document.createElement("p");
+    hint.className = "tiny muted";
+    hint.textContent = "Select an item to edit its prompt and direct a generation.";
+    headBox.appendChild(hint);
+    return;
+  }
+
+  const itemIndex = (STUDIO.project?.items || []).findIndex((entry) => entry.id === item.id);
+  const presentation = studioItemState(item);
+  if (inspectorTitle) inspectorTitle.textContent = `Scene ${studioSceneNumber(itemIndex)}`;
+  if (inspectorContext) {
+    inspectorContext.textContent = `${item.label || "Untitled scene"} · ${presentation.label}`;
+  }
+  const head = document.createElement("div");
+  head.className = "studio-inspector-head studio-property-state";
+  const scene = document.createElement("span");
+  scene.className = "studio-scene-number";
+  scene.textContent = studioSceneNumber(itemIndex);
+  const kind = document.createElement("span");
+  kind.className = "badge";
+  kind.textContent = item.kind;
+  const stateBadge = document.createElement("span");
+  stateBadge.className = "studio-state " + presentation.tone;
+  setStatusLabel(stateBadge, presentation.icon, presentation.label);
+  head.append(scene, kind, stateBadge);
+
+  const labelField = document.createElement("label");
+  labelField.className = "field";
+  const labelText = document.createElement("span");
+  labelText.textContent = "Label";
+  const labelInput = document.createElement("input");
+  labelInput.id = "studio-item-label";
+  labelInput.maxLength = 80;
+  labelInput.value = item.label || "";
+  labelField.append(labelText, labelInput);
+
+  const promptField = document.createElement("label");
+  promptField.className = "field";
+  const promptText = document.createElement("span");
+  promptText.textContent = "Prompt";
+  const promptInput = document.createElement("textarea");
+  promptInput.id = "studio-item-prompt";
+  promptInput.rows = 4;
+  promptInput.value = item.prompt || "";
+  promptInput.placeholder =
+    "Leave empty to inherit the locked direction.";
+  promptField.append(promptText, promptInput);
+
+  const target = studioTargetMedia(STUDIO.project);
+  const anchor = STUDIO.project?.anchor || {};
+  const profileField = document.createElement("label");
+  profileField.className = "field";
+  const profileText = document.createElement("span");
+  profileText.textContent = "Generate with";
+  const profileSelect = document.createElement("select");
+  profileSelect.id = "studio-item-profile";
+  const anchorKind = studioAnchorMedia(STUDIO.project);
+  const candidates = state.profiles.filter(
+    (profile) => profile.kind === target && !profile.utility && profile.available &&
+      (profile.max_inputs === 0 || !anchor.upload_id ||
+        profile.requires_input === anchorKind),
+  );
+  for (const profile of candidates) {
+    const option = document.createElement("option");
+    option.value = profile.id;
+    option.textContent = profile.name;
+    profileSelect.appendChild(option);
+  }
+  const settings = STUDIO.project?.settings || {};
+  const storedProfile = STUDIO.itemProfiles[item.id];
+  let preferred = storedProfile;
+  if (!preferred) {
+    preferred = anchor.upload_id
+      ? (settings.continue_from === "seed" ? settings.draft_profile : settings.produce_profile)
+      : settings.draft_profile;
+  }
+  if (candidates.some((profile) => profile.id === preferred)) {
+    profileSelect.value = preferred;
+  }
+  profileSelect.addEventListener("change", () => {
+    STUDIO.itemProfiles[item.id] = profileSelect.value;
+    renderStudioInspector();
+  });
+  profileField.append(profileText, profileSelect);
+
+  const selectedProfile = candidates.find(
+    (profile) => profile.id === profileSelect.value,
+  ) || null;
+  const paramsBox = renderStudioParams(item, selectedProfile);
+  const refsBox = renderStudioReferences(item, selectedProfile);
+  const castBox = renderStudioCastPicker(item);
+
+  const actions = document.createElement("div");
+  actions.className = "row wrap studio-inspector-actions";
+  const generate = document.createElement("button");
+  generate.type = "button";
+  generate.className = "primary big studio-generate";
+  const paidGenerate = state.mode === "paid" || selectedProfile?.tier === "paid";
+  if (paidGenerate) {
+    setStatusButtonLabel(generate, "paid", studioGenerateLabel(item, selectedProfile));
+  } else {
+    setButtonLabel(generate, studioGenerateLabel(item, selectedProfile));
+  }
+  generate.addEventListener("click", () => generateStudioItem(item));
+  if (candidates.length) actions.appendChild(generate);
+
+  const takes = document.createElement("details");
+  takes.className = "studio-params studio-takes";
+  takes.open = true;
+  const takesHead = document.createElement("summary");
+  takesHead.textContent = `Takes · ${(item.jobs || []).length}`;
+  takes.appendChild(takesHead);
+  const takesNote = document.createElement("p");
+  takesNote.className = "tiny muted studio-takes-note";
+  takesNote.textContent = "Accept one take to make it this item's continuity reference.";
+  takes.appendChild(takesNote);
+  const takeList = document.createElement("div");
+  takeList.className = "studio-take-list";
+  if (!(item.jobs || []).length) {
+    const empty = document.createElement("p");
+    empty.className = "tiny muted";
+    empty.textContent = "No takes yet.";
+    takeList.appendChild(empty);
+  }
+  for (const job of item.jobs || []) {
+    takeList.appendChild(renderStudioTake(job, item));
+  }
+  takes.appendChild(takeList);
+
+  headBox.classList.add("studio-property-list");
+  headBox.append(head, labelField, promptField);
+  if (candidates.length) headBox.appendChild(profileField);
+  const castSlot = $("#studio-item-cast-slot");
+  if (castSlot) {
+    castSlot.innerHTML = "";
+    if (castBox) castSlot.appendChild(castBox);
+  }
+  body.append(paramsBox, refsBox);
+  if (candidates.length) body.appendChild(actions);
+  body.appendChild(takes);
+}
+
+function renderStudioParams(item, profile) {
+  const box = document.createElement("details");
+  box.className = "studio-params";
+  box.id = "studio-item-params";
+  if (profile) box.dataset.profile = profile.id;
+  box.open = Boolean(STUDIO.paramsOpen[item.id]);
+  box.addEventListener("toggle", () => {
+    STUDIO.paramsOpen[item.id] = box.open;
+  });
+  const summary = document.createElement("summary");
+  summary.textContent = "Parameters";
+  box.appendChild(summary);
+  if (!profile) return box;
+
+  const current = item.params || {};
+  const chosenPresets = current.presets || {};
+  const grid = document.createElement("div");
+  grid.className = "studio-params-grid";
+  let rendered = 0;
+
+  for (const field of profile.fields || []) {
+    if (!field?.key || field.key === "seed") continue;
+    if (!["int", "float", "select"].includes(field.type)) continue;
+    const label = document.createElement("label");
+    label.className = "field";
+    const span = document.createElement("span");
+    span.textContent = field.label || field.key;
+    let input;
+    if (field.type === "select") {
+      input = document.createElement("select");
+      const auto = document.createElement("option");
+      auto.value = "";
+      auto.textContent = "Default";
+      input.appendChild(auto);
+      for (const option of field.options || []) {
+        const element = document.createElement("option");
+        element.value = option;
+        element.textContent = option;
+        input.appendChild(element);
+      }
+      input.value = current[field.key] ?? "";
+    } else {
+      input = document.createElement("input");
+      input.type = "number";
+      if (field.min !== undefined) input.min = field.min;
+      if (field.max !== undefined) input.max = field.max;
+      if (field.step !== undefined) input.step = field.step;
+      input.placeholder = field.default !== undefined ? String(field.default) : "";
+      input.value = current[field.key] ?? "";
+    }
+    input.dataset.param = field.key;
+    label.append(span, input);
+    grid.appendChild(label);
+    rendered += 1;
+  }
+
+  for (const [axis, spec] of Object.entries(profile.presets || {})) {
+    if (!spec?.options?.length) continue;
+    const label = document.createElement("label");
+    label.className = "field";
+    const span = document.createElement("span");
+    span.textContent = spec.label || axis;
+    const select = document.createElement("select");
+    select.dataset.preset = axis;
+    const auto = document.createElement("option");
+    auto.value = "";
+    auto.textContent = "Default";
+    select.appendChild(auto);
+    for (const option of spec.options) {
+      const element = document.createElement("option");
+      element.value = option.value;
+      element.textContent = option.label || option.value;
+      select.appendChild(element);
+    }
+    select.value = chosenPresets[axis] ?? "";
+    label.append(span, select);
+    grid.appendChild(label);
+    rendered += 1;
+  }
+
+  if (!rendered) {
+    const note = document.createElement("p");
+    note.className = "tiny muted";
+    note.textContent = "This profile has no extra parameters.";
+    box.appendChild(note);
+    return box;
+  }
+  box.appendChild(grid);
+  return box;
+}
+
+function collectStudioParams(item, profile) {
+  const box = $("#studio-item-params");
+  const base = { ...(item.params || {}) };
+  delete base.presets;
+  const presets = {};
+  if (!box) {
+    if (item.params?.presets) Object.assign(presets, item.params.presets);
+  } else {
+    for (const input of box.querySelectorAll("[data-param]")) {
+      const key = input.dataset.param;
+      const raw = String(input.value ?? "").trim();
+      if (!raw) {
+        delete base[key];
+        continue;
+      }
+      const number = Number(raw);
+      base[key] = input.type === "number" && Number.isFinite(number) ? number : raw;
+    }
+    for (const select of box.querySelectorAll("[data-preset]")) {
+      if (select.value) presets[select.dataset.preset] = select.value;
+    }
+  }
+  // Drop overrides that belong to a profile this item is no longer using.
+  if (profile) {
+    const allowed = new Set((profile.fields || []).map((field) => field.key));
+    for (const key of Object.keys(base)) {
+      if (key !== "seed" && !allowed.has(key)) delete base[key];
+    }
+  }
+  if (Object.keys(presets).length) base.presets = presets;
+  return base;
+}
+
+function studioReferenceCandidates(item, profile) {
+  const project = STUDIO.project;
+  if (!project || !profile || !profile.max_inputs) return [];
+  const kind = profile.requires_input || null;
+  const anchor = project.anchor || {};
+  const candidates = [];
+  if (anchor.upload_id && (!kind || (anchor.media || "image") === kind)) {
+    candidates.push({
+      id: anchor.upload_id,
+      label: "Locked direction",
+      kind: anchor.media || "image",
+    });
+  }
+  for (const other of project.items || []) {
+    if (!other.chosen_upload_id) continue;
+    const job = (other.jobs || []).find((entry) => entry.id === other.chosen_job_id);
+    const outputKind = (job?.outputs || [])[0]?.kind;
+    if (kind && outputKind !== kind) continue;
+    candidates.push({
+      id: other.chosen_upload_id,
+      label: `${other.label || other.prompt || "Item"} (accepted)`,
+      kind: outputKind || kind || "image",
+    });
+  }
+  const seen = new Set();
+  return candidates.filter((candidate) => {
+    if (seen.has(candidate.id)) return false;
+    seen.add(candidate.id);
+    return true;
+  });
+}
+
+function renderStudioReferences(item, profile) {
+  const wrap = document.createElement("details");
+  wrap.className = "studio-params";
+  wrap.id = "studio-item-refs";
+  const title = document.createElement("summary");
+  title.textContent = "References";
+  wrap.appendChild(title);
+  const candidates = studioReferenceCandidates(item, profile);
+  if (!candidates.length) {
+    const note = document.createElement("p");
+    note.className = "tiny muted";
+    note.textContent = profile?.max_inputs
+      ? "Nothing to reference yet. Lock a direction or accept a take."
+      : "This profile takes no references.";
+    wrap.appendChild(note);
+    return wrap;
+  }
+  const max = Math.max(1, Number(profile.max_inputs) || 1);
+  const selected = new Set(item.reference_ids || []);
+  const list = document.createElement("div");
+  list.className = "studio-ref-list";
+  for (const candidate of candidates) {
+    const label = document.createElement("label");
+    label.className = "studio-ref";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.ref = candidate.id;
+    input.checked = selected.has(candidate.id);
+    input.addEventListener("change", () => {
+      const checked = [...list.querySelectorAll("input[data-ref]:checked")];
+      if (checked.length > max) {
+        input.checked = false;
+        toast(
+          `This profile takes up to ${max} reference${max === 1 ? "" : "s"}.`,
+          "warn",
+        );
+      }
+    });
+    const text = document.createElement("span");
+    text.textContent = `${candidate.label} · ${candidate.kind}`;
+    label.append(input, text);
+    list.appendChild(label);
+  }
+  const note = document.createElement("p");
+  note.className = "tiny muted";
+  note.textContent = "Empty uses the project order: this item, the previous accepted take, then the lock.";
+  wrap.append(list, note);
+  return wrap;
+}
+
+function collectStudioReferences() {
+  const wrap = $("#studio-item-refs");
+  if (!wrap) return null;
+  const boxes = [...wrap.querySelectorAll("input[data-ref]")];
+  if (!boxes.length) return null;
+  return boxes.filter((box) => box.checked).map((box) => box.dataset.ref);
+}
+
+/* ---------- cast ---------- */
+
+function renderStudioCast() {
+  const box = $("#studio-cast");
+  if (!box) return;
+  const project = STUDIO.project;
+  box.classList.toggle("hidden", !project);
+  if (!project) return;
+  const castSlot = $("#studio-item-cast-slot");
+  if (castSlot) castSlot.innerHTML = "";
+  const assets = project.assets || [];
+  box.querySelector("summary").textContent = `Cast · ${assets.length}`;
+  const list = $("#studio-cast-list");
+  list.innerHTML = "";
+  if (!assets.length) {
+    const note = document.createElement("p");
+    note.className = "tiny muted";
+    note.textContent = "No cast yet. Save a take or the locked direction.";
+    list.appendChild(note);
+    return;
+  }
+  for (const asset of assets) {
+    const row = document.createElement("div");
+    row.className = "studio-cast-row";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "studio-cast-open";
+    open.dataset.studioCastId = asset.id;
+    open.title = "Edit this cast member";
+    const name = document.createElement("span");
+    name.className = "studio-cast-name";
+    name.textContent = asset.name;
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = asset.role;
+    name.appendChild(badge);
+    const detail = document.createElement("span");
+    detail.className = "tiny muted";
+    detail.textContent = [
+      asset.prompt,
+      asset.upload_id ? "reference" : null,
+    ].filter(Boolean).join(" · ") || "No prompt yet";
+    open.append(name, detail);
+    open.addEventListener("click", () => openStudioCastModal({ asset }));
+    row.appendChild(open);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "icon-btn";
+    remove.appendChild(uiIcon("close"));
+    remove.title = "Remove from cast";
+    remove.setAttribute("aria-label", remove.title);
+    remove.addEventListener("click", async () => {
+      if (!confirm(`Remove "${asset.name}" from the cast?`)) return;
+      await removeStudioCast(asset.id);
+    });
+    row.appendChild(remove);
+    list.appendChild(row);
+  }
+}
+
+function openStudioCastModal({ jobId = null, uploadId = null, asset = null, prompt = "" } = {}) {
+  if (!STUDIO.project) return;
+  $("#studio-cast-id").value = asset?.id || "";
+  $("#studio-cast-job").value = jobId || "";
+  $("#studio-cast-upload").value = uploadId || "";
+  $("#studio-cast-name").value = asset?.name || "";
+  $("#studio-cast-role").value = asset?.role || "character";
+  $("#studio-cast-prompt").value = asset?.prompt || prompt;
+  $("#studio-cast-negative").value = asset?.negative || "";
+  $("#studio-cast-title").textContent = asset ? "Edit cast member" : "New cast member";
+  $("#studio-cast-delete").classList.toggle("hidden", !asset);
+  $("#studio-cast-source").textContent = asset
+    ? (asset.upload_id ? "Keeps its reference media." : "Prompt only — no reference media.")
+    : jobId
+      ? "Uses this finished take as the reference media."
+      : uploadId
+        ? "Uses the locked direction as the reference media."
+        : "Prompt only — no reference media.";
+  $("#studio-cast-error").classList.add("hidden");
+  $("#studio-cast-modal").classList.remove("hidden");
+  openStudioNestedDialog($("#studio-cast-modal"));
+  $("#studio-cast-name").focus();
+}
+
+function closeStudioCastModal() {
+  const dialog = $("#studio-cast-modal");
+  dialog.classList.add("hidden");
+  closeStudioNestedDialog(dialog);
+}
+
+function studioCastError(message) {
+  const box = $("#studio-cast-error");
+  box.textContent = message;
+  box.classList.toggle("hidden", !message);
+}
+
+async function submitStudioCast(event) {
+  event.preventDefault();
+  const project = STUDIO.project;
+  if (!project) return;
+  const assetId = $("#studio-cast-id").value;
+  const name = $("#studio-cast-name").value.trim();
+  if (!name) {
+    studioCastError("Give the cast member a name.");
+    return;
+  }
+  const body = {
+    name,
+    role: $("#studio-cast-role").value,
+    prompt: $("#studio-cast-prompt").value.trim(),
+    negative: $("#studio-cast-negative").value.trim(),
+  };
+  if (!assetId) {
+    const jobId = $("#studio-cast-job").value;
+    const uploadId = $("#studio-cast-upload").value;
+    if (jobId) body.job_id = jobId;
+    else if (uploadId) body.upload_id = uploadId;
+  }
+  const button = $("#btn-submit-studio-cast");
+  button.disabled = true;
+  button.textContent = "Saving…";
+  try {
+    const detail = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/assets" +
+        (assetId ? "/" + encodeURIComponent(assetId) : ""),
+      { method: "POST", json: body },
+    );
+    STUDIO.project = detail;
+    closeStudioCastModal();
+    renderStudio();
+    toast(assetId ? "Cast member updated" : "Cast member added", "ok");
+  } catch (error) {
+    studioCastError(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save";
+  }
+}
+
+async function removeStudioCast(assetId) {
+  const project = STUDIO.project;
+  if (!project) return;
+  try {
+    const detail = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) +
+        "/assets/" + encodeURIComponent(assetId),
+      { method: "DELETE" },
+    );
+    STUDIO.project = detail;
+    closeStudioCastModal();
+    renderStudio();
+    toast("Removed from cast", "ok");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderStudioCastPicker(item) {
+  const wrap = document.createElement("div");
+  wrap.className = "field";
+  wrap.id = "studio-item-cast";
+  const title = document.createElement("span");
+  title.textContent = "Cast";
+  wrap.appendChild(title);
+  const assets = STUDIO.project?.assets || [];
+  if (!assets.length) {
+    const note = document.createElement("p");
+    note.className = "tiny muted";
+    note.textContent = "No cast yet. Add one in the Cast panel above.";
+    wrap.appendChild(note);
+    return wrap;
+  }
+  const selected = new Set(item.asset_ids || []);
+  const list = document.createElement("div");
+  list.className = "studio-ref-list";
+  for (const asset of assets) {
+    const label = document.createElement("label");
+    label.className = "studio-ref";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.cast = asset.id;
+    input.checked = selected.has(asset.id);
+    const text = document.createElement("span");
+    text.textContent = `${asset.name} · ${asset.role}` +
+      (asset.upload_id ? " · ref" : "");
+    label.append(input, text);
+    list.appendChild(label);
+  }
+  const note = document.createElement("p");
+  note.className = "tiny muted";
+  note.textContent = "Prompts join this item; references fill free slots.";
+  wrap.append(list, note);
+  return wrap;
+}
+
+function collectStudioCast() {
+  const wrap = $("#studio-item-cast");
+  if (!wrap) return null;
+  const boxes = [...wrap.querySelectorAll("input[data-cast]")];
+  if (!boxes.length) return [];
+  return boxes.filter((box) => box.checked).map((box) => box.dataset.cast);
+}
+
+function studioCompareTake(job, item) {
+  const output = (job.outputs || [])[0];
+  if (!output || output.kind !== "image") {
+    toast("Comparison works on stills. Pick two image takes.", "warn");
+    return;
+  }
+  const entry = compareItemFromJob(job, output, 0);
+  entry.accept = { projectId: STUDIO.project.id, itemId: item.id };
+  const already = [state.compare.a, state.compare.b].some(
+    (pick) => pick && pick.jobId === entry.jobId,
+  );
+  compareOffer(entry);
+  if (!already && state.compare.a && state.compare.b) openCompare();
+}
+
+function renderStudioTake(job, item) {
+  const row = document.createElement("div");
+  row.className = "studio-take" + (job.id === item.chosen_job_id ? " chosen" : "");
+  const activeOutput = item.chosen_job_id || (item.jobs || []).find(
+    (entry) => entry.status === "succeeded" && (entry.outputs || []).length,
+  )?.id;
+  const clip = (job.outputs || [])[0]?.kind === "video";
+  const thumb = document.createElement(clip ? "video" : "img");
+  thumb.className = "studio-take-thumb";
+  if (clip) {
+    thumb.src = withToken((job.outputs || [])[0].url);
+    thumb.muted = true;
+    thumb.loop = true;
+    thumb.playsInline = true;
+    thumb.preload = "metadata";
+  } else {
+    thumb.src = studioJobThumb(job);
+    thumb.alt = "";
+    thumb.onerror = () => thumb.remove();
+  }
+  const info = document.createElement("div");
+  info.className = "studio-take-info";
+  const status = document.createElement("div");
+  status.className = "studio-take-status tiny status-inline";
+  const statusLabel = [
+    job.status,
+    job.status === "running" && job.progress_pct != null ? `${job.progress_pct}%` : null,
+    job.profile,
+    clip ? "clip" : null,
+    job.params?.seed !== undefined && job.params?.seed !== null
+      ? `seed ${job.params.seed}`
+      : null,
+    job.id === item.chosen_job_id ? "accepted" : null,
+  ].filter(Boolean).join(" · ");
+  setStatusLabel(status, job.status, statusLabel);
+  const prompt = document.createElement("div");
+  prompt.className = "tiny muted studio-take-prompt";
+  prompt.textContent = (job.prompt || "").slice(0, 140);
+  info.append(status, prompt);
+
+  const actions = document.createElement("div");
+  actions.className = "studio-take-actions";
+  const done = job.status === "succeeded" && (job.outputs || []).length;
+  if (done && job.id !== item.chosen_job_id) {
+    const accept = document.createElement("button");
+    accept.type = "button";
+    accept.className = "accept small";
+    accept.textContent = "Accept";
+    accept.addEventListener("click", () => acceptStudioTake(item, job));
+    actions.appendChild(accept);
+  }
+  if (done) {
+    const cast = document.createElement("button");
+    cast.type = "button";
+    cast.className = "ghost small";
+    cast.textContent = "To cast";
+    cast.dataset.studioTakeAction = "cast";
+    cast.dataset.studioJobId = job.id;
+    cast.title = "Save this take as a named cast reference";
+    cast.addEventListener("click", () => openStudioCastModal({
+      jobId: job.id,
+      prompt: job.prompt || "",
+    }));
+    actions.appendChild(cast);
+    if (!clip) {
+      const compare = document.createElement("button");
+      compare.type = "button";
+      compare.className = "ghost small";
+      compare.textContent = "Compare";
+      compare.dataset.studioTakeAction = "compare";
+      compare.dataset.studioJobId = job.id;
+      compare.title = "Compare this take against another (A/B)";
+      compare.addEventListener("click", () => studioCompareTake(job, item));
+      actions.appendChild(compare);
+    }
+  }
+  const outputKind = (job.outputs || [])[0]?.kind;
+  const canLock = studioTargetMedia() === "video"
+    ? outputKind === "video"
+    : outputKind === "image";
+  if (done && canLock && !STUDIO.project?.anchor?.upload_id) {
+    const lock = document.createElement("button");
+    lock.type = "button";
+    lock.className = "primary small";
+    lock.textContent = "Lock this";
+    lock.addEventListener("click", () => lockStudioTake(job));
+    actions.appendChild(lock);
+  }
+  if (job.status === "running" || job.status === "queued") {
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "ghost small danger";
+    stop.textContent = "Stop";
+    stop.addEventListener("click", () => cancelStudioJob(job));
+    actions.appendChild(stop);
+  }
+  if (done) {
+    const icons = document.createElement("span");
+    icons.className = "studio-take-icons";
+    icons.append(
+      studioIconButton("pin", "Pin as project reference", () => pinStudioTake(job)),
+    );
+    if (job.id === activeOutput) {
+      icons.append(
+        studioIconButton("save", "Save item details", () => saveStudioItem(item)),
+        studioIconButton("delete", "Delete item and its takes", () => deleteStudioItem(item)),
+      );
+    }
+    actions.appendChild(icons);
+  }
+  row.append(thumb, info, actions);
+  return row;
+}
+
+function renderStudioStrip() {
+  const strip = $("#studio-strip");
+  const project = STUDIO.project;
+  if (!project) {
+    strip.classList.add("hidden");
+    return;
+  }
+  strip.classList.remove("hidden");
+  const items = project.items || [];
+  const accepted = items.filter((item) => item.chosen_job_id).length;
+  const running = items.filter((item) => item.active_job_id).length;
+  const target = studioTargetMedia(project);
+  strip.textContent = [
+    `${items.length} item${items.length === 1 ? "" : "s"}`,
+    `${accepted} accepted`,
+    running ? `${running} generating` : null,
+    target === "video"
+      ? "Accepted clips stitch in board order."
+      : "Accepted takes feed continuity for the next item.",
+  ].filter(Boolean).join(" · ");
+  renderStudioExport();
+}
+
+function studioAccepted(project) {
+  const items = project?.items || [];
+  const accepted = [];
+  for (const item of items) {
+    if (!item.chosen_job_id) continue;
+    const job = (item.jobs || []).find((entry) => entry.id === item.chosen_job_id);
+    if (job) accepted.push(job);
+  }
+  return accepted;
+}
+
+function renderStudioExport() {
+  const box = $("#studio-export");
+  if (!box) return;
+  const project = STUDIO.project;
+  if (!project) {
+    box.classList.add("hidden");
+    return;
+  }
+  const video = studioTargetMedia(project) === "video";
+  const ready = Number(project.stitch_ready || 0);
+  const last = project.settings?.last_stitch || null;
+  const button = $("#studio-stitch");
+  button.classList.toggle("hidden", !video);
+  button.disabled = ready < 2 || Boolean(project.active);
+  button.textContent = ready >= 2 ? `Stitch ${ready} clips` : "Stitch clips";
+  const link = $("#studio-stitch-link");
+  const showLink = video && Boolean(last?.url);
+  link.classList.toggle("hidden", !showLink);
+  if (showLink) link.href = withToken(last.url);
+  const note = $("#studio-stitch-note");
+  note.classList.toggle("hidden", !video);
+  note.textContent = [
+    project.active ? "Wait for the running clip." : null,
+    ready >= 2 ? null : "Accept two or more clips to stitch.",
+    last ? `last stitch ${last.clips} clips · ${last.duration_s}s` : null,
+  ].filter(Boolean).join(" · ");
+
+  const accepted = studioAccepted(project);
+  const stills = accepted.filter((job) => (job.outputs || [])[0]?.kind === "image").length;
+  box.classList.toggle("hidden", !video && !accepted.length);
+  const actions = $("#studio-export-actions");
+  actions.classList.toggle("hidden", !accepted.length);
+  $("#studio-export-sheet").disabled = !stills;
+  $("#studio-export-sheet").title = stills ? "Every accepted still in one grid" : "Accept a still first";
+  $("#studio-export-mp4").disabled = stills < 2;
+  $("#studio-export-mp4").title = stills < 2 ? "Accept two stills first" : "Accepted stills as a short clip";
+  $("#studio-export-zip").disabled = !accepted.length;
+
+  const exported = Object.values(project.settings?.exports || {})
+    .filter((entry) => entry?.url)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
+  const exportLink = $("#studio-export-link");
+  exportLink.classList.toggle("hidden", !exported);
+  if (exported) {
+    exportLink.href = withToken(exported.url);
+    exportLink.textContent = `Open last ${exported.format}`;
+  }
+}
+
+async function exportStudioProject(format) {
+  const project = STUDIO.project;
+  if (!project) return;
+  const buttons = {
+    sheet: $("#studio-export-sheet"),
+    zip: $("#studio-export-zip"),
+    mp4: $("#studio-export-mp4"),
+  };
+  const button = buttons[format];
+  const label = button?.textContent;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Exporting…";
+  }
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/export",
+      { method: "POST", json: { format } },
+    );
+    const link = document.createElement("a");
+    link.href = withToken(result.url);
+    link.download = "";
+    link.target = "_blank";
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    toast(
+      `Exported ${result.format} · ${result.items} item${result.items === 1 ? "" : "s"}`,
+      "ok",
+    );
+    if (result.project) {
+      STUDIO.project = result.project;
+      renderStudio();
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    if (button) {
+      button.textContent = label;
+      renderStudioExport();
+    }
+  }
+}
+
+function updateStudioProjectNote() {
+  const id = $("#studio-project-template")?.value;
+  const template = STUDIO.templates.find((item) => item.id === id);
+  $("#studio-project-note").textContent = template?.description || "";
+  renderStudioTemplateSamples(template);
+}
+
+function renderStudioTemplateSamples(template = null) {
+  const box = $("#studio-template-samples");
+  if (!box) return;
+  box.innerHTML = "";
+  const samples = template?.samples || [];
+  box.classList.toggle("hidden", !samples.length);
+  for (const sample of samples) {
+    const figure = document.createElement("figure");
+    figure.className = "studio-template-sample";
+    if (sample.media === "video") {
+      const video = document.createElement("video");
+      video.src = withToken(sample.url);
+      video.muted = true;
+      video.loop = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      if (sample.poster_url) video.poster = withToken(sample.poster_url);
+      video.addEventListener("mouseenter", () => video.play().catch(() => {}));
+      video.addEventListener("mouseleave", () => video.pause());
+      figure.appendChild(video);
+    } else {
+      const img = document.createElement("img");
+      img.src = withToken(sample.url);
+      img.alt = sample.label || template.name;
+      img.loading = "lazy";
+      figure.appendChild(img);
+    }
+    const caption = document.createElement("figcaption");
+    caption.textContent = sample.label;
+    figure.appendChild(caption);
+    box.appendChild(figure);
+  }
+}
+
+function openStudioProjectModal(templateId = "") {
+  STUDIO.projectFormMode = "create";
+  const template = STUDIO.templates.find((item) => item.id === templateId);
+  const media = template?.kind === "video" ? "video" : "image";
+  $("#studio-project-title").textContent = "New Project";
+  $("#btn-submit-studio-project").textContent = "Create project";
+  $("#studio-project-media-field").classList.remove("hidden");
+  $("#studio-project-template-field").classList.remove("hidden");
+  $("#studio-project-name-input").value = "";
+  $("#studio-project-media").value = media;
+  renderStudioProjectTemplates(media);
+  if ([...$("#studio-project-template").options].some(
+    (option) => option.value === templateId,
+  )) {
+    $("#studio-project-template").value = templateId;
+  }
+  $("#studio-project-error").classList.add("hidden");
+  updateStudioProjectNote();
+  $("#studio-project-modal").classList.remove("hidden");
+  setTimeout(() => $("#studio-project-name-input").focus(), 0);
+}
+
+function openStudioRenameModal() {
+  if (!STUDIO.project) return;
+  STUDIO.projectFormMode = "rename";
+  $("#studio-project-title").textContent = "Rename project";
+  $("#btn-submit-studio-project").textContent = "Save name";
+  $("#studio-project-media-field").classList.add("hidden");
+  $("#studio-project-template-field").classList.add("hidden");
+  $("#studio-project-name-input").value = STUDIO.project.name;
+  $("#studio-project-error").classList.add("hidden");
+  $("#studio-project-note").textContent = "The project id and its jobs do not change.";
+  $("#studio-project-modal").classList.remove("hidden");
+  setTimeout(() => {
+    $("#studio-project-name-input").focus();
+    $("#studio-project-name-input").select();
+  }, 0);
+}
+
+function closeStudioProjectModal() {
+  $("#studio-project-modal").classList.add("hidden");
+}
+
+async function submitStudioProject(event) {
+  event.preventDefault();
+  const name = $("#studio-project-name-input").value.trim();
+  if (!name) {
+    $("#studio-project-error").textContent = "Give the project a name.";
+    $("#studio-project-error").classList.remove("hidden");
+    return;
+  }
+  const button = $("#btn-submit-studio-project");
+  button.disabled = true;
+  try {
+    if (STUDIO.projectFormMode === "rename" && STUDIO.project) {
+      const project = await api(
+        "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id),
+        { method: "PATCH", json: { name } },
+      );
+      closeStudioProjectModal();
+      STUDIO.project = project;
+      renderStudio();
+      await loadStudioProjects();
+      return;
+    }
+    const project = await api("/api/studio/projects", {
+      method: "POST",
+      json: { name, template: $("#studio-project-template").value || "free" },
+    });
+    closeStudioProjectModal();
+    await loadStudioProjects();
+    await openStudioProject(project.id);
+  } catch (error) {
+    $("#studio-project-error").textContent = error.message;
+    $("#studio-project-error").classList.remove("hidden");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteStudioProject(project = STUDIO.project) {
+  if (!project) return;
+  if (!confirm(
+    `Delete the project "${project.name}"? Jobs and outputs stay in History.`,
+  )) return;
+  const current = STUDIO.project?.id === project.id;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id),
+      { method: "DELETE" },
+    );
+    delete STUDIO.continueModes[project.id];
+    if (!current) {
+      await loadStudioProjects();
+      return;
+    }
+    STUDIO.project = null;
+    STUDIO.selectedItemId = null;
+    if (STUDIO.poll) {
+      clearInterval(STUDIO.poll);
+      STUDIO.poll = null;
+    }
+    await loadStudioProjects();
+    const next = STUDIO.projects[0]?.id || null;
+    if (next) await openStudioProject(next);
+    else {
+      updateUrl({ view: "studio", project: null, item: null });
+      renderStudio();
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function draftStudioTakes() {
+  const project = STUDIO.project;
+  if (!project) return;
+  const prompt = $("#studio-draft-prompt").value.trim();
+  if (!prompt) {
+    toast("Write the direction to explore first.", "error");
+    $("#studio-draft-prompt").focus();
+    return;
+  }
+  const button = $("#btn-studio-draft");
+  button.disabled = true;
+  button.textContent = "Drafting…";
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/draft",
+      {
+        method: "POST",
+        json: {
+          prompt,
+          count: Math.max(1, Math.min(8, Number($("#studio-draft-count").value) || 4)),
+          profile: $("#studio-draft-profile").value || null,
+        },
+      },
+    );
+    STUDIO.selectedItemId = result.item?.id || STUDIO.selectedItemId;
+    $("#studio-draft-prompt").value = "";
+    toast(`Queued ${result.jobs?.length || 0} draft takes`, "ok");
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Draft";
+  }
+}
+
+async function stitchStudioProject() {
+  const project = STUDIO.project;
+  if (!project) return;
+  const button = $("#studio-stitch");
+  button.disabled = true;
+  button.textContent = "Stitching…";
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/stitch",
+      { method: "POST" },
+    );
+    STUDIO.project = result.project;
+    toast(`Stitched ${result.stitch?.clips || 0} clips`, "ok");
+    renderStudio();
+    loadStudioProjects();
+  } catch (error) {
+    toast(error.message, "error");
+    renderStudioExport();
+  }
+}
+
+async function saveStudioItem(item) {
+  const prompt = $("#studio-item-prompt")?.value ?? item.prompt;
+  const label = $("#studio-item-label")?.value ?? item.label;
+  const profile = $("#studio-item-profile")?.value || null;
+  const params = collectStudioParams(item, profile ? studioProfile(profile) : null);
+  const references = collectStudioReferences();
+  const assets = collectStudioCast();
+  try {
+    const body = { prompt, label, params };
+    if (references) body.reference_ids = references;
+    if (assets) body.asset_ids = assets;
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(item.id),
+      { method: "POST", json: body },
+    );
+    toast("Item saved", "ok");
+    await refreshStudioProject({ quiet: true });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function studioProfile(profileId) {
+  return state.profiles.find((profile) => profile.id === profileId) || null;
+}
+
+async function generateStudioItem(item) {
+  const prompt = $("#studio-item-prompt")?.value ?? item.prompt;
+  const label = $("#studio-item-label")?.value ?? item.label;
+  const profile = $("#studio-item-profile")?.value || null;
+  const params = collectStudioParams(item, profile ? studioProfile(profile) : null);
+  const references = collectStudioReferences();
+  const assets = collectStudioCast();
+  try {
+    const body = { prompt, label, params };
+    if (references) body.reference_ids = references;
+    if (assets) body.asset_ids = assets;
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(item.id),
+      { method: "POST", json: body },
+    );
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(item.id) + "/generate",
+      { method: "POST", json: profile ? { profile } : {} },
+    );
+    toast("Queued", "ok");
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function acceptStudioTake(item, job) {
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(item.id) + "/accept",
+      { method: "POST", json: { job_id: job.id } },
+    );
+    toast("Take accepted", "ok");
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function lockStudioTake(job) {
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) + "/lock",
+      {
+        method: "POST",
+        json: {
+          job_id: job.id,
+          continue_from: $("#studio-continue-mode")?.value || null,
+        },
+      },
+    );
+    toast("Direction locked", "ok");
+    STUDIO.itemProfiles = {};
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function unlockStudio() {
+  if (!STUDIO.project) return;
+  if (!confirm("Unlock the direction? The anchor is cleared; existing jobs stay.")) return;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) + "/unlock",
+      { method: "POST" },
+    );
+    toast("Unlocked", "ok");
+    STUDIO.itemProfiles = {};
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function batchStudioItems(generate) {
+  const project = STUDIO.project;
+  if (!project) return;
+  const projectId = project.id;
+  const field = $("#studio-batch-prompts");
+  const prompts = field.value
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!prompts.length) {
+    toast("Write one prompt per line.", "error");
+    field.focus();
+    return;
+  }
+  if (STUDIO.batchRequests.has(projectId)) return;
+  const request = { token: Symbol("studio-batch") };
+  STUDIO.batchRequests.set(projectId, request);
+  const submittedText = field.value;
+  const button = $(generate ? "#btn-studio-batch-generate" : "#btn-studio-batch-add");
+  const label = button.textContent;
+  syncStudioBatchControls();
+  button.textContent = generate ? "Queuing…" : "Adding…";
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(projectId) + "/batch",
+      {
+        method: "POST",
+        json: {
+          prompts,
+          generate: Boolean(generate),
+          profile: $("#studio-item-profile")?.value || null,
+        },
+      },
+    );
+    const created = result.items || [];
+    if (generate) {
+      STUDIO.batchJobs.set(
+        projectId,
+        new Map((result.jobs || []).map((job) => [job.id, job])),
+      );
+    } else {
+      STUDIO.batchJobs.delete(projectId);
+    }
+    if (
+      STUDIO.project?.id === projectId
+      && STUDIO.batchRequests.get(projectId)?.token === request.token
+    ) {
+      if (field.value === submittedText) field.value = "";
+      if (created.length) STUDIO.selectedItemId = created[created.length - 1].id;
+      toast(
+        generate
+          ? `Added ${created.length} items and queued ${result.jobs?.length || 0} takes`
+          : `Added ${created.length} items`,
+        "ok",
+      );
+      await refreshStudioProject();
+    }
+  } catch (error) {
+    if (STUDIO.project?.id === projectId) toast(error.message, "error");
+  } finally {
+    if (STUDIO.batchRequests.get(projectId)?.token === request.token) {
+      STUDIO.batchRequests.delete(projectId);
+      if (STUDIO.project?.id === projectId) {
+        button.disabled = false;
+        button.textContent = label;
+        syncStudioBatchControls();
+      }
+    }
+  }
+}
+
+async function addStudioItem() {
+  if (!STUDIO.project) return;
+  const position = (STUDIO.project.items || []).length;
+  try {
+    const project = await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) + "/items",
+      {
+        method: "POST",
+        json: {
+          items: [{
+            kind: "item",
+            label: `Item ${position + 1}`,
+            prompt: "",
+          }],
+        },
+      },
+    );
+    STUDIO.project = project;
+    STUDIO.selectedItemId = project.items[project.items.length - 1]?.id || STUDIO.selectedItemId;
+    updateUrl({ item: STUDIO.selectedItemId || null });
+    renderStudio();
+    loadStudioProjects();
+    $("#studio-item-prompt")?.focus();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function deleteStudioItem(item) {
+  if (!confirm("Delete this item? Its jobs and outputs stay in history.")) return;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(item.id),
+      { method: "DELETE" },
+    );
+    if (STUDIO.selectedItemId === item.id) STUDIO.selectedItemId = null;
+    delete STUDIO.itemProfiles[item.id];
+    await refreshStudioProject();
+    updateUrl({ item: STUDIO.selectedItemId || null });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function cancelStudioJob(job) {
+  try {
+    await api("/api/jobs/" + encodeURIComponent(job.id) + "/cancel", { method: "POST" });
+    toast("Stopped", "ok");
+    await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function bindStudio() {
+  $("#studio-new-project").addEventListener("click", () => openStudioProjectModal());
+  $("#studio-project-description").addEventListener("blur", saveStudioDescription);
+  $("#studio-add-pin").addEventListener("click", () => $("#studio-pin-file").click());
+  $("#studio-pin-file").addEventListener("change", () => {
+    pinStudioFiles($("#studio-pin-file").files);
+    $("#studio-pin-file").value = "";
+  });
+  $("#btn-studio-batch-add").addEventListener("click", () => batchStudioItems(false));
+  $("#btn-studio-batch-generate").addEventListener("click", () => batchStudioItems(true));
+  $("#studio-stitch").addEventListener("click", stitchStudioProject);
+  $("#studio-export-sheet").addEventListener("click", () => exportStudioProject("sheet"));
+  $("#studio-export-zip").addEventListener("click", () => exportStudioProject("zip"));
+  $("#studio-export-mp4").addEventListener("click", () => exportStudioProject("mp4"));
+  $("#studio-unlock").addEventListener("click", unlockStudio);
+  $("#btn-studio-draft").addEventListener("click", draftStudioTakes);
+  $("#studio-inspector-open").addEventListener("click", openStudioInspector);
+  $("#studio-inspector-close").addEventListener("click", () => closeStudioInspectorSheet());
+  $("#studio-inspector-scrim").addEventListener("click", () => closeStudioInspectorSheet());
+  document.addEventListener("keydown", handleStudioNestedDialogKeyboard);
+  document.addEventListener("keydown", handleStudioSheetKeyboard);
+  window.matchMedia("(max-width: 700px)").addEventListener("change", syncStudioInspectorSheet);
+  $("#studio-project-media").addEventListener("change", () => {
+    renderStudioProjectTemplates($("#studio-project-media").value);
+    updateStudioProjectNote();
+  });
+  $("#studio-project-template").addEventListener("change", updateStudioProjectNote);
+  $("#studio-project-form").addEventListener("submit", submitStudioProject);
+  $("#btn-cancel-studio-project").addEventListener("click", closeStudioProjectModal);
+  $("#btn-close-studio-project").addEventListener("click", closeStudioProjectModal);
+  $("#studio-project-modal").addEventListener("click", (event) => {
+    if (event.target === $("#studio-project-modal")) closeStudioProjectModal();
+  });
+  $("#studio-cast-new").addEventListener("click", () => openStudioCastModal());
+  $("#studio-cast-form").addEventListener("submit", submitStudioCast);
+  $("#btn-cancel-studio-cast").addEventListener("click", closeStudioCastModal);
+  $("#btn-close-studio-cast").addEventListener("click", closeStudioCastModal);
+  $("#studio-cast-modal").addEventListener("click", (event) => {
+    if (event.target === $("#studio-cast-modal")) closeStudioCastModal();
+  });
+  $("#studio-cast-delete").addEventListener("click", async () => {
+    const assetId = $("#studio-cast-id").value;
+    const name = $("#studio-cast-name").value.trim() || "this cast member";
+    if (!assetId || !confirm(`Remove "${name}" from the cast?`)) return;
+    await removeStudioCast(assetId);
+  });
+  $("#studio-draft-prompt").addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") draftStudioTakes();
+  });
+  $("#studio-continue-mode").addEventListener("change", () => {
+    if (STUDIO.project) {
+      STUDIO.continueModes[STUDIO.project.id] = $("#studio-continue-mode").value;
+    }
+  });
+}
+
+document.addEventListener("DOMContentLoaded", bindStudio);

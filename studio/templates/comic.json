@@ -1,0 +1,34 @@
+{
+  "id": "comic",
+  "name": "World Building",
+  "kind": "image",
+  "layout": "strip",
+  "description": "Lock the world look, then build out landmarks, interiors and details that belong together.",
+  "settings": {
+    "draft_profile": "sdxl_fast",
+    "produce_profile": "flux3_edit",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "previous-first"
+  },
+  "items": [
+    {
+      "kind": "location",
+      "label": "Key landmark"
+    },
+    {
+      "kind": "location",
+      "label": "Interior"
+    },
+    {
+      "kind": "location",
+      "label": "Exterior"
+    },
+    {
+      "kind": "detail",
+      "label": "Detail sheet"
+    }
+  ],
+  "export": "image",
+  "draft_prompt": "a rain-soaked harbor town at dusk, timber houses, brass lamps, cinematic wide shot"
+}

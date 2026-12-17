@@ -1,0 +1,40 @@
+{
+  "LoadImage": {
+    "input": {
+      "required": {
+        "image": ["IMAGE"],
+        "upload": ["COMBO"]
+      }
+    }
+  },
+  "LoadImageMask": {
+    "input": {
+      "required": {
+        "image": ["IMAGE"],
+        "upload": ["COMBO"]
+      }
+    }
+  },
+  "CheckpointLoaderSimple": {
+    "input": {
+      "required": {
+        "ckpt_name": [["public.safetensors", "other.safetensors"]]
+      }
+    },
+    "output": ["MODEL", "CLIP", "VAE"]
+  },
+  "KSampler": {
+    "input": {
+      "required": {
+        "model": ["MODEL"],
+        "seed": ["INT"],
+        "steps": ["INT"],
+        "cfg": ["FLOAT"],
+        "sampler_name": ["COMBO"],
+        "scheduler": ["COMBO"],
+        "denoise": ["FLOAT"]
+      }
+    },
+    "output": ["LATENT"]
+  }
+}

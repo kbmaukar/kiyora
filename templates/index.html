@@ -1,0 +1,1308 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Kiyora</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="/static/icon-512.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon-180.png">
+  <script src="/static/theme.js?v={{ asset_version }}"></script>
+  <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" id="brand-home" href="/" title="Kiyora home">
+      <img class="logo" src="/static/brand/kiyora-mark.svg" alt="">
+      <span class="brand-name">Kiyora</span>
+      <span class="version">v{{ version }}</span>
+    </a>
+    <div class="mode-switch" id="mode-switch" role="group" aria-label="Local or Paid scope">
+      <button class="mode-option" id="mode-local" type="button" aria-pressed="true"
+              title="Local — this machine's GPU, no meter">Local</button>
+      <button class="mode-option" id="mode-paid" type="button" aria-pressed="false" disabled
+              title="Paid — remote GPU runs; metered backends draw from your pool">
+        <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-paid"></use></svg>
+        Paid
+      </button>
+    </div>
+    <div class="mode-switch view-switch" id="view-switch" role="group" aria-label="Create or Studio view">
+      <button class="mode-option active" id="view-create-btn" type="button"
+              aria-pressed="true" title="Write a prompt and generate">Create</button>
+      <button class="mode-option" id="view-studio-btn" type="button"
+              aria-pressed="false" title="Open projects and the board">Studio</button>
+    </div>
+    <button class="mode-setup hidden" id="btn-mode-setup" type="button"
+            title="Enable paid-gpu in backends.json, then restart Kiyora">
+      <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-paid"></use></svg>
+      <span>Set up Paid</span>
+    </button>
+    <div class="status" id="status">
+      <span class="loom-status" id="loom-status" role="status" aria-live="polite"
+            title="ComfyUI and LLM status">
+        <svg class="status-icon" id="loom-dot" aria-hidden="true">
+          <use href="/static/icons.svg#status-ready"></use>
+        </svg>
+        <span id="loom-label">Ready</span>
+      </span>
+    </div>
+    <div class="top-actions">
+      <button class="icon-btn top-icon" id="btn-chat" type="button"
+              title="Open Kira, the Kiyora assistant" aria-label="Open Kira, the Kiyora assistant"
+              aria-controls="chat-drawer" aria-expanded="false">
+        <svg class="kira-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <defs>
+            <linearGradient id="kira-header-dot" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#6ee7b7"/>
+              <stop offset="1" stop-color="#67e8f9"/>
+            </linearGradient>
+          </defs>
+          <circle class="kira-ring" cx="12" cy="12" r="11.25"/>
+          <circle class="kira-dot" cx="12" cy="12" r="5" fill="url(#kira-header-dot)"/>
+        </svg>
+        <span class="chat-state-label" id="chat-state-label" aria-live="polite"></span>
+      </button>
+      <button class="icon-btn top-icon" id="btn-docs" type="button"
+              title="Read the README and path reference" aria-label="Docs and paths">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+        </svg>
+      </button>
+      <button class="icon-btn top-icon" id="btn-settings" type="button"
+              title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <h1 class="sr-only">Kiyora media studio</h1>
+  <main class="layout create-workspace" id="view-create">
+    <div class="layout-column">
+      <section class="panel composer">
+        <div class="panel-head">
+          <h2>Create</h2>
+          <span class="hint" id="profile-hint"></span>
+        </div>
+
+        <label class="field">
+          <span>Profile</span>
+          <select id="profile"></select>
+        </label>
+        <p class="note hidden" id="profile-notes"></p>
+
+        <label class="field">
+          <span>Prompt</span>
+          <textarea id="prompt" rows="6" placeholder="Describe the image or video you want…"></textarea>
+        </label>
+
+        <label class="field hidden" id="backend-field">
+          <span>Run on</span>
+          <select id="backend"></select>
+        </label>
+
+        <div class="row wrap">
+          <button class="ghost" id="btn-enhance" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-spark"></use></svg>
+            <span>Enhance prompt</span>
+          </button>
+          <label class="check"><input type="checkbox" id="notify-discord"> Discord</label>
+          <label class="check"><input type="checkbox" id="notify-telegram"> Telegram</label>
+        </div>
+
+        <div class="dropzone" id="dropzone" tabindex="0">
+          <input type="file" id="file-input" accept="image/*,video/*,.pdf,.txt" hidden>
+          <div class="drop-inner" id="drop-inner">
+            <span class="drop-icon">⇪</span>
+            <p><strong id="drop-title">Drop an image or video</strong> <span class="muted">or click to browse</span></p>
+            <p class="tiny muted" id="drop-help">Used by Edit and Animate profiles. Max 500 MB.</p>
+          </div>
+          <div class="preview hidden" id="input-preview"></div>
+        </div>
+
+        <div class="presets-row" id="presets-row"></div>
+
+        <details class="advanced" id="advanced">
+          <summary>Advanced settings</summary>
+          <div class="grid-fields" id="advanced-fields"></div>
+          <label class="field">
+            <span>Negative prompt</span>
+            <textarea id="negative" rows="2" placeholder="Things to avoid…"></textarea>
+          </label>
+          <label class="field" id="lora-field">
+            <span>LoRA</span>
+            <select id="lora-mode">
+              <option value="off">Off</option>
+              <option value="auto">Auto (best match)</option>
+              <option value="suggest">Suggest (review)</option>
+              <option value="manual">Manual</option>
+            </select>
+            <span class="tiny muted">Style/detail adapters from your reviewed catalogue. Speed LoRAs are built in.</span>
+          </label>
+          <div class="lora-panel hidden" id="lora-panel"></div>
+        </details>
+
+        <button class="primary big" id="btn-generate" type="button">Generate</button>
+        <p class="tiny muted" id="composer-hint"></p>
+      </section>
+
+    </div>
+
+    <div class="layout-column">
+      <section class="panel result">
+        <div class="panel-head">
+          <div class="panel-head-title">
+            <h2>Monitor</h2>
+            <span class="recipe-badge hidden" id="result-recipe-badge"></span>
+          </div>
+          <div class="result-head-actions">
+            <button class="badge status-chip" id="monitor-job-status" type="button" disabled>
+              <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-idle"></use></svg>
+              <span>Idle</span>
+            </button>
+            <button class="icon-action" id="btn-result-prev" type="button"
+                    title="Previous result (older)" aria-label="Previous result" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 5l-7 7 7 7"/>
+              </svg>
+            </button>
+            <button class="icon-action" id="btn-result-next" type="button"
+                    title="Next result (newer)" aria-label="Next result" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 5l7 7-7 7"/>
+              </svg>
+            </button>
+            <span class="result-icon-group hidden" id="result-icon-group">
+              <a class="icon-action hidden" id="btn-download" download
+                 title="Download" aria-label="Download">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/>
+                </svg>
+              </a>
+              <button class="icon-action hidden" id="btn-open-folder" type="button"
+                      title="Open in folder" aria-label="Open output folder">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>
+                </svg>
+              </button>
+              <button class="icon-action icon-action-danger hidden" id="btn-delete" type="button"
+                      title="Delete result" aria-label="Delete result">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 7h14M9 7V5h6v2m-8 0 1 12h8l1-12M10 11v5m4-5v5"/>
+                </svg>
+              </button>
+              <button class="icon-action hidden" id="btn-retry" type="button"
+                      title="Re-run" aria-label="Re-run">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
+                  <path d="M20 4v5h-5"/>
+                </svg>
+              </button>
+            </span>
+          </div>
+        </div>
+
+        <div class="progress-wrap hidden" id="progress-wrap">
+          <div class="progress"><div class="progress-bar" id="progress-bar"></div></div>
+          <div class="progress-meta">
+            <span id="progress-label">queued</span>
+            <span id="progress-eta"></span>
+          </div>
+          <div class="progress-warning hidden" id="progress-warning">
+            <span id="progress-warning-text"></span>
+            <button class="ghost small" id="btn-stop-decode" type="button">Stop job</button>
+          </div>
+          <div class="recovery-notice hidden" id="job-recovery-notice"
+               role="status" aria-live="polite">
+            <span id="job-recovery-text"></span>
+            <button class="ghost small hidden" id="btn-retry-runtime-recovery"
+                    type="button">Retry cleanup</button>
+          </div>
+          <div class="resource-line hidden" id="progress-resources"></div>
+        </div>
+
+        <div class="empty" id="result-empty">
+          <div class="empty-art"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-image"></use></svg></div>
+          <p>Your output will appear here.</p>
+        </div>
+
+        <div class="result-media hidden" id="result-media"></div>
+        <div class="error hidden" id="result-error"></div>
+
+        <div class="result-actions hidden" id="result-actions">
+          <button class="ghost" id="btn-use-input" type="button">Use as input</button>
+          <button class="ghost hidden" id="btn-describe-prompt" type="button"
+                  title="Attach this result to Kira and ask for a reusable prompt">Describe as prompt</button>
+          <button class="ghost" id="btn-upscale-2" type="button">Upscale ×2</button>
+          <button class="ghost" id="btn-save-result-recipe" type="button">Save as recipe</button>
+          <button class="ghost hidden" id="btn-compare-parent" type="button">Compare with original</button>
+          <button class="ghost hidden" id="btn-compare-reference" type="button">Compare with reference</button>
+          <button class="danger hidden" id="btn-cancel" type="button">Cancel</button>
+        </div>
+
+        <details class="result-details hidden" id="result-details" open>
+          <summary>Details</summary>
+          <div class="result-prompt-head">
+            <span class="tiny muted">Prompt used</span>
+            <button class="ghost small" id="btn-reuse" type="button"
+                    title="Load this profile, prompt and settings into Create">Re-use</button>
+          </div>
+          <div class="prompt-box">
+            <div class="result-prompt" id="result-prompt"></div>
+            <button class="copy-icon" id="btn-copy-prompt" type="button"
+                    title="Copy prompt" aria-label="Copy prompt">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2"/>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+              </svg>
+            </button>
+          </div>
+          <div class="result-negative hidden" id="result-negative">
+            <div class="result-negative-text" id="result-negative-text"></div>
+            <button class="copy-icon" id="btn-copy-negative" type="button"
+                    title="Copy negative prompt" aria-label="Copy negative prompt">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2"/>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+              </svg>
+            </button>
+          </div>
+          <div class="result-settings" id="result-settings"></div>
+        </details>
+
+        <details class="revise hidden" id="revise-block">
+          <summary>Revise</summary>
+          <div class="revise-body">
+            <div class="revise-head">
+              <label class="field">
+                <span>Revise with</span>
+                <select id="revise-profile"></select>
+              </label>
+              <label class="check revise-compare-check">
+                <input type="checkbox" id="revise-compare" checked> Compare when done
+              </label>
+            </div>
+            <label class="field">
+              <span>Change <span class="muted tiny">optional</span></span>
+              <textarea id="revise-input" rows="2" maxlength="2000"
+                        placeholder="Leave empty to re-run exactly. Type a change and press Submit."></textarea>
+            </label>
+            <div class="revise-refs" id="revise-refs"></div>
+            <div class="revise-foot">
+              <button class="ghost small" id="btn-add-revise-ref" type="button">Add reference</button>
+              <button class="primary small" id="btn-revise-submit" type="button">Submit</button>
+            </div>
+            <input type="file" id="revise-file-input" accept="image/*" hidden>
+            <p class="tiny muted revise-note">
+              <strong>Submit</strong> applies the change to this result; extra references
+              are combined with it, in order. <strong>Re-run</strong> in the header adds
+              the change to the prompt and generates fresh.
+            </p>
+          </div>
+        </details>
+      </section>
+
+    </div>
+
+    <div class="create-side-tabs" id="create-workbench-tabs" role="tablist"
+         aria-label="Create side panel">
+      <button class="create-tab active" id="create-tab-history" type="button"
+              role="tab" aria-selected="true" aria-controls="create-panel-history"
+              data-create-tab="history">History</button>
+      <button class="create-tab" id="create-tab-metrics" type="button"
+              role="tab" aria-selected="false" aria-controls="metrics-panel"
+              data-create-tab="metrics" tabindex="-1">Metrics</button>
+      <button class="create-tab" id="create-tab-recipes" type="button"
+              role="tab" aria-selected="false" aria-controls="create-panel-recipes"
+              data-create-tab="recipes" tabindex="-1">Recipes</button>
+    </div>
+
+    <section class="panel history" id="create-panel-history" role="tabpanel"
+             aria-labelledby="create-tab-history">
+      <div class="panel-head">
+        <h2>History</h2>
+        <div class="result-head-actions">
+          <a class="ghost small" id="btn-see-all" data-token-link="/outputs"
+             href="/outputs" target="_blank" rel="noopener"
+             title="Browse every result in a new tab">See all</a>
+          <button class="ghost small" id="btn-refresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="history-list" id="history-list">
+        <p class="muted tiny">No jobs yet.</p>
+      </div>
+      <div class="history-pager hidden" id="history-pager">
+        <button class="ghost small" id="btn-history-prev" type="button"
+                title="Newer jobs" disabled>
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-prev"></use></svg>
+          <span>Newer</span>
+        </button>
+        <span class="tiny muted" id="history-page">Page 1 of 1</span>
+        <button class="ghost small" id="btn-history-next" type="button"
+                title="Older jobs" disabled>
+          <span>Older</span>
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-next"></use></svg>
+        </button>
+      </div>
+    </section>
+
+    <section class="panel metrics" id="metrics-panel" role="tabpanel"
+             aria-labelledby="create-tab-metrics" hidden>
+      <div class="panel-head">
+        <h2>
+          <a class="panel-title-link" id="btn-metrics-open" data-token-link="/metrics"
+             href="/metrics" title="Open detailed metrics">
+            Metrics
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-external"></use></svg>
+          </a>
+        </h2>
+        <button class="badge status-chip" id="job-status" type="button" disabled>
+          <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-idle"></use></svg>
+          <span>Idle</span>
+        </button>
+      </div>
+      <div class="metrics-cards" id="metrics-cards"></div>
+      <div class="metrics-resources">
+        <h3 class="metrics-subhead">Resources</h3>
+        <div class="resource-grid" id="metrics-resources"></div>
+        <div class="metrics-free">
+          <button class="ghost small" id="btn-free-memory" type="button"
+                  title="Unload ComfyUI's cached models and empty the CUDA cache">
+            Free memory
+          </button>
+          <span class="tiny muted">Unloads cached models; the next job reloads them.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel recipes-panel hidden" id="create-panel-recipes" role="tabpanel"
+             aria-labelledby="create-tab-recipes">
+      <div class="panel-head">
+        <h2>Recipes</h2>
+        <span class="tiny muted">Saved setups</span>
+      </div>
+      <div class="recipes-block">
+        <details class="recipes-tray" id="recipes-tray" open>
+          <summary>Saved recipes <span class="tiny muted">apply a setup without replacing the prompt</span></summary>
+          <div class="recipes-body">
+            <p class="tiny muted">
+              A recipe saves the profile, presets, advanced values, LoRAs and
+              negative prompt. Prompts stay separate so one recipe serves many ideas.
+            </p>
+            <div class="recipe-toolbar">
+              <button class="icon-action" id="btn-save-recipe" type="button"
+                      title="Save current as recipe" aria-label="Save current as recipe">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14"/>
+                </svg>
+              </button>
+              <button class="icon-action" id="btn-import-recipe" type="button"
+                      title="Import recipe" aria-label="Import recipe">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 16V4m0 0-4 4m4-4 4 4M5 20h14"/>
+                </svg>
+              </button>
+              <button class="icon-action" id="btn-refresh-recipes" type="button"
+                      title="Refresh recipes" aria-label="Refresh recipes">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
+                  <path d="M20 4v5h-5"/>
+                </svg>
+              </button>
+            </div>
+            <div class="studio-list" id="recipe-list"></div>
+          </div>
+        </details>
+        <div class="recipe-active hidden" id="recipe-active"></div>
+      </div>
+    </section>
+
+    <footer class="create-status-bar" id="create-status-bar">
+      <span class="create-status-item" id="create-status-scope">Local workspace</span>
+      <span class="create-status-item" id="create-status-services">Services loading…</span>
+      <span class="create-status-item" id="create-status-queue">Queue 0</span>
+      <span class="create-status-item grow" id="create-status-job">No active job</span>
+    </footer>
+  </main>
+
+  <main class="studio-view hidden" id="view-studio">
+    <div class="studio-bar" id="studio-view-bar">
+      <div class="studio-bar-main">
+        <h2>Studio</h2>
+        <span class="tiny muted" id="studio-status"></span>
+      </div>
+    </div>
+
+    <div class="studio-grid">
+      <aside class="panel studio-rail" aria-label="Studio projects">
+        <div class="panel-head">
+          <h2>Projects</h2>
+          <button class="primary small" id="studio-new-project" type="button">New Project</button>
+        </div>
+        <div class="studio-list" id="studio-project-list" role="navigation"
+             aria-label="Projects and scenes">
+          <div class="studio-empty">No projects yet.</div>
+        </div>
+        <div class="studio-templates">
+          <h3 class="studio-subhead">Start from</h3>
+          <div class="studio-template-list" id="studio-template-list"></div>
+        </div>
+      </aside>
+
+      <section class="panel studio-main">
+        <div class="panel-head studio-main-head">
+          <div>
+            <h2 id="studio-project-name">No project selected</h2>
+            <span class="tiny muted" id="studio-project-meta"></span>
+          </div>
+          <div class="row wrap" id="studio-stage-actions">
+            <button class="ghost small hidden" id="studio-inspector-open" type="button"
+                    title="Open project Draft and Cast settings">Project setup</button>
+            <button class="primary small hidden" id="studio-unlock" type="button">Unlock</button>
+          </div>
+        </div>
+
+        <div class="studio-anchor hidden" id="studio-anchor"></div>
+
+        <section class="studio-brief hidden" id="studio-brief">
+          <label class="field">
+            <span>Description</span>
+            <textarea id="studio-project-description" rows="3"
+                      placeholder="What is this project about?"></textarea>
+          </label>
+          <div class="studio-pins">
+            <div class="studio-pins-head">
+              <span class="studio-subhead">Pinned references</span>
+              <button class="ghost small" id="studio-add-pin" type="button">+ Add reference</button>
+              <input type="file" id="studio-pin-file" accept="image/*,video/*" multiple hidden>
+            </div>
+            <div class="studio-pin-list" id="studio-pin-list"></div>
+            <p class="tiny muted">
+              Pinned references fill free slots after the item's own continuity.
+            </p>
+          </div>
+        </section>
+
+        <details class="studio-batch hidden" id="studio-batch">
+          <summary>Batch add items</summary>
+          <label class="field">
+            <span>One prompt per line <span class="tiny muted">each line becomes a board item</span></span>
+            <textarea id="studio-batch-prompts" rows="4"
+                      placeholder="Panel 1: the pier at dawn&#10;Panel 2: the boat pulls away"></textarea>
+          </label>
+          <div class="row wrap studio-batch-actions">
+            <button class="ghost small" id="btn-studio-batch-add" type="button">Add items</button>
+            <button class="primary small" id="btn-studio-batch-generate" type="button">
+              Add &amp; generate
+            </button>
+          </div>
+          <div class="studio-batch-progress hidden" id="studio-batch-progress"
+               role="status" aria-live="polite">
+            <div class="progress"><div class="progress-bar" id="studio-batch-progress-bar"></div></div>
+            <span class="tiny muted" id="studio-batch-progress-label"></span>
+          </div>
+        </details>
+
+        <div class="studio-stage hidden" id="studio-stage"></div>
+        <div class="studio-board" id="studio-board">
+          <div class="studio-empty">Create a project to start.</div>
+        </div>
+        <div class="studio-strip hidden" id="studio-strip"></div>
+        <div class="studio-export hidden" id="studio-export">
+          <button class="primary small hidden" id="studio-stitch" type="button">Stitch clips</button>
+          <a class="ghost small hidden" id="studio-stitch-link" target="_blank"
+             rel="noopener">Open last stitch</a>
+          <span class="tiny muted hidden" id="studio-stitch-note"></span>
+          <span class="studio-export-actions" id="studio-export-actions">
+            <button class="ghost small" id="studio-export-sheet" type="button">Sprite sheet</button>
+            <button class="ghost small" id="studio-export-zip" type="button">ZIP</button>
+            <button class="ghost small" id="studio-export-mp4" type="button">Slideshow MP4</button>
+          </span>
+          <a class="ghost small hidden" id="studio-export-link" target="_blank"
+             rel="noopener">Open last export</a>
+        </div>
+      </section>
+
+      <button class="studio-inspector-scrim hidden" id="studio-inspector-scrim"
+              type="button" aria-label="Close Studio inspector" tabindex="-1"></button>
+
+      <aside class="panel studio-inspector" id="studio-inspector"
+             role="region" aria-labelledby="studio-inspector-title" aria-hidden="false"
+             tabindex="-1">
+        <div class="panel-head">
+          <span class="studio-sheet-handle" aria-hidden="true"></span>
+          <div class="studio-inspector-title">
+            <h2 id="studio-inspector-title">Inspector</h2>
+            <span class="tiny muted" id="studio-inspector-context">Select a scene</span>
+          </div>
+          <button class="icon-btn studio-inspector-close" id="studio-inspector-close"
+                  type="button" aria-label="Close Studio inspector">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+          </button>
+        </div>
+        <div id="studio-inspector-head"></div>
+        <details class="studio-params studio-draft hidden" id="studio-draft" open>
+          <summary>Draft</summary>
+          <label class="field">
+            <span>Draft prompt <span class="muted tiny">cheap takes to find the direction</span></span>
+            <textarea id="studio-draft-prompt" rows="3"
+                      placeholder="Describe the direction you want to explore…"></textarea>
+          </label>
+          <div class="row wrap studio-draft-controls">
+            <label class="field">
+              <span>Profile</span>
+              <select id="studio-draft-profile"></select>
+            </label>
+            <label class="field">
+              <span>Takes</span>
+              <input type="number" id="studio-draft-count" min="1" max="8" value="4">
+            </label>
+            <label class="field">
+              <span>Continue with</span>
+              <select id="studio-continue-mode">
+                <option value="edit">Edit reference</option>
+                <option value="seed">Prompt + seed</option>
+              </select>
+            </label>
+            <button class="primary small" id="btn-studio-draft" type="button">Draft</button>
+          </div>
+        </details>
+        <details class="studio-params studio-cast hidden" id="studio-cast">
+          <summary>Cast</summary>
+          <div id="studio-cast-list"></div>
+          <button class="ghost small" id="studio-cast-new" type="button">+ Cast member</button>
+          <div id="studio-item-cast-slot"></div>
+          <p class="tiny muted">
+            Named prompts and references any item can cast.
+          </p>
+        </details>
+        <div id="studio-inspector-body">
+          <p class="tiny muted">Select an item to edit its prompt and direct a generation.</p>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <div class="modal hidden" id="studio-project-modal" role="dialog" aria-modal="true"
+       aria-labelledby="studio-project-title">
+    <form class="modal-card" id="studio-project-form">
+      <div class="modal-head">
+        <h2 id="studio-project-title">New Project</h2>
+        <button class="icon-btn" id="btn-close-studio-project" type="button" aria-label="Close project dialog">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Name</span>
+          <input id="studio-project-name-input" maxlength="80" required autocomplete="off"
+                 placeholder="e.g. Harbor Lights">
+        </label>
+        <label class="field" id="studio-project-media-field">
+          <span>Media</span>
+          <select id="studio-project-media">
+            <option value="image">Image</option>
+            <option value="video">Video</option>
+          </select>
+        </label>
+        <label class="field" id="studio-project-template-field">
+          <span>Template</span>
+          <select id="studio-project-template"></select>
+        </label>
+        <div class="studio-template-samples hidden" id="studio-template-samples"></div>
+        <p class="tiny muted" id="studio-project-note"></p>
+        <div class="field-error hidden" id="studio-project-error"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost" id="btn-cancel-studio-project" type="button">Cancel</button>
+        <button class="primary" id="btn-submit-studio-project" type="submit">Create project</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="modal hidden" id="studio-cast-modal" role="dialog" aria-modal="true"
+       aria-labelledby="studio-cast-title">
+    <form class="modal-card" id="studio-cast-form">
+      <div class="modal-head">
+        <h2 id="studio-cast-title">New cast member</h2>
+        <button class="icon-btn" id="btn-close-studio-cast" type="button" aria-label="Close cast dialog">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="studio-cast-id">
+        <input type="hidden" id="studio-cast-job">
+        <input type="hidden" id="studio-cast-upload">
+        <label class="field">
+          <span>Name</span>
+          <input id="studio-cast-name" maxlength="60" required autocomplete="off"
+                 placeholder="e.g. Mira">
+        </label>
+        <label class="field">
+          <span>Role</span>
+          <select id="studio-cast-role">
+            <option value="character">Character</option>
+            <option value="style">Style</option>
+            <option value="location">Location</option>
+            <option value="prop">Prop</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Prompt snippet <span class="muted tiny">joined to items that cast them</span></span>
+          <textarea id="studio-cast-prompt" rows="3" maxlength="2000"
+                    placeholder="silver braid, green wool coat, brass compass"></textarea>
+        </label>
+        <label class="field">
+          <span>Negative <span class="muted tiny">optional</span></span>
+          <input id="studio-cast-negative" maxlength="1000" autocomplete="off">
+        </label>
+        <p class="tiny muted" id="studio-cast-source"></p>
+        <div class="field-error hidden" id="studio-cast-error"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost danger hidden" id="studio-cast-delete" type="button">Delete</button>
+        <button class="ghost" id="btn-cancel-studio-cast" type="button">Cancel</button>
+        <button class="primary" id="btn-submit-studio-cast" type="submit">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="modal hidden" id="settings-modal" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Settings</h2>
+        <button class="icon-btn" id="btn-close-settings" type="button" aria-label="Close settings">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <h3>Appearance</h3>
+        <label class="field">
+          <span>Theme</span>
+          <select id="theme-preference">
+            <option value="system">System</option>
+            <option value="dark">Dark · Tide</option>
+            <option value="light">Light · Mist</option>
+          </select>
+          <span class="tiny muted">
+            System follows your device setting. Dark and Light stay fixed across Kiyora.
+          </span>
+        </label>
+
+        <h3>Models</h3>
+        <div class="model-manager" id="model-manager">
+          <div class="model-manager-head">
+            <div>
+              <p class="tiny muted" id="model-runtime">ComfyUI: checking…</p>
+              <p class="tiny muted" id="model-llm">Local Qwen: checking…</p>
+              <p class="tiny muted" id="model-hardware"></p>
+            </div>
+            <button class="ghost small" id="btn-refresh-models" type="button">
+              Refresh
+            </button>
+          </div>
+          <div class="model-manager-list" id="model-manager-list"
+               aria-live="polite"></div>
+          <p class="tiny muted" id="model-selection-summary">
+            Review the resolved models before confirming.
+          </p>
+          <div class="row">
+            <button class="ghost small" id="btn-review-model-setup" type="button">
+              Review setup
+            </button>
+            <button class="primary small" id="btn-confirm-model-setup"
+                    type="button" disabled aria-describedby="model-selection-summary">
+              Confirm setup
+            </button>
+          </div>
+          <label class="check hidden" id="model-over-spec-wrap">
+            <input type="checkbox" id="model-over-spec">
+            <span>I understand this selection exceeds detected specs</span>
+          </label>
+          <div class="field-error hidden" id="model-manager-error"
+               role="alert"></div>
+          <div class="model-operation-list hidden" id="model-operation-list"></div>
+        </div>
+
+        <h3>Workflows</h3>
+        <div class="workflow-settings">
+          <p class="tiny muted">
+            Inspect a ComfyUI API or UI workflow against one configured renderer.
+            Imported candidates stay disabled and are never installed or run here.
+          </p>
+          <button class="ghost small" id="btn-import-workflow" type="button">
+            Review workflow import
+          </button>
+        </div>
+
+        <h3>Services</h3>
+        <div class="settings-power">
+          <div class="stack-controls">
+            <button class="power" id="stack-toggle" type="button" aria-pressed="false"
+                    title="Start or stop ComfyUI and the LLM">
+              <span class="power-ring"><span class="power-core"></span></span>
+              <span id="stack-label">Stack off</span>
+            </button>
+            <button class="power" id="comfy-svc" type="button" title="ComfyUI">
+              <span class="power-ring"><span class="power-core"></span></span>
+              <span id="comfy-label">ComfyUI</span>
+            </button>
+            <button class="power" id="llm-svc" type="button" title="Prompt LLM">
+              <span class="power-ring"><span class="power-core"></span></span>
+              <span id="llm-label">LLM</span>
+            </button>
+          </div>
+          <p class="tiny muted">
+            Each pill toggles one service; the first starts or stops ComfyUI and the
+            LLM together. The header shows the combined status. The local stack also
+            powers Enhance and the result-panel Upscale while Paid is selected.
+          </p>
+          <div class="service-status-row">
+            <p class="tiny" id="settings-service-status">ComfyUI: — · LLM: —</p>
+            <div class="service-status-actions">
+              <button class="ghost small danger" id="btn-stop-loom" type="button"
+                      title="Stop the Kiyora app; ComfyUI and the LLM keep running">
+                Stop Kiyora
+              </button>
+              <button class="ghost small warn" id="btn-restart-loom" type="button"
+                      title="Restart the Kiyora app on the same port">
+                Restart Kiyora
+              </button>
+            </div>
+          </div>
+          <p class="tiny muted">
+            Restarting reloads this page when the new process is ready. Stopping or
+            restarting keeps ComfyUI and the LLM running, but interrupts any queued
+            or running job; stopping shows a notice here so you can close the tab.
+          </p>
+        </div>
+
+        <h3>Assistant</h3>
+        <div class="settings-assistant" id="settings-assistant">
+          <label class="field">
+            <span>Provider</span>
+            <select id="assistant-provider">
+              <option value="">Qwen Local · default, keyless</option>
+              <option value="opencode">OpenCode CLI · explicit</option>
+              <option value="openai-compatible">OpenAI-compatible endpoint · explicit</option>
+            </select>
+            <span class="tiny muted">
+              Both Chat and Enhance use this provider. With no explicit choice,
+              Kiyora uses Qwen Local and never silently falls back.
+            </span>
+          </label>
+          <div class="grid-fields">
+            <label class="field">
+              <span>Model</span>
+              <input id="assistant-model" maxlength="200" autocomplete="off"
+                     placeholder="qwen3">
+            </label>
+            <label class="field">
+              <span>Endpoint</span>
+              <input id="assistant-endpoint" maxlength="1000" autocomplete="url"
+                     placeholder="https://example.test/v1">
+            </label>
+          </div>
+          <label class="field">
+            <span>API key environment variable</span>
+            <input id="assistant-api-key-env" maxlength="100" autocomplete="off"
+                   spellcheck="false" placeholder="KIYORA_ASSISTANT_API_KEY">
+            <span class="tiny muted">
+              Kiyora stores only this variable name. Resolve it in the server
+              process; raw keys are never written or shown here.
+            </span>
+          </label>
+          <div class="row">
+            <button class="ghost small" id="btn-test-assistant" type="button">
+              Save and test connection
+            </button>
+            <p class="tiny muted" id="assistant-status" role="status" aria-live="polite">
+              Not tested
+            </p>
+          </div>
+          <p class="tiny muted" id="assistant-capabilities"></p>
+          <input type="hidden" id="enhance-engine" value="qwen3">
+        </div>
+
+        <h3>Generation</h3>
+        <label class="field">
+          <span>Enhance prompt</span>
+          <span class="tiny muted">
+            Enhance uses the same selected assistant provider as Chat.
+          </span>
+        </label>
+        <label class="check">
+          <input type="checkbox" id="default-enhance">
+          <span>Turn Enhance on for new prompts</span>
+        </label>
+        <p class="tiny muted">
+          Sets the initial state of the Enhance toggle in the Create panel. Each
+          prompt can still switch it off.
+        </p>
+        <label class="field">
+          <span>Studio notes <span class="muted tiny">for Kira</span></span>
+          <textarea id="studio-notes" rows="4" maxlength="4000"
+                    placeholder="Preferred styles, aspect, negative prompts, hardware limits…"></textarea>
+          <span class="tiny muted">
+            Stable preferences Kira applies unless the current request overrides them.
+          </span>
+        </label>
+
+        <h3>Notifications</h3>
+        <p class="tiny muted">
+          When a job finishes, Kiyora can post its caption and thumbnail to Discord
+          or Telegram. Add a destination and test it here; the checkboxes below
+          choose which destinations new jobs notify by default, and the Create
+          panel can override that per job.
+        </p>
+        <label class="field">
+          <span>Discord webhook URL <span class="muted tiny" id="discord-hint"></span></span>
+          <input type="password" id="discord-webhook" placeholder="https://discord.com/api/webhooks/…">
+        </label>
+        <div class="row">
+          <button class="ghost small" id="btn-test-discord" type="button">Test Discord</button>
+          <button class="ghost small" id="btn-clear-discord" type="button">Clear</button>
+        </div>
+
+        <label class="field">
+          <span>Telegram bot token <span class="muted tiny" id="telegram-hint"></span></span>
+          <input type="password" id="telegram-token" placeholder="123456:ABC…">
+        </label>
+        <label class="field">
+          <span>Telegram chat ID</span>
+          <input type="text" id="telegram-chat" placeholder="123456789">
+        </label>
+        <div class="row">
+          <button class="ghost small" id="btn-test-telegram" type="button">Test Telegram</button>
+          <button class="ghost small" id="btn-clear-telegram" type="button">Clear token</button>
+        </div>
+
+        <p class="tiny muted">New jobs notify these destinations by default:</p>
+        <div class="row wrap">
+          <label class="check"><input type="checkbox" id="default-discord"> Discord</label>
+          <label class="check"><input type="checkbox" id="default-telegram"> Telegram</label>
+        </div>
+
+        <label class="field">
+          <span>Telegram inbound profile</span>
+          <select id="telegram-profile"></select>
+          <span class="tiny muted">
+            Profile used for a Telegram caption that arrives with an image or video.
+          </span>
+        </label>
+
+        <div class="settings-paid">
+          <div class="paid-heading">
+            <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-paid"></use></svg>
+            <h3>Paid</h3>
+          </div>
+          <div class="grid-fields">
+            <label class="field">
+              <span>Monthly pool (USD)</span>
+              <input type="number" id="paid-monthly" min="0" step="1" value="10">
+            </label>
+            <label class="field">
+              <span>Per-job cap (USD)</span>
+              <input type="number" id="paid-cap" min="0" step="0.25" value="1">
+            </label>
+          </div>
+          <p class="tiny" id="paid-status">Paid pool: —</p>
+
+          <div class="paid-section-head">
+            <span class="tiny muted">Backend health</span>
+          </div>
+          <div id="paid-backend-list" class="paid-backend-list"></div>
+
+          <label class="check">
+            <input type="checkbox" id="paid-confirm" checked>
+            <span>Ask before each paid run</span>
+          </label>
+
+          <div class="paid-section-head">
+            <span class="tiny muted">Recent paid runs</span>
+          </div>
+          <div id="paid-ledger" class="paid-ledger"></div>
+
+          <p class="tiny muted">
+            Paid runs use a remote ComfyUI backend from <code>backends.json</code>
+            with <code>"tier": "paid"</code>. Backends load at startup; edit the
+            file and restart Kiyora to pick up a new URL or token. 480p video drafts
+            are the cheapest option; upscale stills locally when useful.
+          </p>
+        </div>
+
+        <h3>Policy</h3>
+        <p class="tiny muted">
+          Content policy shapes what Kira will help you plan. Kiyora itself does not
+          filter generated media.
+        </p>
+        <label class="check">
+          <input type="checkbox" id="nsfw-enabled">
+          <span>Enable advanced overlay policy</span>
+        </label>
+        <div class="settings-warning hidden" id="nsfw-warning">
+          Advanced overlay policy is on. Only eligible caller-supplied overlay
+          entries can become available; core and setup entries remain standard.
+        </div>
+        <p class="tiny muted">
+          The server enforces this across jobs, retries, Studio, recipes, models
+          and assistant context. It is not an automatic content filter.
+        </p>
+      </div>
+
+      <div class="modal-foot">
+        <button class="ghost" id="btn-cancel-settings" type="button">Close</button>
+        <button class="primary" id="btn-save-settings" type="button">Save settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="docs-modal" role="dialog" aria-modal="true">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2>Docs</h2>
+        <div class="studio-tabs">
+          <button class="ghost small tab active" data-docs-tab="guide" type="button">Guide</button>
+          <button class="ghost small tab" data-docs-tab="paths" type="button">Paths</button>
+        </div>
+        <button class="icon-btn" id="btn-close-docs" type="button" aria-label="Close docs">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="docs-content" id="docs-guide">
+          <p class="muted tiny">Loading the README…</p>
+        </div>
+        <div class="hidden" id="docs-paths">
+          <p class="tiny muted">
+            Runtime locations and service endpoints. Set <code>LOOM_*</code>
+            environment variables in <code>.env</code> to move them.
+          </p>
+          <div class="path-list" id="docs-path-list"></div>
+          <div class="row wrap">
+            <a class="ghost small" id="docs-browse-outputs" data-token-link="/outputs"
+               href="/outputs" target="_blank" rel="noopener">Browse outputs</a>
+            <button class="ghost small" id="btn-reveal-outputs" type="button"
+                    title="Ask the machine's file manager to show the output folder">Reveal folder</button>
+          </div>
+          <h3>Inbound intake</h3>
+          <p class="tiny muted">
+            External bots can send media to <code>POST /api/intake</code> with the
+            <code>X-Intake-Token</code> header. If no prompt is included, the file
+            is parked in the inbox and can be attached later.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="workflow-import-modal" role="dialog" aria-modal="true"
+       aria-labelledby="workflow-import-title" tabindex="-1">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2 id="workflow-import-title">Review workflow import</h2>
+        <button class="icon-btn" id="btn-close-workflow-import" type="button"
+                aria-label="Close workflow import">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="tiny muted">
+          Node definitions come only from the selected configured backend. This
+          review creates no profile, model download, job, or executable workflow.
+        </p>
+        <div class="grid-fields">
+          <label class="field">
+            <span>Configured renderer</span>
+            <select id="workflow-import-backend"></select>
+          </label>
+          <label class="field">
+            <span>Candidate ID</span>
+            <input id="workflow-import-profile-id" type="text"
+                   autocomplete="off" spellcheck="false" placeholder="imported-workflow">
+          </label>
+          <label class="field">
+            <span>Candidate name</span>
+            <input id="workflow-import-name" type="text" placeholder="Imported workflow">
+          </label>
+          <label class="field">
+            <span>Media kind</span>
+            <select id="workflow-import-kind">
+              <option value="image">Image</option>
+              <option value="video">Video</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Workflow JSON</span>
+          <textarea id="workflow-import-json" class="workflow-json" rows="12"
+                    spellcheck="false"
+                    placeholder='Paste ComfyUI API JSON or a saved UI workflow'></textarea>
+        </label>
+        <div class="row wrap">
+          <label class="ghost small file-pick">
+            Choose JSON file
+            <input type="file" id="workflow-import-file" accept=".json,application/json">
+          </label>
+        </div>
+        <div class="field-error hidden" id="workflow-import-error"
+             role="alert"></div>
+        <div class="workflow-import-result hidden" id="workflow-import-result"
+             aria-live="polite"></div>
+      </div>
+      <div class="modal-foot">
+        <span class="tiny muted" id="workflow-import-summary">No import requested.</span>
+        <button class="ghost" id="btn-cancel-workflow-import" type="button">Close</button>
+        <button class="primary" id="btn-review-workflow-import" type="button">
+          Review with renderer
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="recipe-import-modal" role="dialog" aria-modal="true"
+       aria-labelledby="recipe-import-title">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2 id="recipe-import-title">Import recipe</h2>
+        <button class="icon-btn" id="btn-close-recipe-import" type="button" aria-label="Close recipe import">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="tiny muted">
+          Paste one recipe object using the <code>POST /api/recipes</code> body:
+          <code>profile</code> is required; <code>name</code>, <code>description</code>,
+          <code>presets</code>, <code>params</code>, <code>loras</code>,
+          <code>references</code>, <code>lora_mode</code>, <code>negative</code> and
+          <code>prompt_suffix</code> are optional. A matching <code>id</code> updates
+          the existing recipe; anything else creates a new one.
+        </p>
+        <div class="row wrap">
+          <label class="ghost small file-pick">
+            Choose JSON file
+            <input type="file" id="recipe-import-file" accept=".json,application/json">
+          </label>
+          <button class="ghost small" id="btn-recipe-import-example" type="button">Insert example</button>
+        </div>
+        <label class="field">
+          <span>Recipe JSON</span>
+          <textarea class="recipe-json" id="recipe-import-json" rows="14" spellcheck="false"
+                    placeholder='{"name": "Moody portrait", "profile": "sdxl_fast", "presets": {"quality": "standard", "aspect": "2:3"}}'></textarea>
+        </label>
+        <div class="field-error hidden" id="recipe-import-error"></div>
+      </div>
+      <div class="modal-foot">
+        <span class="tiny muted" id="recipe-import-summary"></span>
+        <button class="ghost" id="btn-cancel-recipe-import" type="button">Cancel</button>
+        <button class="primary" id="btn-submit-recipe-import" type="button">Import recipe</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="recipe-form-modal" role="dialog" aria-modal="true"
+       aria-labelledby="recipe-form-title">
+    <form class="modal-card" id="recipe-form">
+      <div class="modal-head">
+        <h2 id="recipe-form-title">Edit recipe</h2>
+        <button class="icon-btn" id="btn-close-recipe-form" type="button" aria-label="Close recipe editor">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Name</span>
+          <input id="recipe-name" maxlength="80" required autocomplete="off">
+        </label>
+        <div id="recipe-form-extra">
+          <label class="field">
+            <span>Description</span>
+            <textarea id="recipe-description" maxlength="300" rows="2"></textarea>
+          </label>
+          <label class="field">
+            <span>Prompt suffix <em class="muted">appended when the recipe is applied</em></span>
+            <textarea id="recipe-suffix" maxlength="500" rows="2"></textarea>
+          </label>
+        </div>
+        <p class="tiny muted hidden" id="recipe-form-note"></p>
+        <div class="field-error hidden" id="recipe-form-error"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost" id="btn-cancel-recipe-form" type="button">Cancel</button>
+        <button class="primary" id="btn-submit-recipe-form" type="submit">Save recipe</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="loom-stopped hidden" id="loom-stopped" role="alertdialog" aria-modal="true"
+       aria-labelledby="loom-stopped-title" aria-describedby="loom-stopped-message" tabindex="-1">
+    <div class="loom-stopped-card">
+      <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-offline"></use></svg>
+      <h2 id="loom-stopped-title">Kiyora stopped</h2>
+      <p id="loom-stopped-message">Kiyora is no longer running. You can close this browser tab now.</p>
+      <p class="tiny muted">
+        Start Kiyora again from the terminal, then reload this tab.
+      </p>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+  <button class="chat-scrim hidden" id="chat-scrim" type="button" tabindex="-1"
+          aria-label="Close Kira"></button>
+  <aside class="chat-drawer hidden" id="chat-drawer" role="dialog" aria-modal="true"
+         aria-label="Kira, the Kiyora assistant" tabindex="-1">
+    <div class="chat-head">
+      <div class="chat-head-main">
+        <h2 class="chat-name-row">
+          <img class="kira-mark" src="/static/brand/kira-mark.svg" alt="">
+          <span id="chat-name">Kira</span>
+          <span class="badge" id="chat-mode-badge">guide</span>
+        </h2>
+        <button class="icon-btn" id="btn-chat-close" type="button" aria-label="Close Kira">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+               stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="chat-head-controls">
+        <select class="chat-model" id="chat-model" aria-label="Kira model"
+                title="Model powering Kira"></select>
+        <label class="admin-switch" title="Admin mode lets Kira inspect the repository and diagnose the stack. It cannot write files; enable Workspace for a writable clone.">
+          <input type="checkbox" id="chat-admin">
+          <span>Admin</span>
+        </label>
+        <label class="admin-switch" id="chat-workspace-wrap" title="Work on a throwaway clone of the repo. Edits and commits stay in the clone; the real repo is read-only. Use the approved landing workflow to bring changes back.">
+          <input type="checkbox" id="chat-workspace">
+          <span>Workspace</span>
+        </label>
+      </div>
+      <div class="chat-head-meta">
+        <p class="tiny muted" id="chat-sub">Studio assistant · live UI and stack.</p>
+        <div class="chat-context-view" id="chat-context-view">
+          <p class="tiny muted" id="chat-context"></p>
+          <button class="ghost small chat-compact hidden" id="btn-chat-compact" type="button"
+                  title="Summarise older context now">Compact</button>
+        </div>
+      </div>
+    </div>
+    <div class="chat-warning hidden" id="chat-warning">
+      Admin mode · read-only: Kira can inspect the repo and repair services, but cannot edit files.
+    </div>
+    <div class="chat-log" id="chat-log">
+      <div class="chat-empty" id="chat-empty">
+        <p><strong>Ask Kira about Kiyora.</strong></p>
+        <p class="tiny muted">
+          Bring a prompt, a failed job, or a rough idea. I can see the live UI,
+          diagnose the stack and start services. Admin adds read-only repo access;
+          Workspace adds a throwaway clone for edits.
+        </p>
+      </div>
+    </div>
+    <div class="chat-suggest" id="chat-suggest" aria-label="Suggested prompts"></div>
+    <div class="chat-attach hidden" id="chat-attach">
+      <img id="chat-attach-img" alt="Attached image" title="Click to enlarge">
+      <div class="chat-attach-meta">
+        <span class="tiny" id="chat-attach-name">Image attached</span>
+        <button class="ghost small" id="btn-chat-attach-remove" type="button">Remove</button>
+      </div>
+    </div>
+    <div class="chat-compose">
+      <textarea id="chat-input" rows="2" placeholder="Ask Kira for a prompt, a fix, or a fresh idea…"></textarea>
+      <div class="chat-actions">
+        <div class="chat-actions-left">
+          <button class="ghost small" id="btn-chat-screen" type="button"
+                  title="Draw this Kiyora view into an image — no screen-share prompt">Share Kiyora view</button>
+          <button class="icon-action" id="btn-chat-attach" type="button"
+                  title="Attach a JPEG, PNG or WebP image (or paste one)"
+                  aria-label="Attach image">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 11.5l-8.4 8.4a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 1 1 4.7 4.7l-8.5 8.5a1.65 1.65 0 0 1-2.3-2.3l7.8-7.8"/>
+            </svg>
+          </button>
+        </div>
+        <button class="ghost small" id="btn-chat-clear" type="button">Clear</button>
+        <button class="ghost small danger hidden" id="btn-chat-stop" type="button"
+                title="Stop generating">Stop</button>
+        <button class="primary small" id="btn-chat-send" type="button">Send</button>
+      </div>
+      <input type="file" id="chat-file" class="hidden"
+             accept="image/jpeg,image/png,image/webp">
+    </div>
+    <div class="sr-only" id="chat-announcer" role="status" aria-live="polite"
+         aria-atomic="true"></div>
+    <p class="tiny muted chat-foot" id="chat-foot">
+      Guide sees the live UI and stack only. Admin can read the repo; Workspace edits a throwaway clone.
+    </p>
+  </aside>
+
+  <div class="modal hidden" id="compare-modal" role="dialog" aria-modal="true" aria-label="Compare results">
+    <div class="modal-card wide compare-card">
+      <div class="modal-head">
+        <h2>Compare A/B</h2>
+        <div class="compare-modes" role="group" aria-label="Comparison mode">
+          <button class="ghost small" data-compare-mode="overlay" aria-pressed="true" type="button">Overlay</button>
+          <button class="ghost small" data-compare-mode="side" aria-pressed="false" type="button">Side by side</button>
+          <button class="ghost small" data-compare-mode="diff" aria-pressed="false" type="button">Difference</button>
+        </div>
+        <button class="ghost small" id="btn-compare-swap" type="button" title="Swap A and B">Swap</button>
+        <button class="icon-btn" id="btn-close-compare" type="button" aria-label="Close comparison">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="compare-body">
+        <div class="compare-stage" id="compare-stage" data-mode="overlay">
+          <figure class="compare-pane" data-slot="a">
+            <img id="compare-img-a" alt="Comparison A">
+            <figcaption><b class="compare-tag">A</b> <span id="compare-label-a"></span></figcaption>
+          </figure>
+          <figure class="compare-pane compare-pane-b" id="compare-pane-b" data-slot="b">
+            <img id="compare-img-b" alt="Comparison B">
+            <figcaption><b class="compare-tag">B</b> <span id="compare-label-b"></span></figcaption>
+          </figure>
+          <div class="compare-divider" id="compare-divider"><span></span></div>
+        </div>
+        <input type="range" min="0" max="100" value="50" step="0.5" id="compare-range"
+               aria-label="Reveal B">
+        <div class="compare-meta" id="compare-meta"></div>
+        <div class="row wrap compare-actions hidden" id="compare-actions"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="compare-tray hidden" id="compare-tray" aria-label="Comparison selection">
+    <button class="compare-chip" id="compare-chip-a" type="button"
+            aria-label="Pick result A for comparison"></button>
+    <button class="compare-chip" id="compare-chip-b" type="button"
+            aria-label="Pick result B for comparison"></button>
+    <button class="primary small" id="btn-compare-open" type="button" disabled>Compare (pick 2)</button>
+    <button class="ghost small" id="btn-compare-clear" type="button">Clear</button>
+  </div>
+
+  <script src="/static/chat-scope.js?v={{ asset_version }}"></script>
+  <script src="/static/app.js?v={{ asset_version }}"></script>
+  <script src="/static/studio.js?v={{ asset_version }}"></script>
+  <script src="/static/compare.js?v={{ asset_version }}"></script>
+</body>
+</html>

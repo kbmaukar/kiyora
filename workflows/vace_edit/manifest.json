@@ -1,0 +1,207 @@
+{
+  "id": "vace_edit",
+  "name": "Wan VACE (Edit)",
+  "category": "Edit",
+  "description": "Wan 2.1 VACE 1.3B · restyle a short clip",
+  "kind": "video",
+  "order": 41,
+  "enabled": true,
+  "notes": "Keep clips to 2–3 s and 512–832 px on 8 GB.",
+  "requires_models": [
+    "diffusion_models/wan2.1_vace_1.3B_fp16.safetensors",
+    "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae/wan_2.1_vae.safetensors"
+  ],
+  "input": {
+    "node": "50",
+    "input": "video",
+    "kind": "video"
+  },
+  "lora_base": {
+    "node": "37",
+    "model_out": 0
+  },
+  "presets": {
+    "quality": {
+      "label": "Effort",
+      "default": "standard",
+      "options": {
+        "draft": {
+          "label": "Draft \u00b7 12 steps",
+          "params": {
+            "steps": 12
+          }
+        },
+        "standard": {
+          "label": "Standard \u00b7 20 steps",
+          "params": {
+            "steps": 20
+          }
+        },
+        "high": {
+          "label": "High \u00b7 28 steps",
+          "params": {
+            "steps": 28
+          }
+        }
+      }
+    },
+    "creativity": {
+      "label": "Creativity",
+      "default": "balanced",
+      "options": {
+        "faithful": {
+          "label": "Faithful",
+          "params": {
+            "cfg": 4.0
+          }
+        },
+        "balanced": {
+          "label": "Balanced",
+          "params": {
+            "cfg": 5.0
+          }
+        },
+        "adventurous": {
+          "label": "Adventurous",
+          "params": {
+            "cfg": 6.0
+          }
+        }
+      }
+    }
+  },
+  "params": {
+    "prompt": {
+      "node": "6",
+      "input": "text"
+    },
+    "negative": {
+      "node": "7",
+      "input": "text"
+    },
+    "width": [
+      {
+        "node": "60",
+        "input": "width"
+      },
+      {
+        "node": "50",
+        "input": "custom_width"
+      }
+    ],
+    "height": [
+      {
+        "node": "60",
+        "input": "height"
+      },
+      {
+        "node": "50",
+        "input": "custom_height"
+      }
+    ],
+    "length": [
+      {
+        "node": "60",
+        "input": "length"
+      },
+      {
+        "node": "50",
+        "input": "frame_load_cap"
+      }
+    ],
+    "strength": {
+      "node": "60",
+      "input": "strength"
+    },
+    "seed": {
+      "node": "3",
+      "input": "seed"
+    },
+    "steps": {
+      "node": "3",
+      "input": "steps"
+    },
+    "cfg": {
+      "node": "3",
+      "input": "cfg"
+    },
+    "filename_prefix": {
+      "node": "58",
+      "input": "filename_prefix"
+    }
+  },
+  "defaults": {
+    "strength": 1.0,
+    "steps": 20,
+    "cfg": 5.0
+  },
+  "fields": [
+    {
+      "key": "width",
+      "label": "Width",
+      "type": "int",
+      "default": 512,
+      "min": 256,
+      "max": 832,
+      "step": 64
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "type": "int",
+      "default": 512,
+      "min": 256,
+      "max": 832,
+      "step": 64
+    },
+    {
+      "key": "length",
+      "label": "Frames",
+      "type": "int",
+      "default": 33,
+      "min": 17,
+      "max": 81,
+      "step": 4,
+      "advanced": true
+    },
+    {
+      "key": "strength",
+      "label": "Edit strength",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "advanced": true
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "int",
+      "default": 20,
+      "min": 1,
+      "max": 30,
+      "advanced": true
+    },
+    {
+      "key": "cfg",
+      "label": "CFG",
+      "type": "float",
+      "default": 5.0,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    }
+  ]
+}

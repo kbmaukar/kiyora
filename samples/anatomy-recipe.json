@@ -1,0 +1,29 @@
+{
+  "name": "Sample \u00b7 Fashion Portrait",
+  "description": "A clothed fashion portrait on SDXL Photo with the anatomy and detail sliders. Start with the subject and setting; the sliders, fixed seed and CFG 5 negative prompt do the rest.",
+  "profile": "sdxl_photo",
+  "presets": {
+    "quality": "standard",
+    "aspect": "2:3"
+  },
+  "params": {
+    "width": 832,
+    "height": 1280,
+    "steps": 30,
+    "cfg": 5.0,
+    "seed": 424242
+  },
+  "loras": [
+    {
+      "id": "anatomy-slider",
+      "weight": 1.5
+    },
+    {
+      "id": "detail-slider",
+      "weight": 0.8
+    }
+  ],
+  "lora_mode": "manual",
+  "negative": "bad anatomy, extra limbs, extra fingers, fused fingers, deformed hands, distorted face, watermark, text",
+  "prompt_suffix": "photorealistic, natural skin texture, anatomically coherent, soft studio light, sharp focus"
+}

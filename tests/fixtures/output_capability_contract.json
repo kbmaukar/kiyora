@@ -1,0 +1,209 @@
+{
+  "contract": "kiyora-output-capabilities-v1",
+  "definitions": {
+    "transparent_png": "Alpha-capable PNG output with a real non-opaque alpha value",
+    "native_highres": "Direct generation at a larger supported width and height in the same profile workflow",
+    "standalone_upscale": "A separate Real-ESRGAN job over an existing output; never counted as highres generation"
+  },
+  "profiles": {
+    "remove_bg": {
+      "enabled": true,
+      "transparent_png": {
+        "operation": {
+          "eligible": true,
+          "kind": "direct_utility",
+          "format": "PNG",
+          "requested_mode": "RGBA",
+          "dimensions": "same as source"
+        },
+        "runtime": {
+          "status": "unrun",
+          "dependency": "rembg with U2Net data",
+          "may_download": true
+        },
+        "artifact": {
+          "status": "unproven",
+          "qualified_transparency": null
+        }
+      },
+      "high_resolution": {
+        "supported": false,
+        "kind": "none"
+      },
+      "standalone_upscale": {
+        "supported": false,
+        "kind": "none"
+      }
+    },
+    "sdxl_fast": {
+      "enabled": true,
+      "transparent_png": {
+        "operation": {
+          "eligible": true,
+          "kind": "existing_output_postprocess",
+          "format": "PNG",
+          "requested_mode": "RGBA",
+          "dimensions": "same as selected output"
+        },
+        "runtime": {
+          "status": "unrun",
+          "dependency": "rembg with U2Net data",
+          "may_download": true
+        },
+        "artifact": {
+          "status": "unproven",
+          "qualified_transparency": null
+        }
+      },
+      "high_resolution": {
+        "supported": true,
+        "kind": "native_generation_preset",
+        "preset": "high",
+        "default_aspect_dimensions": {
+          "aspect": "2:3",
+          "width": 1024,
+          "height": 1536
+        },
+        "width_bounds": {
+          "min": 512,
+          "max": 1536,
+          "step": 64
+        },
+        "height_bounds": {
+          "min": 512,
+          "max": 1536,
+          "step": 64
+        },
+        "steps": 4
+      }
+    },
+    "flux3_klein": {
+      "enabled": true,
+      "high_resolution": {
+        "supported": true,
+        "kind": "native_generation_preset",
+        "preset": "high",
+        "default_aspect_dimensions": {
+          "aspect": "2:3",
+          "width": 1024,
+          "height": 1472
+        },
+        "steps": 20
+      }
+    },
+    "sdxl_photo": {
+      "enabled": true,
+      "high_resolution": {
+        "supported": true,
+        "kind": "native_generation_preset",
+        "preset": "high",
+        "default_aspect_dimensions": {
+          "aspect": "2:3",
+          "width": 1024,
+          "height": 1472
+        },
+        "steps": 35
+      }
+    },
+    "upscale": {
+      "enabled": true,
+      "transparent_png": {
+        "operation": {
+          "eligible": true,
+          "kind": "existing_output_postprocess"
+        },
+        "runtime": {
+          "status": "unrun"
+        },
+        "artifact": {
+          "status": "unproven",
+          "qualified_transparency": null
+        }
+      },
+      "high_resolution": {
+        "supported": false,
+        "kind": "none"
+      },
+      "standalone_upscale": {
+        "supported": true,
+        "kind": "standalone_postprocess_upscale",
+        "is_highres_generation": false,
+        "models": [
+          "RealESRGAN_x4.pth",
+          "RealESRGAN_x2.pth"
+        ],
+        "default": "RealESRGAN_x4.pth",
+        "factors": {
+          "RealESRGAN_x2.pth": 2,
+          "RealESRGAN_x4.pth": 4
+        }
+      }
+    },
+    "flux3_edit": {
+      "enabled": true,
+      "high_resolution": {
+        "supported": false,
+        "kind": "none"
+      }
+    },
+    "sdxl_edit": {
+      "enabled": true,
+      "high_resolution": {
+        "supported": false,
+        "kind": "none"
+      }
+    },
+    "sdxl_inpaint": {
+      "enabled": false,
+      "transparent_png": {
+        "operation": {
+          "eligible": false,
+          "kind": "none"
+        },
+        "runtime": {
+          "status": "not_applicable"
+        },
+        "artifact": {
+          "status": "not_applicable",
+          "qualified_transparency": null
+        }
+      },
+      "high_resolution": {
+        "supported": false,
+        "kind": "none"
+      }
+    }
+  },
+  "availability": {
+    "gpu_fit": "Not represented as an output-capability fact; preset resolution and declared model-file availability are separate from runtime VRAM/GPU proof.",
+    "transparent_png": "Existing local postprocess code path only; real rembg U2Net model/runtime readiness and any first-use download are UNRUN/live-only in this contract.",
+    "native_highres": "Preset dimensions are offline-verified; actual GPU memory fit, OOM behavior and generated output dimensions remain T028 runtime evidence.",
+    "upscale": "Graph and factor mapping are inventoried; selected x2 model availability is not covered by requires_models and actual model/GPU output is live-only."
+  },
+  "artifact_evidence": {
+    "rgb_png": {
+      "mode": "RGB",
+      "has_alpha_channel": false,
+      "qualified_transparency": false
+    },
+    "opaque_rgba_png": {
+      "mode": "RGBA",
+      "has_alpha_channel": true,
+      "alpha_extrema": [255, 255],
+      "qualified_transparency": false
+    },
+    "transparent_rgba_png": {
+      "mode": "RGBA",
+      "has_alpha_channel": true,
+      "alpha_extrema": [0, 255],
+      "qualified_transparency": true
+    }
+  },
+  "parked": {
+    "transparent_generation": "No shipped base generation workflow declares an alpha-specific output mode; unblock with an approved graph that emits alpha and a real pixel sample.",
+    "edit_highres": "flux3_edit, sdxl_edit and disabled sdxl_inpaint expose no explicit output-size highres generation preset; unblock with a source-preserving graph and exact dimensions.",
+    "upscale_as_highres": "Do not expose as a highres generation pass; it is a separate post-output operation and must keep explicit 2x/4x semantics.",
+    "x2_availability": "Unblock by declaring/verifying RealESRGAN_x2.pth or rejecting x2 when unavailable; the current model check only proves x4."
+  },
+  "recommended_next_slice": "Wire only the verified native high/standard/default preset capability and direct/postprocess RGBA operation metadata; require model-fit/selection handling for x2 upscale before exposing it as a selectable capability."
+}

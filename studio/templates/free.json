@@ -1,0 +1,18 @@
+{
+  "id": "free",
+  "name": "None",
+  "rail_name": "Create Your Own",
+  "kind": "image",
+  "layout": "grid",
+  "description": "Start from an empty board and describe your own direction.",
+  "settings": {
+    "draft_profile": "sdxl_fast",
+    "produce_profile": "flux3_edit",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "anchor-first"
+  },
+  "items": [],
+  "export": "image",
+  "draft_prompt": "a brass lighthouse on a basalt cliff at dusk, stormy sea, cinematic still"
+}

@@ -1,0 +1,272 @@
+# Lumi map — Loom
+
+Kira is Kiyora's studio assistant: a creative director who also knows the
+machinery. Kiyora is the product; Kira is the assistant. The full voice rules live
+in `.opencode/agents/kira-guide.md` and `kira-admin.md`.
+
+Curated orientation for Lumi. Read this first, then only the files a question
+actually needs. `AGENTS.md` remains the full project guide; this file is the
+fast index.
+
+## Read-first order
+
+1. This map.
+2. `data/chat/ui-state.json` for live services, jobs, settings and browser state.
+3. The one module or workflow named below that owns the behaviour.
+4. `docs/` for plans, `tests/` for expected behaviour.
+
+## Modules
+
+| Path | Responsibility |
+|---|---|
+| `app/main.py` | FastAPI app, lifespan, all `/api/*` routes, SSE, media serving |
+| `app/jobs.py` | job queue, ComfyUI polling, outputs, metrics, validation |
+| `app/comfy.py` | minimal ComfyUI HTTP/WebSocket client, including remote input uploads |
+| `app/backends.py` | backend registry: `backends.json`, Local/Paid routing, probes |
+| `app/workflows.py` | profile registry; `manifest.json` + `workflow.json` templating |
+| `app/presets.py` | quality / aspect / creativity → concrete params |
+| `app/loras.py`, `app/lora_cli.py` | LoRA catalogue, selection, graph insertion, `loom lora` |
+| `app/media.py` | uploads, thumbnails, path safety |
+| `app/db.py` | SQLite schema and queries (`data/loom.db`) |
+| `app/stack.py` | start/stop/status for ComfyUI + prompt LLM |
+| `app/sysmon.py` | nvidia-smi + `/proc/meminfo` snapshot |
+| `app/assistant_providers.py` | Inactive provider/capability contract, Qwen Local, OpenAI-compatible and OpenCode adapters |
+| `app/chat.py` | Kira identity, current OpenCode subprocess, streaming, modes, prompt rewrite |
+| `app/sandbox.py` | bubblewrap mount policy: staged Guide runtime, read-only Admin, workspace clones |
+| `app/actions.py` | per-turn tokens for Lumi's typed stack tools |
+| `app/kira_cli.py` | `loom kira list` / `loom kira land` workspace landing |
+| `app/paid.py` | paid GPU budget ledger and NSFW gate |
+| `app/studio.py` | Studio projects, items, cast, templates, anchor resolution |
+| `app/exports.py` | Studio exports: contact sheet, zip, slideshow |
+| `app/config.py` | env-driven paths and settings (`LOOM_*`) |
+| `static/app.js` | core frontend logic (vanilla JS, no framework) |
+| `static/studio.js` | Studio view: grouped rail, board, brief, inspector |
+| `static/app.css` | styles |
+| `templates/index.html` | the single page |
+| `workflows/<id>/` | `manifest.json` metadata/field mapping + `workflow.json` graph |
+| `tests/` | pytest suite; run `.venv/bin/pytest -q` |
+
+## API route groups
+
+- Health/state: `GET /api/health`, `GET /api/system`, `GET /api/metrics`,
+  `GET|PUT /api/settings`, `GET /api/paid`, `GET /api/backends`,
+  `GET /api/backends/{id}/probe`,
+  `GET /api/modes` (Local/Paid availability).
+- Scoped reads take `?mode=local|paid` (absent = Local): `/api/jobs`,
+  `/api/metrics`, `/api/profiles`, `/api/sessions`, `/outputs`, `/metrics`.
+  The session stitch, rename and clear actions take the same scope.
+- Docs/paths: `GET /api/docs` (README text + `paths`), `GET /outputs`
+  (browser gallery), `GET /metrics` (detailed metrics), `POST /api/outputs/open`
+  and `POST /api/outputs/{job_id}/open` (reveal on the Loom machine).
+- Profiles/workflows: `GET /api/profiles`, `POST /api/profiles/reload`,
+  `POST /api/profiles/{id}/resolve`.
+- Jobs: `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/{id}/events` (SSE),
+  `POST /api/jobs/{id}/{cancel|retry|revise|upscale}`, `DELETE /api/jobs/{id}`.
+- Studio: `GET /api/studio/templates`, `GET|POST /api/studio/projects`,
+  `GET|PATCH|DELETE /api/studio/projects/{id}`,
+  `POST /api/studio/projects/{id}/{draft|lock|unlock|items|batch|stitch|export}`,
+  `POST /api/studio/projects/{id}/items/{item_id}/{generate|accept|retry|revise}`,
+  `POST /api/studio/projects/{id}/assets`,
+  `POST|DELETE /api/studio/projects/{id}/assets/{asset_id}`,
+  `POST /api/studio/projects/{id}/pins` and
+  `DELETE /api/studio/projects/{id}/pins/{upload_id}`,
+  `POST /api/studio/import-sessions`. `GET /studio-samples/<path>` exists only
+  when optional runtime sample media is present. Legacy `GET /api/sessions` and
+  `POST /api/sessions/{name}/stitch` still serve old tags.
+- Inputs/prompts: `POST /api/uploads`, `POST /api/prompt/enhance` (`qwen3` or `lumi`),
+  `POST /api/intake`.
+- Stack: `GET /api/stack`, `POST /api/stack` (`start|stop|restart|free`).
+- App: `POST /api/restart` (restart Loom on the same port; `force` interrupts
+  active jobs), `POST /api/stop` (stop Loom and show the stopped notice; `force`
+  interrupts active jobs).
+- Lumi: `GET /api/chat/status` (includes `sandbox` and job suggestions),
+  `GET /api/chat/suggestions`, `POST /api/chat` (accepts
+  `admin` and `workspace`), `POST /api/chat/action` (typed stack tools; token
+  in `X-Loom-Chat-Token`), `POST /api/chat/mode`, `GET /api/chat/models`,
+  `POST /api/chat/cancel`.
+
+## UI map (`templates/index.html`, `static/app.js`)
+
+- Header: `#mode-switch` with `#mode-local` / `#mode-paid`, the
+  `#btn-mode-setup` CTA, `#view-switch` with `#view-create-btn` /
+  `#view-studio-btn`, `#btn-chat` and `#btn-docs` as icon buttons, the settings
+  gear (`#btn-settings`), the read-only `#loom-status` pill (`#loom-dot`,
+  `#loom-label`; Ready/Generating/Starting/Partial/Offline/Error; it names the
+  other scope when only that scope is busy), `#brand-home`.
+  The active scope lives in `state.mode` and `?mode=local|paid`; Paid tints the
+  mark, the mode chip and Generate gold. The view toggle follows `?view=` and
+  replaces the old Studio button and back link.
+- Create panel: `#profile`, `#prompt`, `#negative`, `#lora-mode`,
+  `#btn-enhance`, `#btn-generate`, preset chips, `#param-<field>` advanced
+  inputs, and the collapsible `#recipes-tray` with `#recipe-list`,
+  `#btn-save-recipe`, `#btn-import-recipe` and `#btn-refresh-recipes`.
+  Paid profiles put model filenames behind `#weights-mode` (Default / Custom);
+  the inputs live in `#weights-inputs` and Default sends no overrides.
+- Result panel: `#result-media`, `#result-error`, `#result-actions`,
+  `#btn-result-prev`/`#btn-result-next` (left/right arrows) and the icon group
+  `#result-icon-group` with `#btn-download`, `#btn-open-folder`, `#btn-delete`
+  and `#btn-retry`, plus `#btn-use-input`, `#btn-upscale-2`,
+  `#btn-compare-parent`, `#btn-compare-reference`, `#btn-cancel`,
+  `#btn-describe-prompt`, `#btn-stop-decode` (centered under the output).
+  **Details** has `#btn-reuse`, the prompt box + `#btn-copy-prompt`, and
+  `#result-negative-text` + `#btn-copy-negative`. **Revise** is the folded
+  `#revise-block` with `#revise-profile`, `#revise-input`, `#revise-refs`,
+  `#btn-add-revise-ref`, `#revise-compare` and `#btn-revise-submit`.
+- Compare modal/tray: `#compare-modal`, overlay/side-by-side/difference modes,
+  slots A and B, metadata diff; compare items can be results or references.
+- History: `#history-list` (12 per page), `#history-pager`, `#btn-history-prev`,
+  `#btn-history-next`, `#history-page`, `#btn-refresh`, `#btn-see-all`
+  (opens `/outputs`).
+- Metrics pane (above Result): `#metrics-panel`, `#job-status` (clickable
+  last-run chip: status + age/progress; failed opens the error log),
+  `#metrics-cards` (today + success rate, avg, queue, then P95 in Local or the
+  settled spend in Paid),
+  `#metrics-resources`, `#btn-free-memory`;
+  `#btn-metrics-open` links to `/metrics`.
+- Settings modal: `#settings-modal`, sections **Services**, **Generation**,
+  **Notifications**, **Paid** (global, visible in both scopes), **Policy**
+  (adult/NSFW flag). **Paid** holds
+  `#paid-backend-list` (per-backend dot, URL, NSFW/token flags and a **Test**
+  button), `#paid-confirm`, and `#paid-ledger` (last five rows). Paths and
+  intake moved to Docs. **Settings → Services** holds the inline
+  `#stack-toggle`, `#comfy-svc` and `#llm-svc` pills plus `#btn-restart-loom`
+  and red `#btn-stop-loom` on the service-status row (`#loom-stopped` is the
+  full-page stopped notice); `#btn-free-memory` moved to the Metrics pane;
+  `#enhance-engine`, `#default-enhance` and `#studio-notes` are in **Generation**.
+- Docs modal: `#docs-modal`, tabs `guide` (README) and `paths`; `#btn-docs` in the
+  header; `#btn-see-all` in History opens the `/outputs` gallery.
+- Studio view: `#view-studio` (the Create view is `#view-create`), with
+  `#studio-project-name`, `#studio-project-list` (Image and Video groups; each
+  project tile carries rename, refresh and delete icon buttons),
+  `#studio-new-project` (New Project), `#studio-template-list` (Image / Video
+  starter groups with sample thumbnails), `#studio-project-modal` with
+  `#studio-project-media` (Image/Video), the filtered flat
+  `#studio-project-template` (Character Sprites/None or Sprite
+  Animation/None) and its `#studio-template-samples` strip,
+  `#studio-brief` (project `Description` and `Pinned references` with
+  `#studio-add-pin` and `#studio-pin-list`), `#studio-anchor`, `#studio-stage`,
+  `#studio-board` (item cards plus the dashed `#studio-add-item` card),
+  `#studio-inspector-body` (label first, then collapsible Draft, Cast,
+  Parameters, References and Takes; every finished take has Accept, To cast,
+  Compare, Lock this and Pin, with Save/Delete icons on the active take),
+  `#studio-draft` (`#studio-draft-prompt`, `#studio-draft-profile`,
+  `#studio-draft-count`, `#studio-continue-mode`, `#btn-studio-draft`),
+  `#studio-cast` / `#studio-cast-list` (project cast manager,
+  `#studio-cast-new`, plus the item's `#studio-item-cast-slot`), `#studio-batch`
+  (`#studio-batch-prompts`, `#btn-studio-batch-add`,
+  `#btn-studio-batch-generate`), `#studio-item-params` (profile fields and preset
+  axes), `#studio-item-refs` (reference checkboxes), `#studio-item-cast` (cast
+  checkboxes), `#studio-strip`, `#studio-export` (`#studio-stitch`,
+  `#studio-stitch-link`, `#studio-stitch-note`, `#studio-export-sheet`,
+  `#studio-export-zip`, `#studio-export-mp4`, `#studio-export-link`) and
+  `#studio-unlock`. The legacy-session tray and its import controls are gone.
+- Cast modal: `#studio-cast-modal` (`#studio-cast-form`, `#studio-cast-name`,
+  `#studio-cast-role`, `#studio-cast-prompt`, `#studio-cast-negative`,
+  `#studio-cast-delete`) saves a take, the anchor or a prompt-only member and
+  edits it later.
+- Recipe modals: `#recipe-form-modal` and `#recipe-import-modal`, opened from
+  the Create recipes tray.
+- Lumi drawer: `#chat-drawer`, `#chat-log`, `#chat-input`, `#chat-admin`,
+  `#chat-workspace`, `#chat-workspace-wrap`, `#chat-model`, `#chat-context`
+  (amber at 60%, red at 85%) inside `#chat-context-view`, whose hover/focus
+  reveals `#btn-chat-compact`; `#chat-suggest` is rendered context-aware (max 3,
+  horizontal scroll) by `renderChatSuggestions` from
+  `GET /api/chat/suggestions` (latest failure, persisted `rerun_streak`) plus
+  live service health; `#btn-chat-send`,
+  `#btn-chat-stop`, `#btn-chat-clear`, `#btn-chat-screen`, `#btn-chat-attach`,
+  `#chat-file`, `#chat-attach-name`; fenced replies render `.chat-code` with a
+  `.chat-copy` button that copies the exact text.
+
+Panels are toggled by adding/removing `hidden`; Create and Studio are full-page
+views (`#view-create`, `#view-studio`), and `#settings-modal`,
+`#docs-modal`, `#compare-modal`, `#recipe-form-modal`,
+`#recipe-import-modal` and `#studio-project-modal` are the `.modal` elements.
+
+### Deep links
+
+All are plain URLs on the Loom root; they open the matching panel or result on
+load and the address bar stays in sync as panels open:
+
+- `/?mode=paid` — switch the studio to the Paid scope (Local is the default).
+- `/?mode=paid&job=<job_id>` — open a job and switch to its scope.
+
+- `/?panel=settings` — Settings; add `&tab=services|content|paid|notifications`
+  to scroll to that section.
+- `/?view=studio&project=<id>` — open a Studio project (omit `project` to open
+  the most recent one). `&item=<id>` selects an item.
+- `/?panel=studio&tab=recipes` — opens the Create recipes tray (legacy link).
+- `/?job=<job_id>` — load that job in the Result panel and watch it if running.
+- `/?chat=1` — open the Assistant drawer.
+
+Prefer these over describing a click path in answers.
+
+## Data layout
+
+- `data/inputs/` uploads; `data/outputs/<job_id>/` results, or
+  `data/outputs/<project-slug>-<job-id>/` for Studio jobs.
+- `data/thumbnails/`; `data/logs/app.log`, `data/logs/events.jsonl`.
+- `data/chat/catalog.json` generated profile/LoRA/recipe catalogue plus Studio
+  templates and recent projects; `data/chat/ui-state.json` live snapshot
+  (browser open panel/tab, visible `elements`, and the open project under
+  `studio`); `data/chat/screens/` images.
+- `data/logs/errors/` error artifacts; `data/loom.db` SQLite (WAL).
+
+## Profiles
+
+Image: `sdxl_fast` (SDXL Fast), `sdxl_photo` (SDXL Juggernaut),
+`flux3_klein`. Edit:
+`sdxl_edit` (SDXL img2img), `flux3_edit`, `vace_edit_paid`. Video:
+`wan_t2v`, `wan_i2v`,
+`wan_t2v_paid`, `wan_i2v_paid`, `wan_t2v_paid_fast`, `wan_i2v_paid_fast`,
+`vace_edit`. Utility:
+`remove_bg`, `upscale`. A profile is available only when every path in its
+`requires_models` exists under `LOOM_MODELS_DIR` (`/mnt/ai`). Paid profiles
+omit `requires_models` because the remote host owns its model files. The Paid
+Wan profiles run the A14B high/low-noise pair and split
+steps across two samplers, with `lora_base` listed for both models so the LoRA
+chain lands on each sampler; the `_fast` pair bakes the 4-step LightX2V LoRA
+pair into the graph. `vace_edit_paid` is the 14B VACE edit profile and the
+Paid video revise default. `backends.json` may carry a `paid-local` standard
+stand-in for testing the Paid scope against this machine. `paid-gpu` is a
+disabled remote stub and `docs/paid-backend.md` is the setup guide.
+
+## Where to change what
+
+- **Add/alter a profile:** `workflows/<id>/manifest.json` + `workflow.json`;
+  no Python change. Reload with `POST /api/profiles/reload`.
+- **Change presets:** `app/presets.py`; dimensions preview via
+  `POST /api/profiles/{id}/resolve`.
+- **Add an API route:** `app/main.py`; reuse `event()` logging and the
+  `HTTPException`/`WorkflowError` handlers.
+- **Change job behaviour:** `app/jobs.py` (`JobManager` worker, ComfyUI polling).
+- **Change Studio:** `app/studio.py` (projects, items, resolution),
+  `app/exports.py` (sheet, zip, slideshow), `static/studio.js` (rail, board,
+  inspector, batch, exports), `studio/templates/*.json`, and the
+  `/api/studio/*` routes in `app/main.py`.
+- **Change Kira:** `app/chat.py`, `app/sandbox.py`, `app/actions.py`,
+  `.opencode/agents/kira-*.md`, `.opencode/skills/<id>/SKILL.md`,
+  `.opencode/plugins/loom/`, `.opencode/opencode.json`, and this map.
+- **Change the stack tools:** `.opencode/plugins/loom/index.ts` (tool schemas)
+  and `POST /api/chat/action` in `app/main.py` (allowed ops and execution).
+- **Change landing:** `app/kira_cli.py` and the `loom kira` case in the
+  user-level `loom` script.
+- **Change Enhance:** `prompt_enhance_engine` in Settings, `kira-prompt` agent,
+  `ChatManager.rewrite_prompt`, and `_enhance_with_qwen3` in `app/main.py`.
+- **Change UI behaviour:** `static/app.js` (`bind()` wires handlers) and
+  `static/app.css`; markup in `templates/index.html`.
+
+## Invariants to respect
+
+- Single GPU job at a time (RTX 4060 8 GB). Never move models off `/mnt/ai`.
+- Restarting Loom kills in-flight jobs and marks them `interrupted`.
+- No build step and no frontend frameworks; keep JS/CSS vanilla.
+- `data/` is runtime state and is gitignored.
+- Secrets in `.env` are never revealed, even in Admin mode.
+- Assistant tool calls run under bubblewrap with `--standalone`. Guide sees
+  only its staged runtime and `data/chat/`; Admin sees the repo read-only;
+  Workspace writes only its clone. Clones and staged runtimes live outside the
+  repo. OpenCode's worktree/repo/snapshot/shell stores are masked.
+- Lumi's stack actions are typed tools (`loom_status`, `loom_doctor`,
+  operator-safe `loom_logs`, `loom_start`, `loom_free`, `loom_retry`); raw
+  service logs remain available only through the host CLI, and `stop`/`restart` stay
+  in Settings → Services.

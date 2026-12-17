@@ -1,0 +1,27 @@
+{
+  "_comment": "Copy to backends.json. The paid-gpu entry is a disabled remote stub; enable it only after configuring a compatible standard ComfyUI host. See docs/paid-backend.md.",
+  "default": "local",
+  "backends": [
+    {
+      "id": "local",
+      "label": "Local GPU",
+      "kind": "local",
+      "url": "http://127.0.0.1:8188",
+      "check_models": true
+    },
+    {
+      "id": "paid-gpu",
+      "label": "Paid · Remote GPU",
+      "kind": "remote",
+      "url": "http://127.0.0.1:8189",
+      "check_models": false,
+      "enabled": false,
+      "tier": "paid",
+      "estimate_usd": 0.6,
+      "hourly_usd": 0.5,
+      "max_usd": 1.0,
+      "nsfw_allowed": false,
+      "notes": "Disabled standard ComfyUI remote stub. Replace the URL and cost fields with your operator-managed backend; keep credentials in token_env."
+    }
+  ]
+}

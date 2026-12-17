@@ -1,0 +1,81 @@
+{
+  "id": "character",
+  "name": "Character Sprites",
+  "kind": "image",
+  "layout": "sheet",
+  "description": "A 16-bit pixel-art warrior in steel plate, built for consistent views and expressions.",
+  "settings": {
+    "draft_profile": "sdxl_fast",
+    "produce_profile": "sdxl_edit",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "anchor-first",
+    "negative": "photo, 3d render, realistic, smooth gradients, blurry, text, watermark",
+    "lora_mode": "manual",
+    "loras": [
+      {
+        "id": "pixel-art-xl",
+        "weight": 0.9
+      }
+    ]
+  },
+  "items": [
+    {
+      "kind": "view",
+      "label": "Front",
+      "prompt": "16-bit pixel art game sprite of a warrior in steel plate armor with a red cape, long brown hair, holding a sword, full body front view, neutral pose, plain light grey background, crisp square pixels, limited palette",
+      "params": {
+        "presets": {
+          "quality": "standard",
+          "aspect": "2:3"
+        }
+      }
+    },
+    {
+      "kind": "view",
+      "label": "Three-quarter",
+      "prompt": "16-bit pixel art game sprite of the same warrior in steel plate armor with a red cape, holding a sword, full body three-quarter view, neutral pose, plain light grey background, crisp square pixels, limited palette",
+      "params": {
+        "presets": {
+          "quality": "standard",
+          "aspect": "2:3"
+        }
+      }
+    },
+    {
+      "kind": "view",
+      "label": "Profile",
+      "prompt": "16-bit pixel art game sprite of the same warrior in steel plate armor with a red cape, holding a sword, full body side profile view, neutral pose, plain light grey background, crisp square pixels, limited palette",
+      "params": {
+        "presets": {
+          "quality": "standard",
+          "aspect": "2:3"
+        }
+      }
+    },
+    {
+      "kind": "view",
+      "label": "Back",
+      "prompt": "16-bit pixel art game sprite of the same warrior in steel plate armor with a red cape, holding a sword, full body rear view, neutral pose, plain light grey background, crisp square pixels, limited palette",
+      "params": {
+        "presets": {
+          "quality": "standard",
+          "aspect": "2:3"
+        }
+      }
+    },
+    {
+      "kind": "expression",
+      "label": "Expression sheet",
+      "prompt": "16-bit pixel art expression sheet of the same warrior: neutral, battle cry, angry, hurt and determined, five faces, plain light grey background, crisp square pixels",
+      "params": {
+        "presets": {
+          "quality": "standard",
+          "aspect": "1:1"
+        }
+      }
+    }
+  ],
+  "export": "image",
+  "draft_prompt": "16-bit pixel art warrior in steel plate armor and a red cape, sword in hand, full body, plain background, crisp pixels, limited palette"
+}

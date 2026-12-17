@@ -1,0 +1,20 @@
+{
+  "id": "video_free",
+  "name": "None",
+  "rail_name": "Create Your Own",
+  "kind": "video",
+  "layout": "grid",
+  "description": "Start from an empty board and describe your own clip.",
+  "settings": {
+    "draft_profile": "wan_t2v",
+    "produce_profile": "vace_edit",
+    "animate_profile": "wan_i2v",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "anchor-first",
+    "output_media": "video"
+  },
+  "items": [],
+  "export": "video",
+  "draft_prompt": "a paper boat drifting down a rain-filled gutter, macro, soft morning light"
+}

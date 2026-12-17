@@ -1,0 +1,305 @@
+{
+  "contract": "kiyora-editor-v1",
+  "candidate_profile": "sdxl_inpaint",
+  "advertised": false,
+  "state": "contract-only",
+  "operations": {
+    "inpaint": {
+      "status": "candidate",
+      "mode": ["local"],
+      "source_unchanged": true,
+      "output_size": "source size",
+      "preserve_unmasked_pixels": true
+    },
+    "erase": {
+      "status": "contract-only-not-wired",
+      "mode": ["local"],
+      "source_unchanged": true,
+      "output_size": "source size",
+      "prompt_required": true,
+      "preserve_unmasked_pixels": true
+    },
+    "expand": {
+      "status": "parked-draft",
+      "mode": ["local"],
+      "source_unchanged": true,
+      "output_size": "declared target canvas",
+      "preserve_source_pixels": "draft only; final conditioning/composite masks not yet reviewed"
+    }
+  },
+  "profiles": [
+    {
+      "id": "sdxl_edit",
+      "mode": ["local"],
+      "kind": "image",
+      "existing_inputs": {
+        "count": 1,
+        "kind": "image",
+        "role": "whole-image reference"
+      },
+      "mask_input": false,
+      "editor_advertised": false,
+      "reason": "VAEEncode receives the entire image; no mask socket or inpaint conditioning exists"
+    },
+    {
+      "id": "flux3_edit",
+      "mode": ["local"],
+      "kind": "image",
+      "existing_inputs": {
+        "count": 2,
+        "kind": "image",
+        "role": "whole-image references"
+      },
+      "mask_input": false,
+      "editor_advertised": false,
+      "reason": "ReferenceMultiLatent conditions a fresh latent; no mask socket or preservation path exists"
+    },
+    {
+      "id": "sdxl_inpaint",
+      "mode": ["local"],
+      "kind": "image",
+      "existing_inputs": null,
+      "proposed_inputs": {
+        "source": "ordinary upload or T022 use-as-input upload",
+        "mask": "new opaque grayscale upload",
+        "count": 2
+      },
+      "mask_input": true,
+      "editor_advertised": false,
+      "status": "backend-mocked-unadvertised",
+      "runtime_verified": false,
+      "runtime_basis": {
+        "reuse_profile": "sdxl_edit",
+        "checkpoint": "checkpoints/sd_xl_base_1.0.safetensors",
+        "lora": "loras/sdxl_lightning_4step_lora.safetensors",
+        "required_new_node_types": [
+          "VAEEncodeForInpaint"
+        ]
+      }
+    }
+  ],
+  "request": {
+    "contract": "kiyora-editor-v1",
+    "profile": "sdxl_inpaint",
+    "prompt": "replace the selected sky with a clear blue sky",
+    "editor": {
+      "operation": "inpaint",
+      "source": {
+        "upload_id": "source-upload",
+        "width": 640,
+        "height": 480
+      },
+      "mask": {
+        "upload_id": "mask-upload",
+        "width": 640,
+        "height": 480,
+        "polarity": "white-edits-black-preserves",
+        "coordinate_space": "upright-canvas-pixels"
+      },
+      "geometry": {
+        "canvas": {
+          "width": 640,
+          "height": 480
+        },
+        "source_offset": {
+          "x": 0,
+          "y": 0
+        }
+      }
+    }
+  },
+  "geometry": {
+    "execution": "parked for expand; retained as a draft request shape only",
+    "origin": "top-left",
+    "unit": "decoded upright pixels",
+    "orientation": "server applies EXIF Orientation before dimensions; caller dimensions are post-orientation",
+    "mask_coordinate_space": "full target canvas",
+    "source_offset": "top-left of upright source on target canvas",
+    "expand": {
+      "state": "not executable",
+      "canvas": "width and height of target output",
+      "source_inside_canvas": "draft requirement",
+      "mask_size": "must equal canvas",
+      "conditioning_mask": "draft; requires separate reviewed semantics",
+      "compositing_mask": "draft; requires a byte-preservation proof",
+      "inpaint_initial_size": "must equal source and offset must be 0,0"
+    }
+  },
+  "validation": {
+    "mask": {
+      "polarity": "white-edits-black-preserves",
+      "format": "decodable image with opaque pixels and equal R/G/B channels",
+      "empty": "rejected",
+      "soft_values": "permitted 1-254 and interpreted as blend weights",
+      "orientation": "EXIF transpose is applied before checking dimensions"
+    },
+    "size": {
+      "max_pixels": 1048576,
+      "max_side": 1536,
+      "source_transparency": "unsupported in this slice",
+      "declared_dimensions": "must equal post-orientation upload dimensions"
+    },
+    "preservation": {
+      "job_input": "source upload remains unchanged",
+      "white_255": "generated pixel",
+      "black_0": "source pixel byte-preserved after final RGB composite",
+      "intermediate": "linear source/generated alpha blend by mask value / 255",
+      "outside_source_on_expand": "draft only; final generation and compositing semantics are not approved",
+      "outside_source_mask": "draft only; conditioning and final composite masks require separate review",
+      "gallery_history": "normal output registration, job, provenance and accounting paths"
+    }
+  },
+  "responses": {
+    "capabilities": {
+      "contract": "kiyora-editor-v1",
+      "profiles": [
+        {
+          "id": "sdxl_edit",
+          "editor": false,
+          "operations": []
+        },
+        {
+          "id": "flux3_edit",
+          "editor": false,
+          "operations": []
+        }
+      ],
+      "candidate": {
+        "id": "sdxl_inpaint",
+        "advertised": false,
+        "operations": [
+          "inpaint"
+        ]
+      }
+    },
+    "normalized_request": {
+      "contract": "kiyora-editor-v1",
+      "profile": "sdxl_inpaint",
+      "operation": "inpaint",
+      "source": {
+        "width": 640,
+        "height": 480,
+        "mode": "RGB",
+        "format": "PNG",
+        "exif_orientation": 1,
+        "has_transparency": false
+      },
+      "mask": {
+        "width": 640,
+        "height": 480,
+        "mode": "RGB",
+        "format": "PNG",
+        "exif_orientation": 1,
+        "has_transparency": false,
+        "minimum": 0,
+        "maximum": 255,
+        "polarity": "white-edits-black-preserves",
+        "coordinate_space": "upright-canvas-pixels"
+      },
+      "geometry": {
+        "canvas": {
+          "width": 640,
+          "height": 480
+        },
+        "source_offset": {
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    "errors": [
+      {
+        "status": 409,
+        "error": {
+          "code": "EDITOR_OPERATION_NOT_AVAILABLE",
+          "detail": "expand is draft-only and not available for execution",
+          "field": "editor.operation"
+        }
+      },
+      {
+        "status": 422,
+        "error": {
+          "code": "EDITOR_LATENT_ALIGNMENT_UNSUPPORTED",
+          "detail": "Image and mask dimensions must be divisible by 8",
+          "field": "editor.source.size"
+        }
+      },
+      {
+        "status": 422,
+        "error": {
+          "code": "EDITOR_PROFILE_UNSUPPORTED",
+          "detail": "Profile must be sdxl_inpaint for masked editing",
+          "field": "profile"
+        }
+      },
+      {
+        "status": 409,
+        "error": {
+          "code": "EDITOR_IMAGE_SIZE_CHANGED",
+          "detail": "editor.source size does not match the current upload",
+          "field": "editor.source.size"
+        }
+      },
+      {
+        "status": 422,
+        "error": {
+          "code": "EDITOR_MASK_POLARITY_UNSUPPORTED",
+          "detail": "mask polarity must be white-edits-black-preserves",
+          "field": "editor.mask.polarity"
+        }
+      },
+      {
+        "status": 422,
+        "error": {
+          "code": "EDITOR_GEOMETRY_UNSUPPORTED",
+          "detail": "Inpaint and erase require the source dimensions with zero offset",
+          "field": "editor.geometry"
+        }
+      },
+      {
+        "status": 422,
+        "error": {
+          "code": "EDITOR_MASK_EMPTY",
+          "detail": "Mask must contain at least one non-black edit pixel",
+          "field": "editor.mask.upload_id"
+        }
+      },
+      {
+        "status": 422,
+        "error": {
+          "code": "EDITOR_SOURCE_OUT_OF_BOUNDS",
+          "detail": "Source rectangle must fit inside the target canvas",
+          "field": "editor.geometry.source_offset"
+        }
+      },
+      {
+        "status": 422,
+        "error": {
+          "code": "EDITOR_ALPHA_UNSUPPORTED",
+          "detail": "Transparent source images are not supported by the inpaint candidate",
+          "field": "editor.source.upload_id"
+        }
+      }
+    ]
+  },
+  "pending": {
+    "inpaint": [
+      "Curated sdxl_inpaint graph, pre-enqueue node preflight and app-side exact composite are implemented offline.",
+      "The selected ComfyUI runtime must advertise VAEEncodeForInpaint.",
+      "Offline pixel fixtures prove exact black-mask preservation, white generation and the deliberate soft blend.",
+      "T028 must run an isolated supported GPU render."
+    ],
+    "erase": [
+      "Shared inpaint graph is required plus an erase-specific fixture proving prompt semantics."
+    ],
+    "expand": [
+      "Draft geometry is retained for review, but executable validation is parked.",
+      "A reviewed distinction between model conditioning and final compositing masks is required.",
+      "No-growth and interior soft-mask semantics must be defined before unpark.",
+      "Unblock after inpaint lands and an isolated GPU proves source preservation and expanded boundaries."
+    ],
+    "transparency": [
+      "Park source alpha and alpha output; unblock through a reviewed RGBA compositing contract and live pixel fixture."
+    ]
+  }
+}

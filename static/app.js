@@ -1,0 +1,7443 @@
+/* Kiyora frontend — vanilla JS, no build step. */
+const state = {
+  mode: "local",
+  modes: { local: true, paid: false, paid_backends: [] },
+  modeSwitching: 0,
+  profiles: [],
+  allProfiles: [],
+  profileCache: { local: [], paid: [] },
+  scopeBackends: [],
+  paid: {},
+  settings: null,
+  modelManager: {
+    catalog: null,
+    preview: null,
+    selected: new Set(),
+    operations: new Map(),
+    rememberedOperations: new Set(),
+    busy: false,
+  },
+  backends: [],
+  backendHealth: {},
+  defaultBackend: null,
+  loras: [],
+  loraPicks: {},
+  loraReasons: {},
+  presetPicks: {},
+  sizeManual: false,
+  dimsRequest: 0,
+  recipes: [],
+  activeRecipeId: null,
+  recipeFormSubmit: null,
+  createTab: "history",
+  uploads: [],
+  expectedRefs: [],
+  currentJob: null,
+  historyJobs: [],
+  historyPage: 0,
+  historyTotal: 0,
+  latestJobId: null,
+  latestJob: null,
+  latestStatus: "idle",
+  queue: {},
+  queueModes: {},
+  compare: { a: null, b: null },
+  pendingCompareA: null,
+  pendingCompareJobId: null,
+  reviseRefs: [],
+  reviseJobId: null,
+  reviseKey: null,
+  eventSource: null,
+  poller: null,
+  watchedJobId: null,
+  runtimeRecoveryActionId: null,
+  loomStopping: false,
+  loomOffline: 0,
+  restarting: false,
+  fields: [],
+  token: "",
+  stack: null,
+  services: {},
+  resources: null,
+  chat: {
+    name: "Kira",
+    sessionId: null,
+    admin: false,
+    workspace: false,
+    sandbox: null,
+    image: null,
+    imageLabel: null,
+    imageMime: null,
+    maxImageBytes: 10 * 1024 * 1024,
+    busy: false,
+    enabled: true,
+    messages: [],
+    provider: null,
+    providerName: null,
+    providerScope: null,
+    capabilities: {},
+    model: null,
+    models: [],
+    defaults: { guide: null, admin: null },
+    context: null,
+    jobSuggestions: [],
+    bootId: null,
+    requestId: null,
+    controller: null,
+    starting: false,
+    stopping: false,
+    active: null,
+    unread: false,
+    errorNotice: false,
+  },
+};
+
+const HISTORY_PAGE_SIZE = 12;
+const MODE_STORAGE = "loom_mode";
+const GALLERY_HANDOFF_KEY = "kiyora_gallery_reference";
+const RESOURCE_STALE_MS = 10000;
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const STATUS_ICON_NAMES = new Set([
+  "idle",
+  "ready",
+  "starting",
+  "partial",
+  "offline",
+  "error",
+  "generating",
+  "running",
+  "queued",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "ok",
+  "warn",
+  "paid",
+]);
+
+function statusIcon(status) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add("status-icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  setStatusIcon({ svg, use }, status);
+  svg.appendChild(use);
+  return svg;
+}
+
+function saveModelOperationIds() {
+  localStorage.setItem(
+    MODEL_OPERATIONS_STORAGE,
+    JSON.stringify(
+      Array.from(state.modelManager.rememberedOperations).map(
+        (operationId) => ({
+          operation_id: operationId,
+          kind: state.modelManager.operations.get(operationId)?.kind || "model",
+        }),
+      ),
+    ),
+  );
+}
+
+async function restoreModelOperation(entry) {
+  const operationId = typeof entry === "string"
+    ? entry
+    : entry?.operation_id;
+  if (!operationId) return null;
+  const savedKind = typeof entry === "object" ? entry.kind : null;
+  const routes = savedKind === "llm_setup"
+    ? ["llm_setup"]
+    : savedKind === "model"
+      ? ["model"]
+      : ["model", "llm_setup"];
+  for (const kind of routes) {
+    try {
+      const operation = await api(
+        kind === "llm_setup"
+          ? `/api/setup/llm/operations/${encodeURIComponent(operationId)}`
+          : `/api/models/operations/${encodeURIComponent(operationId)}`,
+      );
+      return operation;
+    } catch (error) {
+      if (
+        !error.message.includes("OPERATION_NOT_FOUND")
+        || kind === routes[routes.length - 1]
+      ) {
+        throw error;
+      }
+    }
+  }
+  return null;
+}
+
+function setStatusIcon(target, status) {
+  const svg = target && "svg" in target ? target.svg : target;
+  const use = target && "use" in target ? target.use : svg?.querySelector("use");
+  if (!svg || !use) return;
+  const name = STATUS_ICON_NAMES.has(status) ? status : "idle";
+  use.setAttribute("href", `/static/icons.svg#status-${name}`);
+}
+
+function setStatusLabel(element, status, label) {
+  const text = document.createElement("span");
+  text.textContent = label;
+  element.replaceChildren(statusIcon(status), text);
+}
+
+function uiIcon(name, className = "ui-icon") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add(className);
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `/static/icons.svg#icon-${name}`);
+  svg.appendChild(use);
+  return svg;
+}
+
+function setButtonLabel(button, label, iconName = "") {
+  const text = document.createElement("span");
+  text.textContent = label;
+  button.replaceChildren(...(iconName ? [uiIcon(iconName), text] : [text]));
+}
+
+function setStatusButtonLabel(button, status, label) {
+  const text = document.createElement("span");
+  text.textContent = label;
+  button.replaceChildren(statusIcon(status), text);
+}
+
+/* Decode has no progress events; warn when it runs much longer than usual. */
+const POST_SAMPLING_WARN_MS = 5 * 60 * 1000;
+
+function initToken() {
+  const params = new URLSearchParams(location.search);
+  const urlToken = params.get("token");
+  if (urlToken) {
+    localStorage.setItem("loom_token", urlToken);
+    params.delete("token");
+    const qs = params.toString();
+    history.replaceState({}, "", location.pathname + (qs ? "?" + qs : ""));
+  }
+  state.token = localStorage.getItem("loom_token") || "";
+}
+
+function updateUrl(patch) {
+  const params = new URLSearchParams(location.search);
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null || value === undefined || value === "") params.delete(key);
+    else params.set(key, String(value));
+  }
+  const qs = params.toString();
+  history.replaceState({}, "", location.pathname + (qs ? "?" + qs : ""));
+}
+
+/* ---------- Local / Paid scope ---------- */
+
+function modeLabel(mode) {
+  return mode === "paid" ? "Paid" : "Local";
+}
+
+function initMode() {
+  const params = new URLSearchParams(location.search);
+  const param = params.get("mode");
+  const saved = localStorage.getItem(MODE_STORAGE);
+  const wanted = param === "paid" || param === "local" ? param : saved;
+  state.mode = wanted === "paid" ? "paid" : "local";
+}
+
+function scopedPath(path, mode = state.mode) {
+  const separator = path.includes("?") ? "&" : "?";
+  return path + separator + "mode=" + encodeURIComponent(mode);
+}
+
+function currentBackend() {
+  const id = $("#backend")?.value;
+  return (state.scopeBackends || []).find((backend) => backend.id === id)
+    || (state.scopeBackends || [])[0]
+    || null;
+}
+
+function modeActive(mode) {
+  const counts = (state.queueModes || {})[mode] || {};
+  return Number(counts.queued || 0) + Number(counts.running || 0);
+}
+
+function updateScopedLinks() {
+  for (const link of $$("[data-token-link]")) {
+    const path = link.dataset.tokenLink;
+    if (path) link.href = withToken(scopedPath(path));
+  }
+}
+
+function renderSettingsSections() {
+  // The Paid block is global: budget, backend health and the confirm setting
+  // stay reachable from Local, and the setup CTA can explain backends.json.
+  for (const el of $$(".settings-paid")) el.classList.remove("hidden");
+}
+
+function syncThemePreference() {
+  const select = $("#theme-preference");
+  if (!select || !window.KiyoraTheme) return;
+  select.value = window.KiyoraTheme.preference;
+}
+
+function setThemePreference(select) {
+  if (!window.KiyoraTheme) return;
+  const result = window.KiyoraTheme.setPreference(select.value);
+  const label = select.options[select.selectedIndex]?.text || "System";
+  if (result.persisted) {
+    toast(`Theme: ${label} (${result.resolved})`, "ok");
+    return;
+  }
+  toast(
+    `Theme: ${label} (${result.resolved}) for this page only. ` +
+      "The browser could not save this preference.",
+    "warn",
+  );
+}
+
+function modelFitLabel(variant) {
+  return variant.fit_label || variant.verdict || "Unknown";
+}
+
+function modelRuntimeStatus(runtime) {
+  if (!runtime) return "ComfyUI: unknown";
+  if (runtime.completion_ready) return "ComfyUI: verified MPS";
+  if (runtime.action === "install_managed") return "ComfyUI: install + start required";
+  if (runtime.action === "start_managed") return "ComfyUI: managed start required";
+  if (runtime.action === "reuse_managed") return "ComfyUI: managed reuse";
+  if (runtime.install) return "ComfyUI: managed install required";
+  if (runtime.ready) return "ComfyUI: Ready";
+  if (runtime.blocked) return "ComfyUI: blocked";
+  return "ComfyUI: unavailable";
+}
+
+function modelLlmStatus(llm) {
+  if (!llm) return "Local Qwen: not part of this setup path";
+  if (llm.ready) return `Local Qwen: ready (${llm.kind || "verified"})`;
+  if (llm.action === "provision_managed") {
+    return "Local Qwen: install + start required";
+  }
+  if (llm.action === "start_managed") return "Local Qwen: managed start required";
+  if (llm.action === "reuse_managed") return "Local Qwen: managed reuse";
+  if (llm.action === "reuse_external") return "Local Qwen: configured endpoint";
+  if (llm.blocked) return "Local Qwen: unavailable (renderer can continue)";
+  return "Local Qwen: unavailable";
+}
+
+function modelError(detail) {
+  const box = $("#model-manager-error");
+  if (!box) return;
+  box.textContent = detail || "";
+  box.classList.toggle("hidden", !detail);
+}
+
+function renderModelSetup() {
+  const catalog = state.modelManager.catalog;
+  const list = $("#model-manager-list");
+  const preview = state.modelManager.preview;
+  if (!catalog || !list) return;
+  list.replaceChildren();
+  const runtime = preview?.runtime || catalog.runtime || {};
+  $("#model-runtime").textContent = modelRuntimeStatus(runtime);
+  $("#model-llm").textContent = modelLlmStatus(preview?.llm || catalog.llm);
+  const hardware = catalog.hardware || {};
+  const disk = hardware.disk || {};
+  $("#model-hardware").textContent = [
+    hardware.os,
+    hardware.arch,
+    hardware.ram_total_mib
+      ? `${formatTokens(hardware.ram_total_mib)} MiB ${hardware.unified_memory_total_mib ? "unified" : "RAM"}`
+      : hardware.unified_memory_total_mib
+        ? `${formatTokens(hardware.unified_memory_total_mib)} MiB unified`
+        : "RAM unknown",
+    disk.destination_free_bytes != null
+      ? `${formatBytes(disk.destination_free_bytes)} free`
+      : "disk unknown",
+  ].filter(Boolean).join(" · ");
+  const variants = Array.isArray(catalog.variants) ? catalog.variants : [];
+  const previewRequested = new Map(
+    (preview?.requested || []).map((item) => [
+      item.fit?.evaluated_variant_id || item.variant_id,
+      item,
+    ]),
+  );
+  const recommended = new Set(catalog.recommended || []);
+  if (
+    !state.modelManager.selected.size
+    && !state.modelManager.selectionInitialized
+  ) {
+    for (const id of recommended) state.modelManager.selected.add(id);
+    state.modelManager.selectionInitialized = true;
+  }
+  for (const variant of variants) {
+    const row = document.createElement("div");
+    row.className = "model-manager-row";
+    const selector = document.createElement("label");
+    selector.className = "model-manager-selector";
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.value = variant.variant_id;
+    check.checked = state.modelManager.selected.has(variant.variant_id);
+    check.disabled = !variant.selectable || state.modelManager.busy;
+    check.addEventListener("change", () => {
+      if (check.checked) {
+        state.modelManager.selected.add(variant.variant_id);
+      } else {
+        state.modelManager.selected.delete(variant.variant_id);
+      }
+      state.modelManager.preview = null;
+      updateModelConfirm();
+    });
+    const main = document.createElement("span");
+    main.className = "model-manager-main";
+    const name = document.createElement("strong");
+    name.textContent = variant.name;
+    const fit = document.createElement("span");
+    fit.className = "state";
+    fit.dataset.verdict = variant.verdict || "";
+    fit.textContent = modelFitLabel(variant);
+    const note = document.createElement("span");
+    note.className = "tiny muted";
+    const fitReasons = ((variant.fit || {}).reasons || [])
+      .filter((reason) => reason.message)
+      .slice(0, 2)
+      .map((reason) => reason.message);
+    const resolved = previewRequested.get(variant.variant_id);
+    note.textContent = resolved
+      ? `Will resolve to ${resolved.name || resolved.variant_id}. ${fitReasons.join(" ")}`
+      : fitReasons.join(" ");
+    main.append(name, fit, note);
+    selector.append(check, main);
+    row.appendChild(selector);
+    const maintenance = document.createElement("div");
+    maintenance.className = "row";
+    for (const action of ["verify", "repair"]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ghost small";
+      button.textContent = action[0].toUpperCase() + action.slice(1);
+      button.disabled = state.modelManager.busy;
+      button.setAttribute(
+        "aria-label",
+        `${button.textContent} ${variant.name}`,
+      );
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        createModelOperation(variant, action);
+      });
+      maintenance.appendChild(button);
+    }
+    row.appendChild(maintenance);
+    list.appendChild(row);
+  }
+  updateModelConfirm();
+}
+
+function updateModelConfirm() {
+  const summary = $("#model-selection-summary");
+  const confirm = $("#btn-confirm-model-setup");
+  if (!summary || !confirm) return;
+  const ids = Array.from(state.modelManager.selected);
+  const overSpec = state.modelManager.catalog?.variants?.some((item) =>
+    state.modelManager.selected.has(item.variant_id)
+    && item.verdict === "exceeds_specs"
+  ) || false;
+  const overSpecWrap = $("#model-over-spec-wrap");
+  const overSpecCheck = $("#model-over-spec");
+  if (overSpecWrap) overSpecWrap.classList.toggle("hidden", !overSpec);
+  if (!overSpec && overSpecCheck) overSpecCheck.checked = false;
+  const preview = state.modelManager.preview;
+  const review = $("#btn-review-model-setup");
+  if (review) {
+    review.disabled = state.modelManager.busy || ids.length === 0;
+  }
+  if (preview) {
+    const requested = preview.requested || [];
+    const selectedSummary = requested.length
+      ? requested.map((item) => `${item.name || item.variant_id} · ${modelFitLabel(item.fit)}`).join(" · ")
+      : "No fit model selected.";
+    const llm = preview.llm;
+    summary.textContent = llm
+      ? `${selectedSummary} · Local Qwen ${formatBytes(llm.transfer_bytes ?? llm.source_bytes)} new transfer / ${formatBytes(llm.required_disk_bytes ?? llm.disk_bytes)} disk (${formatBytes(llm.total_source_bytes)} pinned artifacts) · ${modelLlmStatus(llm)}`
+      : selectedSummary;
+    confirm.disabled = state.modelManager.busy
+      || requested.length === 0
+      || ids.length === 0;
+  } else {
+    summary.textContent = ids.length
+      ? `${ids.length} selected · review required before confirmation`
+      : "Review the resolved models before confirming.";
+    confirm.disabled = true;
+  }
+}
+
+async function loadModels() {
+  state.modelManager.busy = true;
+  modelError("");
+  try {
+    state.modelManager.catalog = await api("/api/models");
+    state.modelManager.preview = null;
+    renderModelSetup();
+    let savedIds = [];
+    try {
+      savedIds = JSON.parse(
+        localStorage.getItem(MODEL_OPERATIONS_STORAGE) || "[]",
+      );
+    } catch {
+      localStorage.removeItem(MODEL_OPERATIONS_STORAGE);
+    }
+    let profilesChanged = false;
+    if (Array.isArray(savedIds)) {
+      const entries = savedIds.slice(-12);
+      for (const entry of entries) {
+        const operationId = typeof entry === "string"
+          ? entry
+          : entry?.operation_id;
+        if (!operationId) continue;
+        state.modelManager.rememberedOperations.add(operationId);
+      }
+      for (const entry of entries) {
+        const operationId = typeof entry === "string"
+          ? entry
+          : entry?.operation_id;
+        if (!operationId) continue;
+        try {
+          const operation = await restoreModelOperation(entry);
+          if (!operation) continue;
+          state.modelManager.operations.set(operationId, operation);
+          state.modelManager.rememberedOperations.add(operationId);
+          profilesChanged = operation.state === "ready" || profilesChanged;
+        } catch (error) {
+          if (error.message.includes("OPERATION_NOT_FOUND")) {
+            state.modelManager.operations.delete(operationId);
+            state.modelManager.rememberedOperations.delete(operationId);
+          } else {
+            modelError(`Could not restore operation ${operationId}: ${error.message}`);
+          }
+        }
+      }
+      saveModelOperationIds();
+    }
+    if (profilesChanged) await loadProfiles();
+    renderModelOperations();
+  } catch (error) {
+    modelError(error.message);
+  } finally {
+    state.modelManager.busy = false;
+    renderModelSetup();
+    updateModelConfirm();
+  }
+}
+
+async function reviewModelSetup() {
+  const button = $("#btn-review-model-setup");
+  button.disabled = true;
+  state.modelManager.busy = true;
+  modelError("");
+  try {
+    state.modelManager.preview = await api("/api/setup/preview", {
+      method: "POST",
+      json: {
+        variant_ids: Array.from(state.modelManager.selected),
+        override_exceeds_specs: $("#model-over-spec").checked,
+      },
+    });
+    renderModelSetup();
+  } catch (error) {
+    state.modelManager.preview = null;
+    modelError(error.message);
+    updateModelConfirm();
+  } finally {
+    state.modelManager.busy = false;
+    button.disabled = false;
+    renderModelSetup();
+    updateModelConfirm();
+  }
+}
+
+async function confirmModelSetup() {
+  const preview = state.modelManager.preview;
+  if (!preview?.token) return;
+  state.modelManager.busy = true;
+  modelError("");
+  const button = $("#btn-confirm-model-setup");
+  button.disabled = true;
+  try {
+    const result = await api("/api/setup", {
+      method: "POST",
+      json: {
+        variant_ids: preview.input_variant_ids || preview.requested_variant_ids,
+        override_exceeds_specs: Boolean(preview.override_exceeds_specs),
+        preview_token: preview.token,
+      },
+    });
+    for (const operation of result.operations || []) {
+      state.modelManager.operations.set(
+        operation.operation_id,
+        operation,
+      );
+      state.modelManager.rememberedOperations.add(operation.operation_id);
+    }
+    if (result.llm?.operation) {
+      const operation = result.llm.operation;
+      state.modelManager.operations.set(operation.operation_id, operation);
+      state.modelManager.rememberedOperations.add(operation.operation_id);
+    }
+    saveModelOperationIds();
+    state.modelManager.preview = null;
+    renderModelOperations();
+    await loadModels();
+    const llmPartial = result.llm?.partial === true;
+    toast(
+      llmPartial
+        ? "Image setup started; Local Qwen remains unavailable."
+        : "Model setup started.",
+      llmPartial ? "warn" : "ok",
+    );
+  } catch (error) {
+    if (error.message.includes("SETUP_PREVIEW_CHANGED")) {
+      state.modelManager.preview = null;
+      updateModelConfirm();
+      modelError("The model plan changed. Review and confirm it again.");
+    } else {
+      modelError(error.message);
+    }
+  } finally {
+    state.modelManager.busy = false;
+    button.disabled = true;
+    renderModelSetup();
+    updateModelConfirm();
+  }
+}
+
+function renderModelOperations() {
+  const box = $("#model-operation-list");
+  if (!box) return;
+  box.replaceChildren();
+  box.classList.toggle("hidden", state.modelManager.operations.size === 0);
+  for (const operation of state.modelManager.operations.values()) {
+    const card = document.createElement("div");
+    card.className = "model-operation";
+    const head = document.createElement("div");
+    head.className = "model-operation-head";
+    const title = document.createElement("strong");
+    title.textContent = operation.kind === "llm_setup"
+      ? "Local Qwen setup"
+      : operation.variant_id || operation.operation_id;
+    const stateLabel = document.createElement("span");
+    stateLabel.className = "state";
+    stateLabel.textContent = operation.state || "pending";
+    head.append(title, stateLabel);
+    const detail = document.createElement("p");
+    detail.className = "tiny muted";
+    detail.textContent = operation.error?.message || (
+      operation.bytes_total
+        ? `${formatBytes(operation.bytes_done)} / ${formatBytes(operation.bytes_total)}`
+        : "Waiting for I/O."
+    );
+    const actions = document.createElement("div");
+    actions.className = "row wrap";
+    for (const action of operation.allowed_actions || []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ghost small";
+      button.textContent = action[0].toUpperCase() + action.slice(1);
+      button.setAttribute(
+        "aria-label",
+        `${button.textContent} ${operation.variant_id || operation.operation_id}`,
+      );
+      button.addEventListener("click", () => controlModelOperation(
+        operation.operation_id,
+        action,
+      ));
+      actions.appendChild(button);
+    }
+    if (operation.state === "ready") {
+      for (const action of ["verify", "repair"]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost small";
+        button.textContent = action[0].toUpperCase() + action.slice(1);
+        button.setAttribute(
+          "aria-label",
+          `${button.textContent} ${operation.variant_id}`,
+        );
+        button.addEventListener("click", () => createModelOperation(
+          operation,
+          action,
+        ));
+        actions.appendChild(button);
+      }
+    }
+    const refresh = document.createElement("button");
+    refresh.type = "button";
+    refresh.className = "ghost small";
+    refresh.textContent = "Refresh status";
+    refresh.setAttribute(
+      "aria-label",
+      `Refresh status for ${operation.variant_id || operation.operation_id}`,
+    );
+    refresh.addEventListener("click", () => refreshModelOperation(
+      operation.operation_id,
+    ));
+    actions.appendChild(refresh);
+    card.append(head, detail, actions);
+    box.appendChild(card);
+  }
+}
+
+async function refreshModelOperation(operationId) {
+  try {
+    const existing = state.modelManager.operations.get(operationId);
+    const operation = await api(
+      existing?.kind === "llm_setup"
+        ? `/api/setup/llm/operations/${encodeURIComponent(operationId)}`
+        : `/api/models/operations/${encodeURIComponent(operationId)}`
+    );
+    state.modelManager.operations.set(operationId, operation);
+    state.modelManager.rememberedOperations.add(operationId);
+    saveModelOperationIds();
+    renderModelOperations();
+    if (operation.state === "ready") await loadProfiles();
+  } catch (error) {
+    if (error.message.includes("OPERATION_NOT_FOUND")) {
+      state.modelManager.operations.delete(operationId);
+      state.modelManager.rememberedOperations.delete(operationId);
+      saveModelOperationIds();
+      renderModelOperations();
+      modelError("That remembered operation expired. Use the model row to verify or repair.");
+    } else {
+      modelError(`Could not refresh operation: ${error.message}`);
+    }
+  }
+}
+
+async function controlModelOperation(operationId, action) {
+  modelError("");
+  try {
+    const existing = state.modelManager.operations.get(operationId);
+    const operation = await api(
+      existing?.kind === "llm_setup"
+        ? `/api/setup/llm/operations/${encodeURIComponent(operationId)}/${action}`
+        : `/api/models/operations/${encodeURIComponent(operationId)}/${action}`,
+      { method: "POST" },
+    );
+    state.modelManager.operations.set(operationId, operation);
+    state.modelManager.rememberedOperations.add(operationId);
+    saveModelOperationIds();
+    renderModelOperations();
+    if (operation.state === "ready") await loadProfiles();
+  } catch (error) {
+    if (error.message.includes("OPERATION_NOT_FOUND")) {
+      state.modelManager.operations.delete(operationId);
+      state.modelManager.rememberedOperations.delete(operationId);
+      saveModelOperationIds();
+      renderModelOperations();
+      modelError("That remembered operation expired. Refresh the model row and retry.");
+    } else {
+      modelError(error.message);
+    }
+  }
+}
+
+async function createModelOperation(operation, action) {
+  modelError("");
+  try {
+    const created = await api("/api/models/operations", {
+      method: "POST",
+      json: {
+        action,
+        bundle_id: operation.bundle_id,
+        variant_id: operation.variant_id,
+      },
+    });
+    state.modelManager.operations.set(created.operation_id, created);
+    state.modelManager.rememberedOperations.add(created.operation_id);
+    saveModelOperationIds();
+    renderModelOperations();
+  } catch (error) {
+    modelError(error.message);
+  }
+}
+
+function formatBytes(value) {
+  const amount = Number(value) || 0;
+  if (amount < 1024) return `${amount} B`;
+  if (amount < 1024 * 1024) return `${(amount / 1024).toFixed(1)} KiB`;
+  if (amount < 1024 * 1024 * 1024) {
+    return `${(amount / (1024 * 1024)).toFixed(1)} MiB`;
+  }
+  return `${(amount / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+}
+
+function renderModeSwitch() {
+  const paidAvailable = Boolean(state.modes.paid);
+  document.body.dataset.mode = state.mode;
+  const local = $("#mode-local");
+  const paid = $("#mode-paid");
+  if (local) {
+    local.classList.toggle("active", state.mode === "local");
+    local.setAttribute("aria-pressed", String(state.mode === "local"));
+  }
+  if (paid) {
+    paid.classList.toggle("active", state.mode === "paid");
+    paid.setAttribute("aria-pressed", String(state.mode === "paid"));
+    paid.disabled = !paidAvailable;
+    paid.title = paidAvailable
+      ? "Paid — remote GPU runs; metered backends draw from your pool"
+      : "No paid backend is enabled. Turn on paid-gpu in backends.json, then restart Kiyora.";
+  }
+  const setup = $("#btn-mode-setup");
+  if (setup) setup.classList.toggle("hidden", paidAvailable || state.mode === "paid");
+  const resources = document.querySelector(".metrics-subhead");
+  if (resources) {
+    resources.textContent = state.mode === "paid" ? "Resources · local" : "Resources";
+  }
+  renderSettingsSections();
+  updateScopedLinks();
+  updateComposerHint();
+}
+
+async function loadModes() {
+  const requestedPaid = state.mode === "paid";
+  try {
+    state.modes = await api("/api/modes");
+  } catch (error) {
+    state.modes = { local: true, paid: false, paid_backends: [] };
+    console.warn("modes failed", error);
+  }
+  if (state.mode === "paid" && !state.modes.paid) {
+    state.mode = "local";
+    localStorage.setItem(MODE_STORAGE, "local");
+    if (requestedPaid) {
+      toast("Paid needs a remote backend. Add one to backends.json first.", "error");
+    }
+  }
+  renderModeSwitch();
+  updateUrl({ mode: state.mode });
+}
+
+async function setMode(next, { reload = true, keepJob = false, announce = true } = {}) {
+  const value = next === "paid" ? "paid" : "local";
+  if (value === state.mode) return;
+  if (value === "paid" && !state.modes.paid) {
+    toast("Paid needs a remote backend. Add one to backends.json first.", "error");
+    openSettings("paid");
+    return;
+  }
+  state.mode = value;
+  localStorage.setItem(MODE_STORAGE, value);
+  renderModeSwitch();
+  applyScopeBackends();
+  if (!keepJob) resetResult();
+  updateUrl(keepJob ? { mode: value } : { mode: value, job: null });
+  if (announce) {
+    toast(
+      "Switched to " + modeLabel(value) + " scope.",
+      value === "paid" ? "paid" : "ok",
+    );
+  }
+  if (!reload) return;
+  state.modeSwitching += 1;
+  try {
+    await loadProfiles();
+    await loadBackends(false);
+    await Promise.all([loadHistory(0), loadMetrics(), refreshPaidStatus()]);
+    checkHealth();
+  } catch (error) {
+    toast("Could not switch scope: " + error.message, "error");
+  } finally {
+    state.modeSwitching -= 1;
+  }
+}
+
+function adoptJobMode(job) {
+  // A result kept open across a switch can spawn work in its real scope.
+  if (!job?.mode || job.mode === state.mode) return;
+  setMode(job.mode, { reload: true, keepJob: true, announce: true })
+    .catch((error) => console.warn("mode switch failed", error));
+}
+
+async function api(path, opts = {}) {
+  const headers = new Headers(opts.headers || {});
+  if (state.token) headers.set("X-API-Token", state.token);
+  let body = opts.body;
+  if (opts.json !== undefined) {
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(opts.json);
+  }
+  const response = await fetch(path, { ...opts, headers, body });
+  const type = response.headers.get("content-type") || "";
+  let data;
+  if (type.includes("application/json")) data = await response.json();
+  else data = await response.text();
+  if (!response.ok) {
+    const detail = data && data.detail;
+    const message = typeof data === "string"
+      ? data
+      : typeof detail === "string"
+        ? detail
+        : JSON.stringify(detail || data);
+    throw new Error(message);
+  }
+  return data;
+}
+
+function toast(message, type = "") {
+  const el = document.createElement("div");
+  el.className = "toast " + type;
+  const text = document.createElement("span");
+  text.textContent = message;
+  const icon = type === "error" ? "error" : type === "warn" ? "warn" : type === "paid" ? "paid" : type === "ok" ? "ok" : "idle";
+  el.append(statusIcon(icon), text);
+  $("#toasts").appendChild(el);
+  announceChat(message);
+  setTimeout(() => el.remove(), 5200);
+}
+
+function announceChat(message) {
+  const drawer = $("#chat-drawer");
+  const announcer = $("#chat-announcer");
+  if (!drawer || drawer.classList.contains("hidden") || !announcer) return;
+  const item = document.createElement("span");
+  item.textContent = message;
+  announcer.replaceChildren();
+  announcer.appendChild(item);
+}
+
+function formatMs(ms) {
+  if (ms === null || ms === undefined) return "—";
+  if (ms < 1000) return Math.round(ms) + " ms";
+  const s = ms / 1000;
+  if (s < 60) return s.toFixed(1) + " s";
+  return Math.floor(s / 60) + "m " + Math.round(s % 60) + "s";
+}
+
+function timeAgo(iso) {
+  if (!iso) return "";
+  const then = new Date(iso).getTime();
+  const diff = Math.max(0, Date.now() - then) / 1000;
+  if (diff < 60) return Math.round(diff) + "s ago";
+  if (diff < 3600) return Math.round(diff / 60) + "m ago";
+  if (diff < 86400) return Math.round(diff / 3600) + "h ago";
+  return Math.round(diff / 86400) + "d ago";
+}
+
+function selectedProfile() {
+  return state.profiles.find((p) => p.id === $("#profile").value) || null;
+}
+
+function isTerminal(status) {
+  return ["succeeded", "failed", "cancelled"].includes(status);
+}
+
+function jobSettlementPending(job) {
+  return Boolean(
+    job
+    && isTerminal(job.status)
+    && job.cancellation?.state === "recovering"
+  );
+}
+
+function jobCanFinishWatch(job) {
+  return Boolean(job && isTerminal(job.status) && !jobSettlementPending(job));
+}
+
+function withToken(url) {
+  if (!state.token) return url;
+  return url + (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(state.token);
+}
+
+/* ---------- backends ---------- */
+
+function scopeBackends() {
+  if (state.mode === "paid") {
+    const ids = new Set(state.modes.paid_backends || []);
+    return (state.backends || []).filter((backend) => ids.has(backend.id));
+  }
+  return (state.backends || []).filter((backend) => backend.kind === "local");
+}
+
+function applyScopeBackends() {
+  state.scopeBackends = scopeBackends();
+  const select = $("#backend");
+  if (!select) return;
+  select.innerHTML = "";
+  for (const backend of state.scopeBackends) {
+    const option = document.createElement("option");
+    option.value = backend.id;
+    const paid = backend.tier === "paid" ? " · paid" : "";
+    const offline = backend.ok === false ? " · offline" : "";
+    option.textContent = backend.label + paid + offline;
+    select.appendChild(option);
+  }
+  if (state.scopeBackends.length > 1) {
+    select.value = state.scopeBackends.some((b) => b.id === state.defaultBackend)
+      ? state.defaultBackend
+      : state.scopeBackends[0].id;
+    $("#backend-field").classList.remove("hidden");
+  } else {
+    if (state.scopeBackends.length === 1) select.value = state.scopeBackends[0].id;
+    $("#backend-field").classList.add("hidden");
+  }
+  const profile = selectedProfile();
+  if (profile?.default_backend && select.querySelector(`option[value="${profile.default_backend}"]`)) {
+    select.value = profile.default_backend;
+  }
+  updateComposerHint();
+}
+
+async function loadBackends(probe = true) {
+  try {
+    const data = await api("/api/backends" + (probe ? "?probe=true" : ""));
+    state.backends = data.backends || [];
+    state.defaultBackend = data.default;
+    for (const backend of state.backends) {
+      if (backend.ok !== undefined) {
+        state.backendHealth[backend.id] = {
+          ok: Boolean(backend.ok),
+          version: backend.version,
+          device: backend.device,
+          vram_total: backend.vram_total,
+          vram_free: backend.vram_free,
+          error: backend.error,
+          checked_at: new Date().toISOString(),
+        };
+      }
+    }
+    applyScopeBackends();
+    populateWorkflowImportBackends();
+    renderPaidBackends();
+    updateComposerHint();
+  } catch (error) {
+    console.warn("backends failed", error);
+  }
+}
+
+/* ---------- profiles ---------- */
+
+const PROFILE_GROUPS = ["Image", "Edit", "Video", "Utility"];
+
+// Model filenames are only meaningful to someone swapping weights on a remote
+// host, so they hide behind a Default/Custom switch instead of sitting in the
+// Advanced list. Custom values are sent explicitly; Default sends nothing.
+const WEIGHT_KEYS = new Set([
+  "unet_name", "unet_high", "unet_low",
+  "clip_name", "vae_name", "lora_name", "lora_high", "lora_low",
+]);
+
+function profileGroup(profile) {
+  if (PROFILE_GROUPS.includes(profile.category)) return profile.category;
+  if (profile.utility) return "Utility";
+  if (profile.kind === "video") return "Video";
+  if (profile.requires_input) return "Edit";
+  return "Image";
+}
+
+function appendProfileOptions(select, profiles, { withTier = true } = {}) {
+  const groups = new Map(PROFILE_GROUPS.map((label) => [label, []]));
+  for (const profile of profiles) {
+    const group = profileGroup(profile);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(profile);
+  }
+  for (const [label, items] of groups) {
+    if (!items.length) continue;
+    const optgroup = document.createElement("optgroup");
+    optgroup.label = label;
+    for (const profile of items) {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      const paid = withTier && profile.tier === "paid" ? " · paid" : "";
+      option.textContent = profile.name + paid + (profile.available ? "" : " · unavailable");
+      option.disabled = !profile.available;
+      optgroup.appendChild(option);
+    }
+    select.appendChild(optgroup);
+  }
+}
+
+async function loadProfiles() {
+  // Fetch both scopes: the active list drives the composer, while the merged
+  // list keeps global pickers (Telegram intake, recipes) complete.
+  const [local, paid] = await Promise.all([
+    api("/api/profiles?mode=local"),
+    api("/api/profiles?mode=paid"),
+  ]);
+  state.profileCache = {
+    local: local.profiles || [],
+    paid: paid.profiles || [],
+  };
+  const merged = new Map();
+  for (const profile of [...state.profileCache.local, ...state.profileCache.paid]) {
+    if (!merged.has(profile.id)) merged.set(profile.id, profile);
+  }
+  state.allProfiles = Array.from(merged.values());
+  state.profiles = state.profileCache[state.mode] || [];
+  const select = $("#profile");
+  select.innerHTML = "";
+  $("#btn-generate").disabled = false;
+  if (!state.profiles.length) {
+    const opt = document.createElement("option");
+    opt.textContent = "No " + modeLabel(state.mode).toLowerCase() + " profiles found";
+    select.appendChild(opt);
+    $("#btn-generate").disabled = true;
+    renderProfileFields();
+    populateTelegramProfiles();
+    return;
+  }
+  appendProfileOptions(select, state.profiles, { withTier: state.mode !== "paid" });
+  // Price order puts the 4-step video drafts first; keep a still as the default
+  // selection, matching the Local scope where sdxl_fast leads.
+  const preferred =
+    state.profiles.find((p) => p.available && p.kind === "image") ||
+    state.profiles.find((p) => p.available);
+  select.value = preferred ? preferred.id : state.profiles[0].id;
+  if (state.activeRecipeId && activeRecipe()?.profile !== select.value) {
+    state.activeRecipeId = null;
+    renderRecipes();
+  }
+  renderProfileFields();
+  populateTelegramProfiles();
+}
+
+function renderProfileFields() {
+  const profile = selectedProfile();
+  const container = $("#advanced-fields");
+  container.innerHTML = "";
+  state.fields = [];
+  state.expectedRefs = [];
+  const weightWraps = [];
+  if (!profile) {
+    $("#profile-hint").textContent = "";
+    const notes = $("#profile-notes");
+    notes.textContent = "";
+    notes.classList.add("hidden");
+    $("#presets-row").innerHTML = "";
+    $("#lora-field").classList.add("hidden");
+    $("#dropzone").classList.add("hidden");
+    updateComposerHint();
+    return;
+  }
+
+  $("#profile-hint").textContent = profile.kind + " · " + profile.description;
+  const notes = $("#profile-notes");
+  const messages = [];
+  if (!profile.available) messages.push("Missing models: " + (profile.missing_models || []).join(", "));
+  if (profile.notes) messages.push(profile.notes);
+  if (profile.requires_input && !state.uploads.length) {
+    messages.push(
+      Number(profile.max_inputs) > 1
+        ? `This profile needs 1–${profile.max_inputs} image references.`
+        : "This profile needs an image input.",
+    );
+  }
+  if (messages.length) {
+    notes.textContent = messages.join(" ");
+    notes.classList.remove("hidden");
+  } else {
+    notes.classList.add("hidden");
+  }
+
+  for (const field of profile.fields || []) {
+    state.fields.push(field);
+    const wrap = document.createElement("label");
+    wrap.className = "field";
+    const label = document.createElement("span");
+    label.textContent = field.label;
+    wrap.appendChild(label);
+
+    let input;
+    if (field.type === "select") {
+      input = document.createElement("select");
+      for (const option of field.options || []) {
+        const opt = document.createElement("option");
+        opt.value = String(option);
+        opt.textContent = String(option);
+        input.appendChild(opt);
+      }
+    } else if (field.type === "bool") {
+      input = document.createElement("input");
+      input.type = "checkbox";
+    } else {
+      input = document.createElement("input");
+      input.type = field.type === "int" || field.type === "float" ? "number" : "text";
+      if (field.min !== undefined) input.min = field.min;
+      if (field.max !== undefined) input.max = field.max;
+      if (field.step !== undefined) input.step = field.step;
+      if (field.key === "seed") input.placeholder = "random (-1)";
+    }
+    input.id = "param-" + field.key;
+    input.dataset.key = field.key;
+    if (field.type === "bool") input.checked = Boolean(profile.defaults[field.key]);
+    else input.value = profile.defaults[field.key] ?? field.default ?? "";
+    if (field.key === "width" || field.key === "height") {
+      input.addEventListener("input", onManualSize);
+    }
+    wrap.appendChild(input);
+    if (field.help) {
+      const help = document.createElement("span");
+      help.className = "tiny muted";
+      help.textContent = field.help;
+      wrap.appendChild(help);
+    }
+    if (WEIGHT_KEYS.has(field.key)) {
+      weightWraps.push(wrap);
+      continue;
+    }
+    container.appendChild(wrap);
+  }
+  if (weightWraps.length) {
+    container.appendChild(buildWeightsBlock(weightWraps));
+  }
+
+  if (profile.default_backend && $("#backend option[value='" + profile.default_backend + "']")) {
+    $("#backend").value = profile.default_backend;
+  }
+  const needsInput = Boolean(profile.requires_input);
+  const maxInputs = Number(profile.max_inputs || 0);
+  $("#btn-use-input").textContent = maxInputs > 1 ? "Add as reference" : "Use as input";
+  $("#dropzone").classList.toggle("hidden", !needsInput);
+  const inputKind = profile.requires_input;
+  const fileInput = $("#file-input");
+  fileInput.multiple = maxInputs > 1;
+  if (inputKind === "image") {
+    fileInput.accept = "image/*";
+    $("#drop-title").textContent = maxInputs > 1
+      ? `Drop up to ${maxInputs} images`
+      : "Drop an image";
+    $("#drop-help").textContent = maxInputs > 1
+      ? `${maxInputs} references max, in order. Reference 1 drives the composition. Max 500 MB each.`
+      : "This profile uses an image input. Max 500 MB.";
+  } else if (inputKind === "video") {
+    fileInput.accept = "video/*";
+    $("#drop-title").textContent = "Drop a video";
+    $("#drop-help").textContent = "This profile uses a video input. Max 500 MB.";
+  } else {
+    fileInput.accept = "image/*,video/*,.pdf,.txt";
+  }
+  if (needsInput) {
+    const incompatible = state.uploads.some((upload) => upload.kind !== inputKind);
+    state.uploads = state.uploads
+      .filter((upload) => upload.kind === inputKind)
+      .slice(0, maxInputs);
+    if (incompatible) {
+      toast("Input cleared — this profile needs a " + inputKind + ".", "error");
+    }
+  }
+  renderPreview();
+  $("#drop-inner").classList.toggle("muted-strong", needsInput);
+  $("#lora-field").classList.toggle("hidden", !profile.supports_loras);
+  state.loraPicks = {};
+  state.loraReasons = {};
+  renderPresets(profile);
+  state.sizeManual = false;
+  syncPresetDims({ force: true });
+  loadLoras();
+  updateComposerHint();
+}
+
+function weightsMode() {
+  const select = $("#weights-mode");
+  return select ? select.value : "default";
+}
+
+function setWeightsMode(mode) {
+  const value = mode === "custom" ? "custom" : "default";
+  const select = $("#weights-mode");
+  if (select) select.value = value;
+  $("#weights-inputs")?.classList.toggle("hidden", value !== "custom");
+  $("#weights-summary")?.classList.toggle("hidden", value === "custom");
+  if (value === "custom") $("#weights-inputs input")?.focus();
+}
+
+function buildWeightsBlock(wraps) {
+  const block = document.createElement("div");
+  block.className = "field weights-field";
+
+  const head = document.createElement("div");
+  head.className = "weights-head";
+  const label = document.createElement("span");
+  label.textContent = "Weights";
+  const select = document.createElement("select");
+  select.id = "weights-mode";
+  select.setAttribute("aria-label", "Weights source");
+  for (const [value, text] of [["default", "Default"], ["custom", "Custom"]]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    select.appendChild(option);
+  }
+  select.addEventListener("change", () => setWeightsMode(select.value));
+  head.append(label, select);
+
+  const summary = document.createElement("span");
+  summary.className = "tiny muted";
+  summary.id = "weights-summary";
+  summary.textContent = "Profile defaults — switch to Custom to edit filenames.";
+  summary.title = wraps
+    .map((wrap) => {
+      const name = wrap.querySelector("span")?.textContent || "file";
+      const value = wrap.querySelector("input")?.value || "";
+      return `${name}: ${value}`;
+    })
+    .join("\n");
+
+  const inputs = document.createElement("div");
+  inputs.id = "weights-inputs";
+  inputs.className = "weights-inputs hidden";
+  for (const wrap of wraps) inputs.appendChild(wrap);
+
+  block.append(head, summary, inputs);
+  return block;
+}
+
+function paidEstimate(profile, backend) {
+  // Mirrors paid.estimate_for: profile -> backend -> 15 min at the hourly
+  // rate -> the default reserve, but only for a run the ledger will bill.
+  const explicit = Number(profile?.estimate_usd || backend?.estimate_usd || 0);
+  if (explicit > 0) return explicit;
+  const hourly = Number(backend?.hourly_usd || 0);
+  if (hourly > 0) return Math.round(hourly * 0.25 * 10000) / 10000;
+  return profile?.tier === "paid" || backend?.tier === "paid" ? 0.5 : 0;
+}
+
+function confirmPaidRun(profile, backend, label) {
+  const paidRun = profile?.tier === "paid" || backend?.tier === "paid";
+  if (!paidRun) return true;
+  const paid = state.settings?.paid || state.paid || {};
+  const estimate = paidEstimate(profile, backend);
+  const cap = Number(paid.job_cap_usd ?? 1);
+  const remaining = Number(paid.remaining_usd ?? paid.monthly_usd ?? 10);
+  const rated = profile?.rating === "nsfw" || backend?.rating === "nsfw";
+  if (rated && (profile?.nsfw_allowed === false || backend?.nsfw_allowed === false)) {
+    toast("This paid backend is not advanced-content capable.", "error");
+    return false;
+  }
+  if (estimate > cap + 0.001) {
+    toast(`Estimate $${estimate.toFixed(2)} is above the $${cap.toFixed(2)} per-job cap.`, "error");
+    return false;
+  }
+  if (estimate > remaining + 0.001) {
+    toast(`Paid pool has $${remaining.toFixed(2)} left; this run needs ~$${estimate.toFixed(2)}.`, "error");
+    return false;
+  }
+  const target = backend?.label || profile?.name || label || "Paid";
+  if (state.settings?.paid_confirm !== false) {
+    return confirm(
+      `Paid run on ${target}.\n\n` +
+      `Estimated cost: $${estimate.toFixed(2)} of your $${remaining.toFixed(2)} remaining pool. Continue?`
+    );
+  }
+  toast(`Paid run · ≈$${estimate.toFixed(2)} on ${target}.`, "paid");
+  return true;
+}
+
+function paidHint(profile) {
+  if (state.mode !== "paid") return "";
+  const paid = state.settings?.paid || state.paid || {};
+  const backend = currentBackend();
+  const estimate = paidEstimate(profile, backend);
+  const monthly = Number(paid.monthly_usd ?? 10);
+  const remaining = Number(paid.remaining_usd ?? monthly);
+  const cap = Number(paid.job_cap_usd ?? 1);
+  const cost = estimate > 0 ? `≈$${estimate.toFixed(2)} this run` : "unmetered";
+  const health = backend ? state.backendHealth[backend.id] : null;
+  const offline = health && !health.ok ? " · backend offline" : "";
+  return `${cost} · $${remaining.toFixed(2)} of $${monthly.toFixed(2)} pool · cap $${cap.toFixed(2)}${offline}`;
+}
+
+function renderGenerateLabel() {
+  const button = $("#btn-generate");
+  if (!button) return;
+  const profile = selectedProfile();
+  const backend = currentBackend();
+  const estimate = paidEstimate(profile, backend);
+  if (state.mode === "paid" && estimate > 0) {
+    setStatusButtonLabel(button, "paid", `Generate · ≈$${estimate.toFixed(2)}`);
+  } else {
+    setButtonLabel(button, "Generate");
+  }
+}
+
+function updateComposerHint() {
+  const profile = selectedProfile();
+  const hint = $("#composer-hint");
+  if (!hint) return;
+  if (!profile) {
+    hint.textContent = "";
+    renderGenerateLabel();
+    return;
+  }
+  const expected = state.expectedRefs.length;
+  let text;
+  if (expected) {
+    if (state.uploads.length < expected) {
+      text = `${state.uploads.length} of ${expected} recipe references attached — attach them in order, Ref 1 first.`;
+    } else if (!uploadsMatchRecipe(state.expectedRefs)) {
+      text = `Attached files differ from the recipe (${recipeRefLabels()}). Replace them or generate anyway.`;
+    } else {
+      text = `${expected} recipe reference${expected === 1 ? "" : "s"} attached. Ready to generate.`;
+    }
+  } else if (profile.requires_input && !state.uploads.length) {
+    text = Number(profile.max_inputs) > 1
+      ? `Attach 1–${profile.max_inputs} images above to use this profile.`
+      : "Attach an image or video above to use this profile.";
+  } else if (profile.requires_input && state.uploads.length) {
+    text = Number(profile.max_inputs) > 1
+      ? `${state.uploads.length} of ${profile.max_inputs} references attached. Ready to generate.`
+      : "Input attached. Ready to generate.";
+  } else {
+    text = "Tip: open Advanced to control size, steps, or seed.";
+  }
+  const paid = paidHint(profile);
+  hint.textContent = paid ? `${text} · ${paid}` : text;
+  renderGenerateLabel();
+}
+
+function collectParams() {
+  const params = {};
+  const skipWeights = weightsMode() === "default";
+  for (const field of state.fields) {
+    if (skipWeights && WEIGHT_KEYS.has(field.key)) continue;
+    const el = document.getElementById("param-" + field.key);
+    if (!el) continue;
+    if (field.type === "bool") params[field.key] = el.checked;
+    else if (field.type === "int") params[field.key] = el.value === "" ? field.default : parseInt(el.value, 10);
+    else if (field.type === "float") params[field.key] = el.value === "" ? field.default : parseFloat(el.value);
+    else params[field.key] = el.value;
+  }
+  return params;
+}
+
+function populateTelegramProfiles() {
+  const select = $("#telegram-profile");
+  if (!select) return;
+  const current = state.settings?.telegram_default_profile || "sdxl_fast";
+  // Telegram intake runs without a spend confirmation, so keep it on Local
+  // profiles even while the studio is scoped to Paid.
+  const localProfiles = state.profileCache.local || [];
+  select.innerHTML = "";
+  appendProfileOptions(select, localProfiles, { withTier: false });
+  if (localProfiles.some((p) => p.id === current)) select.value = current;
+}
+
+/* ---------- output presets ---------- */
+
+function renderPresets(profile) {
+  const row = $("#presets-row");
+  row.innerHTML = "";
+  state.presetPicks = {};
+  const axes = profile?.presets || {};
+  const order = ["aspect", "quality", "creativity"];
+  for (const axis of order) {
+    const spec = axes[axis];
+    if (!spec) continue;
+    const wrap = document.createElement("label");
+    wrap.className = "field";
+    const label = document.createElement("span");
+    label.textContent = spec.label || axis;
+    const select = document.createElement("select");
+    select.id = "preset-" + axis;
+    for (const option of spec.options) {
+      const opt = document.createElement("option");
+      opt.value = option.value;
+      opt.textContent = option.label;
+      select.appendChild(opt);
+    }
+    select.value = spec.default || spec.options[0]?.value;
+    state.presetPicks[axis] = select.value;
+    select.addEventListener("change", () => {
+      onPresetChange(axis, select.value);
+    });
+    wrap.append(label, select);
+    row.appendChild(wrap);
+  }
+}
+
+function setParamValue(key, value) {
+  const el = document.getElementById("param-" + key);
+  if (el && value !== undefined && value !== null) el.value = value;
+}
+
+async function syncPresetDims({ force = false, keys = null } = {}) {
+  const profile = selectedProfile();
+  if (!profile) return;
+  if (state.sizeManual && !force) return;
+  const requestId = ++state.dimsRequest;
+  try {
+    const data = await api("/api/profiles/" + encodeURIComponent(profile.id) + "/resolve", {
+      method: "POST",
+      json: { presets: state.presetPicks, params: {} },
+    });
+    if (requestId !== state.dimsRequest) return;
+    if (selectedProfile()?.id !== profile.id) return;
+    const params = data.params || {};
+    // Width/height mirror the size presets. On a preset change the caller also
+    // names the sampler keys that axis owns (steps, frames, CFG), so a recipe
+    // or an edited Advanced value is not flattened back to the default.
+    for (const [key, value] of Object.entries(params)) {
+      if (keys ? !keys.has(key) : key !== "width" && key !== "height") continue;
+      setParamValue(key, value);
+    }
+  } catch (error) {
+    console.warn("preset dims failed", error);
+  }
+}
+
+function onPresetChange(axis, value) {
+  state.presetPicks[axis] = value;
+  state.sizeManual = false;
+  const option = selectedProfile()?.presets?.[axis]?.options
+    ?.find((item) => item.value === value);
+  const keys = new Set(axis === "creativity" ? [] : ["width", "height"]);
+  for (const key of Object.keys(option?.params || {})) keys.add(key);
+  syncPresetDims({ force: true, keys });
+}
+
+/* Width/height are a second view of the aspect/size presets. Editing them
+   switches the relevant pickers to Custom so the labels stay honest. */
+function onManualSize() {
+  state.sizeManual = true;
+  state.dimsRequest += 1;
+  const profile = selectedProfile();
+  if (!profile) return;
+  for (const axis of ["aspect", "quality"]) {
+    const spec = profile.presets?.[axis];
+    if (!spec) continue;
+    const options = spec.options || [];
+    const custom = options.find((option) => option.free || option.value === "custom");
+    if (!custom) continue;
+    if (axis === "quality" && !options.some((option) => option.size !== undefined)) {
+      continue;
+    }
+    const select = document.getElementById("preset-" + axis);
+    if (select && select.value !== custom.value) {
+      select.value = custom.value;
+      state.presetPicks[axis] = custom.value;
+    }
+  }
+}
+
+/* ---------- LoRAs ---------- */
+
+async function loadLoras() {
+  const profile = selectedProfile();
+  if (!profile) return;
+  try {
+    const data = await api("/api/loras?profile=" + encodeURIComponent(profile.id));
+    state.loras = (data.loras || []).filter((l) => !l.builtin && l.installed);
+  } catch (error) {
+    state.loras = [];
+  }
+  renderLoraPanel();
+}
+
+function renderLoraPanel() {
+  const panel = $("#lora-panel");
+  const mode = $("#lora-mode").value;
+  const profile = selectedProfile();
+  if (!profile || !profile.supports_loras || mode === "off" || mode === "auto") {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return;
+  }
+  panel.classList.remove("hidden");
+  panel.innerHTML = "";
+  if (!state.loras.length) {
+    const empty = document.createElement("div");
+    empty.className = "lora-empty";
+    empty.textContent = "Catalogue is empty for this profile. Add one with: loom lora add …";
+    panel.appendChild(empty);
+    return;
+  }
+  for (const lora of state.loras) {
+    const row = document.createElement("label");
+    row.className = "lora-row";
+
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.dataset.loraId = lora.id;
+    check.checked = Boolean(state.loraPicks[lora.id]?.checked);
+    check.addEventListener("change", () => {
+      state.loraPicks[lora.id] = {
+        checked: check.checked,
+        weight: state.loraPicks[lora.id]?.weight ?? lora.weight_default,
+      };
+    });
+
+    const text = document.createElement("div");
+    const name = document.createElement("span");
+    name.textContent = lora.id;
+    const sub = document.createElement("small");
+    const reason = state.loraReasons[lora.id];
+    sub.textContent = [lora.kind, lora.tags.join(", "), reason ? "· " + reason : null]
+      .filter(Boolean).join(" ");
+    text.append(name, sub);
+
+    const weight = document.createElement("input");
+    weight.type = "number";
+    weight.min = lora.weight_range?.[0] ?? 0;
+    weight.max = lora.weight_range?.[1] ?? 1;
+    weight.step = "0.05";
+    weight.value = state.loraPicks[lora.id]?.weight ?? lora.weight_default;
+    weight.title = "weight";
+    weight.addEventListener("change", () => {
+      state.loraPicks[lora.id] = {
+        checked: state.loraPicks[lora.id]?.checked ?? false,
+        weight: parseFloat(weight.value),
+      };
+    });
+
+    row.append(check, text, weight);
+    panel.appendChild(row);
+  }
+}
+
+async function refreshLoraSuggestions() {
+  const profile = selectedProfile();
+  const prompt = $("#prompt").value.trim();
+  if (!profile || !prompt) return;
+  try {
+    const data = await api(
+      "/api/loras/suggest?profile=" + encodeURIComponent(profile.id) +
+      "&prompt=" + encodeURIComponent(prompt)
+    );
+    state.loraReasons = {};
+    state.loraPicks = {};
+    for (const s of data.suggestions || []) {
+      state.loraReasons[s.id] = s.reason;
+      state.loraPicks[s.id] = { checked: true, weight: s.weight };
+    }
+    renderLoraPanel();
+  } catch (error) {
+    console.warn("lora suggest failed", error);
+  }
+}
+
+function selectedLoras() {
+  return Object.entries(state.loraPicks)
+    .filter(([, value]) => value?.checked)
+    .map(([id, value]) => ({ id, weight: value.weight }));
+}
+
+/* ---------- uploads ---------- */
+
+function maxUploads() {
+  const profile = selectedProfile();
+  return profile ? Number(profile.max_inputs || 0) : 0;
+}
+
+function uploadUrl(upload) {
+  return withToken("/media/inputs/" + upload.id);
+}
+
+function moveUpload(index, delta) {
+  const target = index + delta;
+  if (target < 0 || target >= state.uploads.length) return;
+  const [item] = state.uploads.splice(index, 1);
+  state.uploads.splice(target, 0, item);
+  renderPreview();
+}
+
+function renderPreview() {
+  const preview = $("#input-preview");
+  const inner = $("#drop-inner");
+  if (!preview || !inner) return;
+  preview.innerHTML = "";
+  const uploads = state.uploads;
+  if (!uploads.length) {
+    preview.classList.add("hidden");
+    inner.classList.remove("hidden");
+    updateComposerHint();
+    return;
+  }
+  inner.classList.add("hidden");
+  preview.classList.remove("hidden");
+  preview.classList.add("preview-strip");
+  const max = maxUploads();
+  if (max > 1) {
+    const count = document.createElement("p");
+    count.className = "tiny muted preview-count";
+    count.textContent = `${uploads.length} / ${max} references`;
+    preview.appendChild(count);
+  }
+  const grid = document.createElement("div");
+  grid.className = "preview-grid";
+  uploads.forEach((upload, index) => {
+    const card = document.createElement("figure");
+    card.className = "preview-item";
+    if (upload.kind === "image") {
+      const img = document.createElement("img");
+      img.src = uploadUrl(upload);
+      img.alt = upload.original_name || "reference";
+      card.appendChild(img);
+    } else if (upload.kind === "video") {
+      const video = document.createElement("video");
+      video.src = uploadUrl(upload);
+      video.muted = true;
+      video.controls = true;
+      card.appendChild(video);
+    } else {
+      const chip = document.createElement("div");
+      chip.className = "file-chip";
+      const fileName = document.createElement("span");
+      fileName.textContent = upload.original_name || upload.id;
+      chip.append(uiIcon("file"), fileName);
+      card.appendChild(chip);
+    }
+    if (max > 1) {
+      const tag = document.createElement("b");
+      tag.className = "preview-tag";
+      tag.textContent = "Ref " + (index + 1);
+      card.appendChild(tag);
+    }
+    const name = document.createElement("figcaption");
+    name.textContent = upload.original_name || upload.id;
+    name.title = upload.original_name || upload.id;
+    card.appendChild(name);
+
+    const actions = document.createElement("div");
+    actions.className = "preview-actions";
+    if (uploads.length > 1) {
+      const earlier = document.createElement("button");
+      earlier.type = "button";
+      earlier.className = "ghost small";
+      earlier.appendChild(uiIcon("prev"));
+      earlier.title = "Move earlier";
+      earlier.setAttribute("aria-label", earlier.title);
+      earlier.disabled = index === 0;
+      earlier.addEventListener("click", (event) => {
+        event.stopPropagation();
+        moveUpload(index, -1);
+      });
+      const later = document.createElement("button");
+      later.type = "button";
+      later.className = "ghost small";
+      later.appendChild(uiIcon("next"));
+      later.title = "Move later";
+      later.setAttribute("aria-label", later.title);
+      later.disabled = index === uploads.length - 1;
+      later.addEventListener("click", (event) => {
+        event.stopPropagation();
+        moveUpload(index, 1);
+      });
+      actions.append(earlier, later);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost small";
+    remove.appendChild(uiIcon("close"));
+    remove.title = "Remove";
+    remove.setAttribute("aria-label", remove.title);
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.uploads.splice(index, 1);
+      renderPreview();
+    });
+    actions.appendChild(remove);
+    card.appendChild(actions);
+    grid.appendChild(card);
+  });
+  if (max > 1 && uploads.length < max) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "preview-add";
+    add.textContent = "+";
+    add.title = "Add a reference";
+    add.addEventListener("click", (event) => {
+      event.stopPropagation();
+      $("#file-input").click();
+    });
+    grid.appendChild(add);
+  }
+  preview.appendChild(grid);
+  updateComposerHint();
+}
+
+async function uploadFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  const profile = selectedProfile();
+  const kind = profile?.requires_input;
+  const max = Number(profile?.max_inputs || 0);
+  if (!max) return toast("Choose a profile that takes an input first.", "error");
+  if (kind && files.some((file) => file.type && !file.type.startsWith(kind + "/"))) {
+    return toast("This profile needs " + (kind === "video" ? "a video" : "an image") + ".", "error");
+  }
+  const replace = max === 1;
+  const base = replace ? [] : state.uploads;
+  const room = Math.max(0, max - base.length);
+  if (room <= 0) {
+    return toast(
+      `This profile takes up to ${max} ${kind}${max === 1 ? "" : "s"}.`,
+      "error",
+    );
+  }
+  const accepted = files.slice(0, room);
+  if (accepted.length < files.length) {
+    toast(`Only ${room} more ${room === 1 ? "file fits" : "files fit"} here; extras were skipped.`, "error");
+  }
+  if (replace) state.uploads = [];
+  for (const file of accepted) {
+    if (state.uploads.length >= max) break;
+    const form = new FormData();
+    form.append("file", file);
+    toast("Uploading " + file.name + "…");
+    try {
+      const upload = await api("/api/uploads", { method: "POST", body: form });
+      state.uploads.push(upload);
+    } catch (error) {
+      toast("Upload failed: " + error.message, "error");
+      break;
+    }
+  }
+  state.uploads = state.uploads.slice(0, max);
+  renderPreview();
+  const last = state.uploads[state.uploads.length - 1];
+  if (last) maybeAutoProfile(last.kind);
+  if (state.uploads.length) {
+    toast(`${state.uploads.length} reference${state.uploads.length === 1 ? "" : "s"} attached`, "ok");
+  }
+}
+
+function preferredEditProfile(kind) {
+  const preferredId = kind === "video" ? "wan_i2v" : "flux3_edit";
+  return state.profiles.find((p) => p.id === preferredId && p.available)
+    || state.profiles.find((p) => p.available && !p.utility
+      && p.kind === kind && p.requires_input === kind && Number(p.max_inputs) >= 1)
+    || null;
+}
+
+function maybeAutoProfile(kind) {
+  const current = selectedProfile();
+  if (current && current.requires_input) return;
+  const preferred = preferredEditProfile(kind);
+  if (preferred) {
+    $("#profile").value = preferred.id;
+    if (state.activeRecipeId && activeRecipe()?.profile !== preferred.id) {
+      state.activeRecipeId = null;
+      renderRecipes();
+    }
+    renderProfileFields();
+  }
+}
+
+function profileAcceptsReference(profile, kind) {
+  return Boolean(
+    profile?.available
+    && !profile.utility
+    && profile.kind === kind
+    && profile.requires_input === kind
+    && Number(profile.max_inputs) >= 1
+  );
+}
+
+function galleryReferenceProfile(kind) {
+  const preferredId = kind === "video" ? "vace_edit" : "flux3_edit";
+  return state.profiles.find(
+    (profile) => profile.id === preferredId && profileAcceptsReference(profile, kind),
+  ) || state.profiles.find((profile) => profileAcceptsReference(profile, kind)) || null;
+}
+
+function consumeGalleryReference() {
+  const marker = new URLSearchParams(location.search).get("reference");
+  if (marker !== "gallery") return;
+  updateUrl({ reference: null });
+  let handoff = null;
+  try {
+    const raw = sessionStorage.getItem(GALLERY_HANDOFF_KEY);
+    sessionStorage.removeItem(GALLERY_HANDOFF_KEY);
+    handoff = raw ? JSON.parse(raw) : null;
+  } catch {
+    toast("Could not read the gallery reference. Return to Outputs and try again.", "error");
+    return;
+  }
+  if (!handoff || handoff.mode !== state.mode) {
+    toast("Gallery reference scope changed. Return to Outputs and try again.", "error");
+    return;
+  }
+  const upload = handoff.upload;
+  const kind = upload?.kind;
+  if (!upload?.id || !["image", "video"].includes(kind)) {
+    toast("The gallery reference is missing or unsupported. Nothing was attached.", "error");
+    return;
+  }
+  let profile = selectedProfile();
+  if (!profileAcceptsReference(profile, kind)) {
+    profile = galleryReferenceProfile(kind);
+  }
+  if (!profile) {
+    toast(
+      `No available ${kind} profile accepts this reference. Nothing was attached.`,
+      "error",
+    );
+    return;
+  }
+  const max = Number(profile.max_inputs || 0);
+  const base = max === 1 ? [] : state.uploads;
+  if (base.length >= max) {
+    toast(
+      `The selected profile accepts at most ${max} ${kind} reference` +
+        (max === 1 ? "" : "s") + ". Nothing was attached.",
+      "error",
+    );
+    return;
+  }
+  $("#profile").value = profile.id;
+  if (state.activeRecipeId && activeRecipe()?.profile !== profile.id) {
+    state.activeRecipeId = null;
+    renderRecipes();
+  }
+  state.uploads = [...base, upload].slice(0, max);
+  renderProfileFields();
+  renderPreview();
+  toast(
+    `${upload.original_name || kind} attached as Ref ${state.uploads.length}. ` +
+      "Review the prompt, then Generate.",
+    "ok",
+  );
+}
+
+/* ---------- jobs ---------- */
+
+async function generate() {
+  if (state.modeSwitching > 0) {
+    return toast("Switching scope — try again in a moment.", "error");
+  }
+  const profile = selectedProfile();
+  const prompt = $("#prompt").value.trim();
+  if (!profile) return toast("Choose a profile first.", "error");
+  if (!prompt && !profile.prompt_optional) return toast("Write a prompt first.", "error");
+  if (profile.requires_input && !state.uploads.length) {
+    return toast("This profile needs an image or video input.", "error");
+  }
+  if (
+    state.expectedRefs.length
+    && !uploadsMatchRecipe(state.expectedRefs)
+    && !confirm(
+      `This recipe expects ${recipeRefLabels()}, but the attached references differ.\n\n` +
+      "Generate with the attached files anyway?"
+    )
+  ) {
+    return;
+  }
+  const backend = currentBackend();
+  if (!backend) {
+    return toast(
+      state.backends.length
+        ? `No ${modeLabel(state.mode).toLowerCase()} backend is configured.`
+        : "Backends are still loading — try again in a moment.",
+      "error",
+    );
+  }
+  const backendId = backend.id;
+  if (!confirmPaidRun(profile, backend, "this run")) return;
+  const button = $("#btn-generate");
+  button.disabled = true;
+  button.textContent = "Queuing…";
+  const inputIds = Number(profile.max_inputs || 0) > 0
+    ? state.uploads.map((upload) => upload.id)
+    : [];
+  try {
+    const job = await api("/api/jobs", {
+      method: "POST",
+      json: {
+        profile: profile.id,
+        prompt: prompt || profile.name,
+        negative: $("#negative").value,
+        params: collectParams(),
+        presets: state.presetPicks,
+        session: null,
+        input_id: inputIds[0] || null,
+        inputs: inputIds,
+        backend: backendId,
+        lora_mode: $("#lora-mode").value,
+        loras: ["suggest", "manual"].includes($("#lora-mode").value) ? selectedLoras() : [],
+        notify_discord: $("#notify-discord").checked,
+        notify_telegram: $("#notify-telegram").checked,
+        recipe_id: activeRecipe()?.id || null,
+        recipe_name: activeRecipe()?.name || null,
+      },
+    });
+    trackLatestJob(job);
+    renderJob(job);
+    watchJob(job.id);
+    updateUrl({ job: job.id });
+    loadHistory();
+    refreshPaidStatus();
+    toast("Queued " + job.id.slice(0, 8), "ok");
+  } catch (error) {
+    toast("Could not queue: " + error.message, "error");
+  } finally {
+    button.disabled = false;
+    renderGenerateLabel();
+  }
+}
+
+function stopWatching() {
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
+  }
+  if (state.poller) {
+    clearInterval(state.poller);
+    state.poller = null;
+  }
+  state.watchedJobId = null;
+}
+
+function watchJob(id) {
+  stopWatching();
+  state.watchedJobId = id;
+  const url = "/api/jobs/" + id + "/events" + (state.token ? "?token=" + encodeURIComponent(state.token) : "");
+  let finished = false;
+  const finish = () => {
+    if (finished || state.watchedJobId !== id) return;
+    finished = true;
+    stopWatching();
+    loadHistory();
+    loadMetrics();
+    refreshPaidStatus();
+  };
+
+  if ("EventSource" in window) {
+    const source = new EventSource(url);
+    state.eventSource = source;
+    source.onmessage = (event) => {
+      if (finished || state.eventSource !== source || state.watchedJobId !== id) return;
+      try {
+        const job = JSON.parse(event.data);
+        if (job.id !== id || state.currentJob?.id !== id) return;
+        renderJob(job);
+        if (jobCanFinishWatch(job)) finish();
+      } catch (error) {
+        console.warn("bad SSE payload", error);
+      }
+    };
+    source.onerror = () => {
+      if (state.eventSource !== source || state.watchedJobId !== id) return;
+      source.close();
+      if (state.eventSource === source) state.eventSource = null;
+      if (!finished) pollJob(id, finish);
+    };
+  } else {
+    pollJob(id, finish);
+  }
+}
+
+function pollJob(id, finish) {
+  if (state.poller) clearInterval(state.poller);
+  state.poller = setInterval(async () => {
+    if (state.watchedJobId !== id) return;
+    try {
+      const job = await api("/api/jobs/" + id);
+      if (state.watchedJobId !== id || state.currentJob?.id !== id) return;
+      renderJob(job);
+      if (jobCanFinishWatch(job)) finish();
+    } catch (error) {
+      console.warn("poll failed", error);
+    }
+  }, 1200);
+}
+
+function addSetting(container, label, value) {
+  if (value === null || value === undefined || value === "") return;
+  const row = document.createElement("div");
+  row.className = "result-setting";
+  const key = document.createElement("span");
+  key.textContent = label;
+  const val = document.createElement("b");
+  val.textContent = String(value);
+  row.append(key, val);
+  container.appendChild(row);
+}
+
+function presetText(profile, axis, value) {
+  const spec = profile && profile.presets && profile.presets[axis];
+  const option = (spec?.options || []).find((item) => item.value === value);
+  return option ? option.label : value;
+}
+
+function renderJobDetails(job) {
+  const details = $("#result-details");
+  if (!details) return;
+  details.classList.remove("hidden");
+
+  $("#result-prompt").textContent = job.prompt || "(no prompt)";
+  const negative = $("#result-negative");
+  const negativeText = $("#result-negative-text");
+  const neg = String(job.negative || "").trim();
+  negative.classList.toggle("hidden", !neg);
+  negativeText.innerHTML = "";
+  if (neg) {
+    const label = document.createElement("b");
+    label.textContent = "Negative: ";
+    negativeText.append(label, document.createTextNode(neg));
+  }
+
+  const settings = $("#result-settings");
+  settings.innerHTML = "";
+  const profile = state.allProfiles.find((item) => item.id === job.profile);
+  addSetting(settings, "Profile", profile ? `${profile.name} (${job.profile})` : job.profile);
+  const recipeName = job.recipe_name
+    || (job.recipe_id ? state.recipes.find((item) => item.id === job.recipe_id)?.name : null);
+  if (recipeName) addSetting(settings, "Recipe", recipeName);
+
+  const params = job.params || {};
+  const presets = params.presets || {};
+  for (const [axis, value] of Object.entries(presets)) {
+    const spec = profile?.presets?.[axis];
+    addSetting(settings, spec?.label || axis, presetText(profile, axis, value));
+  }
+
+  if (params.width && params.height) {
+    addSetting(settings, "Size", `${params.width} × ${params.height}`);
+  }
+  const skip = new Set([
+    "loras", "lora_mode", "presets", "trigger_injected", "prompt", "negative",
+    "width", "height", "filename_prefix",
+  ]);
+  const labels = {
+    steps: "Steps", cfg: "CFG", guidance: "Guidance", length: "Frames",
+    strength: "Strength", seed: "Seed", upscale_model: "Upscale model",
+    checkpoint: "Checkpoint", fps: "FPS",
+  };
+  for (const [key, value] of Object.entries(params)) {
+    if (skip.has(key) || value === null || value === undefined || value === "") continue;
+    if (typeof value === "object") continue;
+    let display = value;
+    if (key === "seed" && Number(value) === -1) display = "random";
+    addSetting(settings, labels[key] || key.replace(/_/g, " "), display);
+  }
+  if (params.lora_mode && params.lora_mode !== "off") {
+    addSetting(settings, "LoRA mode", params.lora_mode);
+  }
+  if (job.loras && job.loras.length) {
+    addSetting(settings, "LoRA", job.loras
+      .map((item) => `${item.id} × ${item.weight ?? "?"}`)
+      .join(", "));
+  }
+  if (params.trigger_injected && params.trigger_injected.length) {
+    addSetting(settings, "Trigger added", params.trigger_injected.join(", "));
+  }
+  addSetting(settings, "Backend", job.backend || "local");
+  if (job.paid) {
+    const cost = job.paid.actual_usd ?? job.paid.estimated_usd;
+    addSetting(settings, "Paid", `$${Number(cost).toFixed(2)} · ${job.paid.state}`);
+  }
+  if (job.session) addSetting(settings, "Session", job.session);
+  addSetting(settings, "Source", job.source);
+  if (job.metrics?.total_ms) addSetting(settings, "Duration", formatMs(job.metrics.total_ms));
+  if (job.created_at) addSetting(settings, "Created", new Date(job.created_at).toLocaleString());
+}
+
+function renderJob(job) {
+  const previousId = state.currentJob && state.currentJob.id;
+  state.currentJob = job;
+  if (job.id === state.latestJobId) {
+    state.latestJob = job;
+    state.latestStatus = job.status;
+    renderLatestStatus();
+    if (chatDrawerOpen() && isTerminal(job.status)) loadChatSuggestions();
+  }
+
+  const progressWrap = $("#progress-wrap");
+  const bar = $("#progress-bar");
+  const terminal = isTerminal(job.status);
+  const cancellation = job.cancellation || {};
+  const recoveryState = cancellation.state || null;
+  const recoveryVisible = terminal && Boolean(recoveryState);
+  if (recoveryVisible) {
+    progressWrap.classList.remove("hidden");
+    if (recoveryState === "recovering") {
+      bar.classList.add("indeterminate");
+      bar.style.width = "35%";
+      $("#progress-label").textContent = "confirming runtime cleanup…";
+      $("#progress-eta").textContent = cancellation.attempts
+        ? `attempt ${cancellation.attempts}`
+        : "server still owns recovery";
+    } else {
+      bar.classList.remove("indeterminate");
+      bar.style.width = "100%";
+      $("#progress-label").textContent = recoveryState === "confirmed"
+        ? "cancelled · cleanup confirmed"
+        : "cancelled · cleanup unconfirmed";
+      $("#progress-eta").textContent = cancellation.reason || "";
+    }
+    $("#progress-warning").classList.add("hidden");
+    $("#progress-resources").classList.toggle(
+      "hidden",
+      recoveryState !== "recovering",
+    );
+    if (recoveryState === "recovering") refreshResources();
+  } else if (!terminal && ["queued", "running"].includes(job.status)) {
+    progressWrap.classList.remove("hidden");
+    const post = Boolean(job.progress_max && job.progress_value >= job.progress_max);
+    if (post) {
+      bar.classList.remove("indeterminate");
+      bar.style.width = "100%";
+      $("#progress-label").textContent = "decoding / finalizing…";
+    } else if (job.progress_max && job.progress_value !== undefined) {
+      bar.classList.remove("indeterminate");
+      bar.style.width = Math.min(100, Math.round((100 * job.progress_value) / job.progress_max)) + "%";
+      $("#progress-label").textContent = `step ${job.progress_value} / ${job.progress_max}`;
+    } else {
+      bar.classList.add("indeterminate");
+      $("#progress-label").textContent =
+        job.status === "queued"
+          ? `queued${job.queue_position ? " · position " + job.queue_position : ""}`
+          : "starting…";
+    }
+    const bits = [];
+    if (job.elapsed_ms) bits.push("elapsed " + formatMs(job.elapsed_ms));
+    if (post) bits.push("post-sampling");
+    else if (job.eta_s) bits.push("ETA ~" + formatMs(job.eta_s * 1000));
+    else if (job.status === "running" && job.progress_value > 0) bits.push("estimating…");
+    $("#progress-eta").textContent = bits.join(" · ");
+
+    const decodeMs = Number(job.post_sampling_ms) || 0;
+    const longDecode = post && decodeMs >= POST_SAMPLING_WARN_MS;
+    $("#progress-warning").classList.toggle("hidden", !longDecode);
+    if (longDecode) {
+      $("#progress-warning-text").textContent =
+        `Decoding for ${formatMs(decodeMs)} — longer than usual. Stop and rerun as a draft if it is not moving.`;
+    }
+    $("#progress-resources").classList.remove("hidden");
+    refreshResources();
+  } else if (job.status === "succeeded") {
+    progressWrap.classList.remove("hidden");
+    bar.classList.remove("indeterminate");
+    bar.style.width = "100%";
+    $("#progress-label").textContent = "complete";
+    $("#progress-eta").textContent = job.metrics?.total_ms ? formatMs(job.metrics.total_ms) : "";
+  } else {
+    progressWrap.classList.add("hidden");
+  }
+
+  if (!["queued", "running"].includes(job.status)) {
+    $("#progress-warning").classList.add("hidden");
+    if (recoveryState !== "recovering") {
+      $("#progress-resources").classList.add("hidden");
+    }
+  }
+
+  const recoveryNotice = $("#job-recovery-notice");
+  const recoveryText = $("#job-recovery-text");
+  const recoveryButton = $("#btn-retry-runtime-recovery");
+  recoveryNotice.classList.toggle("hidden", !recoveryVisible);
+  recoveryNotice.dataset.state = recoveryState || "";
+  const recoveryActionVisible = Boolean(
+    recoveryState === "unconfirmed" && cancellation.can_retry
+  );
+  const recoveryActionBusy = Boolean(
+    recoveryActionVisible && state.runtimeRecoveryActionId === job.id
+  );
+  recoveryButton.classList.toggle("hidden", !recoveryActionVisible);
+  recoveryButton.disabled = recoveryActionBusy;
+  recoveryButton.textContent = recoveryActionBusy
+    ? "Retrying…"
+    : "Retry cleanup";
+  if (recoveryState === "recovering") {
+    recoveryText.textContent =
+      "The job stopped. Runtime cleanup is still being confirmed by the server.";
+  } else if (recoveryState === "confirmed") {
+    recoveryText.textContent = "The job stopped and runtime cleanup was confirmed.";
+  } else if (recoveryState === "unconfirmed" && cancellation.can_retry) {
+    recoveryText.textContent =
+      "The job stopped, but runtime cleanup was not confirmed. Retry while this server still owns it.";
+  } else if (recoveryState === "unconfirmed") {
+    recoveryText.textContent =
+      "The saved job records unconfirmed cleanup, but this server no longer owns a recovery operation.";
+  }
+
+  const media = $("#result-media");
+  const empty = $("#result-empty");
+  const actions = $("#result-actions");
+  const errorBox = $("#result-error");
+
+  if (job.outputs && job.outputs.length) {
+    media.innerHTML = "";
+    empty.classList.add("hidden");
+    media.classList.remove("hidden");
+    actions.classList.remove("hidden");
+    for (const [index, output] of job.outputs.entries()) {
+      if (output.kind === "video") {
+        const video = document.createElement("video");
+        video.src = withToken(output.url);
+        video.controls = true;
+        video.autoplay = true;
+        video.muted = true;
+        video.loop = true;
+        media.appendChild(video);
+      } else if (output.kind === "image") {
+        const figure = document.createElement("figure");
+        figure.className = "result-output";
+        const img = document.createElement("img");
+        img.src = withToken(output.url);
+        img.alt = job.prompt || "output";
+        const bar = document.createElement("div");
+        bar.className = "result-output-actions";
+        const cmp = document.createElement("button");
+        cmp.type = "button";
+        cmp.className = "ghost small";
+        cmp.textContent = "Compare";
+        cmp.title = "Add this result to the A/B comparison";
+        cmp.addEventListener("click", () => {
+          compareOffer(compareItemFromJob(job, output, index));
+        });
+        bar.appendChild(cmp);
+        figure.append(img, bar);
+        media.appendChild(figure);
+      } else {
+        const link = document.createElement("a");
+        link.href = withToken(output.url + "?download=1");
+        link.className = "ghost";
+        link.textContent = "Download " + output.path.split("/").pop();
+        link.download = "";
+        media.appendChild(link);
+      }
+    }
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = [
+      job.profile,
+      job.recipe_name ? "Recipe: " + job.recipe_name : null,
+      job.backend && job.backend !== "local" ? "on " + job.backend : null,
+      job.loras && job.loras.length ? "LoRA: " + job.loras.map((l) => l.id).join(", ") : null,
+      job.metrics?.total_ms ? formatMs(job.metrics.total_ms) : null,
+    ].filter(Boolean).join(" · ");
+    media.appendChild(meta);
+
+    const first = job.outputs[0];
+    const download = $("#btn-download");
+    download.href = withToken(first.url + "?download=1");
+    download.setAttribute(
+      "download",
+      first.download_name || first.path.split("/").pop()
+    );
+  } else if (job.preview?.url) {
+    empty.classList.add("hidden");
+    media.classList.remove("hidden");
+    const previewKey = `${job.id}:${job.preview.kind || "image"}:${job.preview.url}`;
+    const existing = media.querySelector(".job-preview");
+    if (!existing || existing.dataset.previewKey !== previewKey) {
+      media.innerHTML = "";
+      const figure = document.createElement("figure");
+      figure.className = "job-preview";
+      figure.dataset.previewKey = previewKey;
+      let preview;
+      if (job.preview.kind === "video") {
+        preview = document.createElement("video");
+        preview.src = withToken(job.preview.url);
+        preview.controls = true;
+        preview.autoplay = true;
+        preview.muted = true;
+        preview.loop = true;
+        preview.playsInline = true;
+      } else {
+        preview = document.createElement("img");
+        preview.src = withToken(job.preview.url);
+      }
+      preview.alt = `Live preview for ${job.prompt || "job"}`;
+      const caption = document.createElement("figcaption");
+      caption.textContent = "Live preview · final output is still pending";
+      figure.append(preview, caption);
+      media.appendChild(figure);
+    } else {
+      existing.querySelector("img, video").alt =
+        `Live preview for ${job.prompt || "job"}`;
+    }
+    actions.classList.remove("hidden");
+  } else {
+    media.innerHTML = "";
+    empty.classList.toggle(
+      "hidden",
+      job.status === "running"
+        || job.status === "queued"
+        || recoveryState === "recovering",
+    );
+    media.classList.add("hidden");
+    actions.classList.remove("hidden");
+  }
+
+  if (job.status === "failed" && job.error) {
+    errorBox.classList.remove("hidden");
+    errorBox.innerHTML = "";
+    errorBox.append(document.createTextNode(job.error + "\n"));
+    const link = document.createElement("a");
+    link.href = "/api/jobs/" + job.id + "/error" + (state.token ? "?token=" + encodeURIComponent(state.token) : "");
+    link.target = "_blank";
+    link.textContent = "Open full error log";
+    errorBox.appendChild(link);
+  } else {
+    errorBox.classList.add("hidden");
+    errorBox.textContent = "";
+  }
+
+  const cancelButton = $("#btn-cancel");
+  cancelButton.classList.toggle("hidden", !["queued", "running"].includes(job.status));
+  cancelButton.textContent = job.status === "queued" ? "Remove from queue" : "Stop";
+  const deleteButton = $("#btn-delete");
+  deleteButton.classList.toggle("hidden", !terminal);
+  const hasOutput = Boolean(job.outputs && job.outputs.length);
+  for (const id of [
+    "btn-download",
+    "btn-open-folder",
+    "btn-use-input",
+    "btn-upscale-2",
+    "btn-describe-prompt",
+  ]) {
+    $("#" + id).classList.toggle("hidden", !hasOutput);
+  }
+  const recipeName = job.recipe_name
+    || (job.recipe_id ? state.recipes.find((item) => item.id === job.recipe_id)?.name : null);
+  const recipeBadge = $("#result-recipe-badge");
+  recipeBadge.textContent = recipeName ? "Recipe · " + recipeName : "";
+  recipeBadge.title = recipeName ? `Generated with recipe: ${recipeName}` : "";
+  recipeBadge.classList.toggle("hidden", !recipeName);
+  const recipeButton = $("#btn-save-result-recipe");
+  const canSaveRecipe = hasOutput && job.status === "succeeded";
+  recipeButton.classList.toggle("hidden", !canSaveRecipe);
+  if (canSaveRecipe) {
+    const updating = Boolean(job.recipe_id);
+    recipeButton.textContent = updating ? "Update recipe" : "Save as recipe";
+    recipeButton.title = updating
+      ? `Update ${recipeName || "recipe"} with this result's setup`
+      : "Save this result's setup as a recipe";
+  }
+  $("#result-icon-group").classList.toggle("hidden", !(hasOutput || terminal));
+  const firstOutput = hasOutput ? job.outputs[0] : null;
+  const revisable = terminal && firstOutput && ["image", "video"].includes(firstOutput.kind);
+  $("#btn-describe-prompt").classList.toggle(
+    "hidden",
+    !(firstOutput && firstOutput.kind === "image"),
+  );
+  updateReviseButton();
+  $("#btn-compare-parent").classList.toggle(
+    "hidden",
+    !(job.parent_id && firstOutput?.kind === "image"),
+  );
+  const reference = (job.inputs || []).find((item) => item.kind === "image");
+  $("#btn-compare-reference").classList.toggle(
+    "hidden",
+    !(reference && firstOutput?.kind === "image"),
+  );
+  $("#revise-block").classList.toggle("hidden", !revisable);
+  if (previousId !== job.id) {
+    $("#revise-input").value = "";
+    $("#result-details").open = true;
+  }
+  $("#btn-retry").classList.toggle("hidden", !terminal);
+  renderJobDetails(job);
+  ensureRevise(job);
+  if (state.pendingCompareA && state.pendingCompareJobId === job.id) {
+    if (job.status === "succeeded" && job.outputs?.length) {
+      state.compare.a = state.pendingCompareA;
+      state.compare.b = compareItemFromJob(job, job.outputs[0], 0);
+      state.pendingCompareA = null;
+      state.pendingCompareJobId = null;
+      renderCompareTray();
+      openCompare();
+    } else if (terminal) {
+      state.pendingCompareA = null;
+      state.pendingCompareJobId = null;
+    }
+  }
+  updateResultNav();
+  renderLoomStatus();
+}
+
+function updateResultNav() {
+  const prev = $("#btn-result-prev");
+  const next = $("#btn-result-next");
+  if (!prev || !next) return;
+  const jobs = state.historyJobs || [];
+  const index = state.currentJob
+    ? jobs.findIndex((job) => job.id === state.currentJob.id)
+    : -1;
+  const known = index >= 0;
+  // History is newest first: older is +1, newer is -1.
+  prev.disabled = !known || index >= jobs.length - 1;
+  next.disabled = !known || index <= 0;
+  prev.title = prev.disabled ? "No older result in this view" : "Previous result (older)";
+  next.title = next.disabled ? "No newer result in this view" : "Next result (newer)";
+}
+
+function openHistoryJob(job, { scroll = false } = {}) {
+  renderJob(job);
+  if (!jobCanFinishWatch(job)) watchJob(job.id);
+  else stopWatching();
+  updateUrl({ job: job.id });
+  if (scroll) {
+    document.querySelector(".result").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+function navigateResult(chrono) {
+  // chrono: -1 older, +1 newer.
+  const jobs = state.historyJobs || [];
+  const index = state.currentJob
+    ? jobs.findIndex((job) => job.id === state.currentJob.id)
+    : -1;
+  const target = index >= 0 ? jobs[index - chrono] : null;
+  if (target) openHistoryJob(target);
+}
+
+function setCreateTab(name, { focus = false } = {}) {
+  const tabs = $$("[data-create-tab]");
+  const names = tabs.map((tab) => tab.dataset.createTab);
+  if (!names.includes(name)) return;
+  state.createTab = name;
+  for (const tab of tabs) {
+    const active = tab.dataset.createTab === name;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    if (panel) {
+      panel.classList.toggle("hidden", !active);
+      panel.hidden = !active;
+    }
+    if (active && focus) tab.focus();
+  }
+  if (name === "metrics") loadMetrics();
+  if (name === "recipes") {
+    const tray = $("#recipes-tray");
+    if (tray) tray.open = true;
+    loadRecipes();
+  }
+}
+
+function handleCreateTabKeydown(event) {
+  const tabs = $$("[data-create-tab]");
+  const current = tabs.indexOf(event.currentTarget);
+  let target = null;
+  if (event.key === "ArrowRight") target = (current + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") target = (current - 1 + tabs.length) % tabs.length;
+  else if (event.key === "Home") target = 0;
+  else if (event.key === "End") target = tabs.length - 1;
+  if (target === null) return;
+  event.preventDefault();
+  setCreateTab(tabs[target].dataset.createTab, { focus: true });
+}
+
+/* ---------- history / metrics / health ---------- */
+
+async function loadHistory(page = state.historyPage) {
+  const mode = state.mode;
+  try {
+    const size = HISTORY_PAGE_SIZE;
+    const wanted = Math.max(0, Number(page) || 0);
+    const data = await api(scopedPath(`/api/jobs?limit=${size}&offset=${wanted * size}`, mode));
+    if (mode !== state.mode) return;
+    const total = Number(data.total ?? data.jobs.length);
+    const lastPage = Math.max(0, Math.ceil(total / size) - 1);
+    if (wanted > lastPage) return loadHistory(lastPage);
+    state.historyPage = wanted;
+    state.historyTotal = total;
+    state.historyJobs = data.jobs;
+    const list = $("#history-list");
+    list.innerHTML = "";
+    if (!data.jobs.length) {
+      const p = document.createElement("p");
+      p.className = "muted tiny";
+      p.textContent = "No jobs yet.";
+      list.appendChild(p);
+      renderHistoryPager();
+      updateResultNav();
+      return;
+    }
+    for (const job of data.jobs) {
+      const item = document.createElement("div");
+      item.className = "history-item";
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "history-open";
+      open.title = "Open result: " + jobTitle(job);
+      open.setAttribute("aria-label", open.title);
+
+      const thumb = document.createElement(job.outputs?.length ? "img" : "div");
+      thumb.className = "history-thumb" + (job.outputs?.length ? "" : " placeholder");
+      if (job.outputs?.length) {
+        thumb.src = withToken("/media/thumbnails/" + job.id + ".jpg");
+        thumb.loading = "lazy";
+        thumb.alt = "";
+        thumb.onerror = () => { thumb.replaceWith(placeholderThumb()); };
+      } else {
+        thumb.appendChild(uiIcon("image"));
+      }
+
+      const main = document.createElement("div");
+      main.className = "history-main";
+      const title = document.createElement("div");
+      title.className = "history-title";
+      title.textContent = jobTitle(job);
+      title.title = job.prompt || "";
+      const sub = document.createElement("div");
+      sub.className = "history-sub";
+      sub.textContent = [
+        job.profile,
+        job.backend && job.backend !== "local" ? "on " + job.backend : null,
+        job.loras && job.loras.length ? job.loras.map((l) => l.id).join("+") : null,
+        timeAgo(job.created_at),
+        job.metrics?.total_ms ? formatMs(job.metrics.total_ms) : null,
+      ].filter(Boolean).join(" · ");
+      main.appendChild(title);
+      main.appendChild(sub);
+      open.append(thumb, main);
+      open.addEventListener("click", () => openHistoryJob(job, { scroll: true }));
+      item.appendChild(open);
+
+      const status = document.createElement("div");
+      status.className = "history-status " + job.status;
+      setStatusLabel(status, job.status, job.status);
+
+      const tail = document.createElement("div");
+      tail.className = "history-tail";
+      if (job.outputs?.length && job.outputs[0].kind === "image") {
+        const compare = document.createElement("button");
+        compare.type = "button";
+        compare.className = "history-action";
+        compare.appendChild(uiIcon("compare"));
+        compare.title = "Add this result to the A/B comparison";
+        compare.setAttribute("aria-label", compare.title);
+        compare.addEventListener("click", (event) => {
+          event.stopPropagation();
+          compareOffer(compareItemFromJob(job, job.outputs[0], 0));
+        });
+        tail.appendChild(compare);
+      }
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "history-action" + (job.status === "queued" ? "" : " danger");
+      action.textContent = job.status === "queued" ? "Remove" : job.status === "running" ? "Stop" : "Delete";
+      action.title = job.status === "queued"
+        ? "Remove this job from the queue"
+        : job.status === "running"
+          ? "Stop this job"
+          : "Delete this result and its output files";
+      action.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        await jobAction(job);
+      });
+      tail.append(status, action);
+      item.appendChild(tail);
+
+      list.appendChild(item);
+    }
+    renderHistoryPager();
+    updateResultNav();
+  } catch (error) {
+    console.warn("history failed", error);
+  }
+}
+
+function renderHistoryPager() {
+  const pager = $("#history-pager");
+  if (!pager) return;
+  const pages = Math.max(1, Math.ceil(state.historyTotal / HISTORY_PAGE_SIZE));
+  $("#history-page").textContent = `Page ${state.historyPage + 1} of ${pages}`;
+  $("#btn-history-prev").disabled = state.historyPage <= 0;
+  $("#btn-history-next").disabled = state.historyPage >= pages - 1;
+  pager.classList.toggle("hidden", state.historyTotal <= HISTORY_PAGE_SIZE);
+}
+
+function placeholderThumb() {
+  const div = document.createElement("div");
+  div.className = "history-thumb placeholder";
+  div.appendChild(uiIcon("image"));
+  return div;
+}
+
+function shortText(text, max = 72) {
+  const value = String(text || "").replace(/\s+/g, " ").trim();
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max - 1).replace(/\s+\S*$/, "");
+  return (cut || value.slice(0, max - 1)) + "…";
+}
+
+const SOURCE_TITLE_LABELS = {
+  retry: "Rerun",
+  revise: "Revised",
+  "revise-image": "Revised image",
+  "revise-video": "Revised video",
+};
+
+function jobTitle(job) {
+  let title = job.title || shortText(job.prompt) || "(no prompt)";
+  const label = SOURCE_TITLE_LABELS[job.source];
+  if (label && !title.startsWith(label + " · ")) {
+    title = label + " · " + title;
+  }
+  return title;
+}
+
+function metricCard(label, value, title) {
+  const card = document.createElement("div");
+  card.className = "metric-card";
+  if (title) card.title = title;
+  const val = document.createElement("div");
+  val.className = "metric-value";
+  val.textContent = value;
+  const lab = document.createElement("div");
+  lab.className = "metric-label";
+  lab.textContent = label;
+  card.append(val, lab);
+  return card;
+}
+
+async function loadMetrics() {
+  const mode = state.mode;
+  try {
+    const [data, paid] = await Promise.all([
+      api(scopedPath("/api/metrics", mode)),
+      mode === "paid"
+        ? (state.paid?.monthly_usd !== undefined ? state.paid : refreshPaidStatus())
+        : null,
+    ]);
+    if (mode !== state.mode) return;
+    const cards = $("#metrics-cards");
+    if (!cards) return;
+    cards.innerHTML = "";
+    const today = data.today ?? 0;
+    const todayRate = data.today_success_rate;
+    const todayValue = todayRate === null || todayRate === undefined
+      ? String(today)
+      : `${today} · ${Math.round(todayRate)}%`;
+    const entries = [
+      ["Today", todayValue],
+      ["Avg", data.avg_duration_ms ? formatMs(data.avg_duration_ms) : "—"],
+      ["Queue", data.queue_depth ?? 0],
+    ];
+    if (mode === "paid") {
+      const spent = Number(paid?.spent_usd ?? 0);
+      entries.push(["Spend", `$${spent.toFixed(2)}`, "Settled paid spend this month"]);
+    } else {
+      entries.push(["P95", data.p95_duration_ms ? formatMs(data.p95_duration_ms) : "—"]);
+    }
+    for (const [label, value, title] of entries) {
+      cards.appendChild(metricCard(label, value, title));
+    }
+    const latest = (data.recent || [])[0];
+    state.latestJob = latest || null;
+    state.latestJobId = latest ? latest.id : null;
+    state.latestStatus = latest ? latest.status : "idle";
+    renderLatestStatus();
+    if (chatDrawerOpen()) loadChatSuggestions();
+  } catch (error) {
+    console.warn("metrics failed", error);
+  }
+}
+
+function formatGB(mb) {
+  if (mb === null || mb === undefined || mb === "") return "unavailable";
+  const value = Number(mb);
+  if (!Number.isFinite(value) || value < 0) return "unavailable";
+  return (value / 1024).toFixed(1) + " GB";
+}
+
+function resourceNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function resourceSampleAge(sampledAt) {
+  const sampled = resourceNumber(sampledAt);
+  if (sampled === null) return null;
+  return Math.max(0, Math.round(Date.now() / 1000 - sampled));
+}
+
+function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
+  const grid = $("#metrics-resources");
+  if (!grid) return;
+  grid.innerHTML = "";
+  const age = resourceSampleAge(sampledAt);
+  const stale = age !== null
+    && (unavailable || age * 1000 > RESOURCE_STALE_MS);
+  const staleSuffix = stale
+    ? age !== null
+      ? `stale · sampled ${age}s ago`
+      : "stale"
+    : "live";
+  const rows = [];
+  const gpuTotal = resourceNumber(gpu?.vram_total_mb);
+  const gpuUsed = resourceNumber(gpu?.vram_used_mb);
+  const gpuUtil = resourceNumber(gpu?.util_pct);
+  if (gpu && gpuTotal !== null && gpuTotal > 0 && gpuUsed !== null) {
+    rows.push({
+      label: "GPU",
+      util: gpuUtil === null ? null : Math.max(0, Math.min(100, gpuUtil)),
+      head: stale
+        ? staleSuffix
+        : gpuUtil !== null
+          ? `${gpuUtil}%`
+          : "available",
+      meta: `${gpu.name} · VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}` +
+        (gpu.temp_c != null ? ` · ${gpu.temp_c} °C` : ""),
+      warm: (Number(gpu.util_pct) || 0) >= 100 && gpuUtil !== null
+        || (resourceNumber(gpu.temp_c) ?? 0) >= 80,
+      state: stale ? "stale" : "live",
+    });
+  } else {
+    rows.push({
+      label: "GPU",
+      util: null,
+      head: "Unavailable",
+      meta: "No readable GPU/VRAM sample",
+      warm: false,
+      state: "unavailable",
+    });
+  }
+  const ramTotal = resourceNumber(ram?.total_mb);
+  const ramUsed = resourceNumber(ram?.used_mb);
+  const ramPct = resourceNumber(ram?.used_pct);
+  if (ram && ramTotal !== null && ramTotal > 0 && ramUsed !== null) {
+    rows.push({
+      label: "RAM",
+      util: ramPct === null ? null : Math.max(0, Math.min(100, ramPct)),
+      head: stale
+        ? staleSuffix
+        : ramPct !== null
+          ? `${ramPct}%`
+          : "available",
+      meta: `${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}` +
+        (ram.swap_used_mb ? ` · swap ${formatGB(ram.swap_used_mb)}` : ""),
+      warm: (ramPct ?? 0) >= 90,
+      state: stale ? "stale" : "live",
+    });
+  } else {
+    rows.push({
+      label: "RAM",
+      util: null,
+      head: "Unavailable",
+      meta: "No readable host RAM sample",
+      warm: false,
+      state: "unavailable",
+    });
+  }
+
+  for (const row of rows) {
+    const wrap = document.createElement("div");
+    wrap.className = `resource ${row.state}`;
+    wrap.setAttribute("aria-label", `${row.label}: ${row.head}. ${row.meta}`);
+    const head = document.createElement("div");
+    head.className = "resource-head";
+    const name = document.createElement("span");
+    name.textContent = row.label;
+    const value = document.createElement("b");
+    value.textContent = row.head;
+    head.append(name, value);
+    const track = document.createElement("div");
+    track.className = "resource-track";
+    const fill = document.createElement("div");
+    fill.className = "resource-fill" + (row.warm ? " warm" : "");
+    if (row.util !== null) fill.style.width = row.util + "%";
+    track.appendChild(fill);
+    const meta = document.createElement("div");
+    meta.className = "resource-meta";
+    meta.textContent = row.meta;
+    wrap.append(head, track, meta);
+    grid.appendChild(wrap);
+  }
+}
+
+function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
+  const line = $("#progress-resources");
+  if (!line) return;
+  const bits = [];
+  const age = resourceSampleAge(sampledAt);
+  const stale = age !== null
+    && (unavailable || age * 1000 > RESOURCE_STALE_MS);
+  const gpuUtil = resourceNumber(gpu?.util_pct);
+  const validGpu = gpu
+    && (resourceNumber(gpu.vram_total_mb) ?? 0) > 0
+    && resourceNumber(gpu.vram_used_mb) !== null;
+  const validRam = ram
+    && (resourceNumber(ram.total_mb) ?? 0) > 0
+    && resourceNumber(ram.used_mb) !== null;
+  if (validGpu) {
+    bits.push(`GPU ${gpuUtil === null ? "utilization unavailable" : gpuUtil + "%"}`);
+    bits.push(`VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}`);
+    if (gpu.temp_c != null) bits.push(`${gpu.temp_c} °C`);
+  } else {
+    bits.push("GPU unavailable", "VRAM unavailable");
+  }
+  if (validRam) {
+    bits.push(`RAM ${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}`);
+  } else {
+    bits.push("RAM unavailable");
+  }
+  if (stale) {
+    bits.push(age === null ? "readings stale" : `stale ${age}s`);
+  }
+  line.textContent = bits.join(" · ");
+}
+
+function renderResources(data, { unavailable = false } = {}) {
+  state.resources = data;
+  const ram = data.ram || {};
+  renderResourceGrid(data.gpu, ram, data.sampled_at, unavailable);
+  renderResourceLine(data.gpu, ram, data.sampled_at, unavailable);
+}
+
+let lastResourcesAt = 0;
+async function refreshResources(force = false) {
+  const settingsOpen = !$("#settings-modal").classList.contains("hidden");
+  const running = state.currentJob && ["queued", "running"].includes(state.currentJob.status);
+  const metricsVisible = Boolean($("#metrics-resources"));
+  if (!settingsOpen && !running && !metricsVisible) return;
+  if (!force && Date.now() - lastResourcesAt < 4000) return;
+  lastResourcesAt = Date.now();
+  try {
+    renderResources(await api("/api/system"));
+  } catch (error) {
+    console.warn("resources failed", error);
+    if (state.resources) {
+      renderResources(state.resources, { unavailable: true });
+    } else {
+      renderResources({ gpu: null, ram: {}, sampled_at: null }, {
+        unavailable: true,
+      });
+    }
+  }
+}
+
+async function checkHealth() {
+  try {
+    const data = await api("/api/health");
+    state.loomOffline = 0;
+    if (!state.loomStopping) hideLoomStopped();
+    state.stack = data.stack || null;
+    state.queue = data.queue || {};
+    state.queueModes = data.queue_modes || {};
+    state.services = { comfy: data.comfy || {}, llm: data.llm || {} };
+    renderService("comfy", state.services.comfy);
+    renderService("llm", state.services.llm);
+  } catch (error) {
+    state.loomOffline = (Number(state.loomOffline) || 0) + 1;
+    if (!state.restarting && !state.loomStopping) {
+      if (state.loomOffline >= 2) {
+        showLoomStopped(
+          "Kiyora is not responding. If you stopped it, you can close this browser tab now.",
+        );
+      } else {
+        setTimeout(() => {
+          if (state.loomOffline > 0) checkHealth();
+        }, 1200);
+      }
+    }
+    state.stack = { on: false, ready: false };
+    state.queue = {};
+    state.queueModes = {};
+    state.services = {
+      comfy: { state: "error", detail: error.message },
+      llm: { state: "error", detail: error.message },
+    };
+    renderService("comfy", state.services.comfy);
+    renderService("llm", state.services.llm);
+  }
+  renderStack();
+  renderChatSuggestions();
+}
+
+function serviceState(info) {
+  if (info && info.state) return info.state;
+  return info && info.ok ? "running" : "stopped";
+}
+
+function renderService(name, info) {
+  const button = $("#" + name + "-svc");
+  const label = $("#" + name + "-label");
+  if (!button || !label) return;
+  const st = serviceState(info);
+  const base = name === "comfy" ? "ComfyUI" : "LLM";
+  button.classList.toggle("on", st === "running");
+  button.classList.toggle("starting", st === "starting");
+  button.classList.toggle("error", st === "error");
+  button.setAttribute("aria-pressed", String(st === "running" || st === "starting"));
+  label.textContent = base;
+  const detail = info && (info.detail || info.error);
+  button.title = base + ": " + st + (detail ? " — " + detail : "") + " · click to toggle";
+}
+
+function renderLoomStatus() {
+  const pill = $("#loom-status");
+  if (!pill) return;
+  for (const className of ["ready", "starting", "partial", "offline", "error", "generating"]) {
+    pill.classList.remove(className);
+  }
+  const comfy = serviceState(state.services && state.services.comfy);
+  const llm = serviceState(state.services && state.services.llm);
+  const states = [comfy, llm];
+  const queued = Number((state.queue && state.queue.queued) || 0);
+  const running = Number((state.queue && state.queue.running) || 0);
+  const active = Math.max(
+    queued + running,
+    state.currentJob && ["queued", "running"].includes(state.currentJob.status) ? 1 : 0,
+  );
+  const dot = $("#loom-dot");
+  const text = $("#loom-label");
+  if (active > 0) {
+    const thisScope = modeActive(state.mode);
+    const otherScope = state.mode === "local" ? "paid" : "local";
+    const otherActive = modeActive(otherScope);
+    let label = "Generating";
+    if (otherActive > 0 && thisScope === 0) {
+      label = `Generating · ${otherActive} ${modeLabel(otherScope)} job${otherActive === 1 ? "" : "s"}`;
+    } else if (otherActive > 0 && thisScope > 0) {
+      label = "Generating · both scopes";
+    }
+    pill.classList.add("generating");
+    if (dot) setStatusIcon(dot, "generating");
+    if (text) text.textContent = label;
+    pill.title = `Queue busy · ${active} job${active === 1 ? "" : "s"}`
+      + ` (${modeActive("local")} local · ${modeActive("paid")} paid)`;
+    renderCreateStatusBar();
+    return;
+  }
+  const ready = states.every((state) => state === "running");
+  const starting = states.some((state) => state === "starting");
+  const error = states.some((state) => state === "error");
+  const anyOn = states.some((state) => state === "running" || state === "starting");
+  let label = "Offline";
+  let tone = "offline";
+  if (ready) {
+    label = "Ready";
+    tone = "ready";
+  } else if (starting) {
+    label = "Starting…";
+    tone = "starting";
+  } else if (error) {
+    label = "Error";
+    tone = "error";
+  } else if (anyOn) {
+    label = "Partial";
+    tone = "partial";
+  }
+  pill.classList.add(tone);
+  if (dot) setStatusIcon(dot, tone);
+  if (text) text.textContent = label;
+  pill.title = `ComfyUI: ${comfy} · LLM: ${llm}`;
+  renderCreateStatusBar();
+}
+
+function renderLatestStatus() {
+  const chips = ["#job-status", "#monitor-job-status"]
+    .map((selector) => $(selector))
+    .filter(Boolean);
+  if (!chips.length) return;
+  const job = state.latestJob;
+  const status = state.latestStatus || "idle";
+  let label = "Idle";
+  let title = "No results yet";
+  if (job) {
+    const when = status === "running"
+      ? job.started_at || job.created_at
+      : job.completed_at || job.created_at;
+    const age = timeAgo(when);
+    if (status === "running") {
+      const max = Number(job.progress_max || 0);
+      const value = Number(job.progress_value || 0);
+      const pct = max > 0 ? Math.max(0, Math.min(100, Math.round((100 * value) / max))) : null;
+      label = "Running" + (pct === null ? "" : ` · ${pct}%`);
+      title = "Open the running job";
+    } else if (status === "queued") {
+      label = "Queued" + (age ? ` · ${age}` : "");
+      title = "Open the queued job";
+    } else {
+      label = status.charAt(0).toUpperCase() + status.slice(1) + (age ? ` · ${age}` : "");
+      title = status === "failed" ? "Open the last error log" : "Open the last result";
+    }
+  }
+  for (const chip of chips) {
+    setStatusLabel(chip, status, label);
+    chip.className = "badge status-chip" + (status === "idle" ? "" : " " + status);
+    chip.disabled = !job;
+    chip.title = title;
+    chip.setAttribute("aria-label", title);
+  }
+  renderCreateStatusBar();
+}
+
+function renderCreateStatusBar() {
+  const scope = $("#create-status-scope");
+  const services = $("#create-status-services");
+  const queue = $("#create-status-queue");
+  const job = $("#create-status-job");
+  if (!scope || !services || !queue || !job) return;
+  scope.textContent = modeLabel(state.mode) + " workspace";
+  const comfy = serviceState(state.services && state.services.comfy);
+  const llm = serviceState(state.services && state.services.llm);
+  services.textContent = `ComfyUI ${comfy} · LLM ${llm}`;
+  queue.textContent = `Queue ${modeActive(state.mode)}`;
+  const current = state.currentJob;
+  const latest = state.latestJob;
+  if (current) {
+    job.textContent = `${String(current.status || "idle")} · ${jobTitle(current)}`.replace(
+      /^./,
+      (char) => char.toUpperCase(),
+    );
+  } else if (latest) {
+    job.textContent = `Latest ${String(latest.status || state.latestStatus || "idle")} · ${jobTitle(latest)}`;
+  } else {
+    job.textContent = "No jobs yet";
+  }
+}
+
+async function openLatestJob() {
+  const latest = state.latestJob;
+  if (!latest) return;
+  if (latest.status === "failed") {
+    const query = state.token ? "?token=" + encodeURIComponent(state.token) : "";
+    window.open(
+      "/api/jobs/" + encodeURIComponent(latest.id) + "/error" + query,
+      "_blank",
+      "noopener",
+    );
+    return;
+  }
+  if (state.currentJob && state.currentJob.id === latest.id) {
+    const result = document.querySelector(".result");
+    if (result) result.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  try {
+    const job = await api("/api/jobs/" + encodeURIComponent(latest.id));
+    openHistoryJob(job, { scroll: true });
+  } catch (error) {
+    toast("Could not open the last result: " + error.message, "error");
+  }
+}
+
+function trackLatestJob(job) {
+  state.latestJob = job;
+  state.latestJobId = job.id;
+  state.latestStatus = job.status || "idle";
+  renderLatestStatus();
+  if (chatDrawerOpen()) loadChatSuggestions();
+}
+
+function renderStack() {
+  const toggle = $("#stack-toggle");
+  const label = $("#stack-label");
+  if (!toggle) return;
+  const comfy = serviceState(state.services && state.services.comfy);
+  const llm = serviceState(state.services && state.services.llm);
+  const states = [comfy, llm];
+  const anyOn = states.some((s) => s === "running" || s === "starting");
+  const anyStarting = states.some((s) => s === "starting");
+  const ready = states.every((s) => s === "running");
+  toggle.classList.toggle("on", ready);
+  toggle.classList.toggle("starting", anyStarting || (anyOn && !ready));
+  toggle.setAttribute("aria-pressed", String(anyOn));
+  label.textContent = ready
+    ? "Stack ready"
+    : anyStarting
+      ? "Starting…"
+      : anyOn
+        ? "Partially on"
+        : "Stack off";
+  toggle.title =
+    `ComfyUI: ${comfy} · LLM: ${llm}` +
+    (anyOn ? " · click to stop both" : " · click to start both");
+  const detail = $("#settings-service-status");
+  if (detail) detail.textContent = `ComfyUI: ${comfy} · LLM: ${llm}`;
+  const freeBtn = $("#btn-free-memory");
+  if (freeBtn) freeBtn.disabled = comfy !== "running";
+  renderLoomStatus();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function pollStack(action, serviceName = null) {
+  const limit = action === "start" ? 110 : 40;
+  for (let i = 0; i < limit; i += 1) {
+    await checkHealth();
+    const stack = state.stack || {};
+    if (serviceName) {
+      const svc = serviceState(state.services && state.services[serviceName]);
+      if (action === "start" && svc === "running") {
+        toast((serviceName === "comfy" ? "ComfyUI" : "LLM") + " is ready.", "ok");
+        return;
+      }
+      if (action === "stop" && svc === "stopped") {
+        toast((serviceName === "comfy" ? "ComfyUI" : "LLM") + " stopped.", "ok");
+        return;
+      }
+    } else {
+      if (action === "start" && stack.ready) {
+        toast("Stack ready — ComfyUI and the LLM are up.", "ok");
+        return;
+      }
+      if (action === "stop" && !stack.on) {
+        toast("Stack stopped.", "ok");
+        return;
+      }
+    }
+    await sleep(2000);
+  }
+}
+
+async function stackRequest(payload) {
+  try {
+    return await api("/api/stack", { method: "POST", json: payload });
+  } catch (error) {
+    const active = /queued or running/i.test(error.message);
+    if (payload.action !== "start" && active) {
+      if (!confirm(error.message + "\n\nStopping now will fail the active job. Continue?")) {
+        throw new Error("cancelled");
+      }
+      return await api("/api/stack", { method: "POST", json: { ...payload, force: true } });
+    }
+    throw error;
+  }
+}
+
+async function toggleStack() {
+  const toggle = $("#stack-toggle");
+  if (toggle.disabled) return;
+  const action = state.stack && state.stack.on ? "stop" : "start";
+  if (action === "stop" && state.currentJob && ["queued", "running"].includes(state.currentJob.status)) {
+    if (!confirm("A job is still running. Stopping the stack will fail it. Continue?")) return;
+  }
+  toggle.disabled = true;
+  toggle.classList.add("starting");
+  $("#stack-label").textContent = action === "start" ? "Starting…" : "Stopping…";
+  try {
+    await stackRequest({ action });
+    toast(action === "start" ? "Starting ComfyUI and the LLM in parallel…" : "Stopping services…");
+    await pollStack(action);
+  } catch (error) {
+    if (error.message !== "cancelled") {
+      toast("Could not " + action + " the stack: " + error.message, "error");
+    }
+  } finally {
+    toggle.disabled = false;
+    await checkHealth();
+  }
+}
+
+async function toggleService(name) {
+  const info = state.services && state.services[name];
+  const running = ["running", "starting"].includes(serviceState(info));
+  const action = running ? "stop" : "start";
+  try {
+    await stackRequest({ action, service: name });
+    toast((name === "comfy" ? "ComfyUI" : "LLM") + ": " + action + "ing…");
+    await pollStack(action, name);
+  } catch (error) {
+    if (error.message !== "cancelled") {
+      toast("Service action failed: " + error.message, "error");
+    }
+  }
+}
+
+async function freeMemory() {
+  const button = $("#btn-free-memory");
+  const label = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Freeing…";
+  }
+  try {
+    const result = await api("/api/stack", { method: "POST", json: { action: "free" } });
+    if (result.deferred) {
+      toast("Queued — ComfyUI unloads cached models when its current queue drains.", "ok");
+      return;
+    }
+    const bits = [];
+    const vram = Number(result.vram_freed_mb);
+    const ram = Number(result.ram_freed_mb);
+    if (Number.isFinite(vram) && vram > 0) bits.push(formatGB(vram) + " VRAM");
+    if (Number.isFinite(ram) && ram > 0) bits.push(formatGB(ram) + " RAM");
+    toast(
+      bits.length
+        ? "Freed " + bits.join(" · ") + ". The next job reloads models from disk."
+        : "ComfyUI cache cleared.",
+      "ok",
+    );
+  } catch (error) {
+    toast("Could not free memory: " + error.message, "error");
+  } finally {
+    if (button) {
+      button.textContent = label || "Free memory";
+      button.disabled = serviceState(state.services && state.services.comfy) !== "running";
+    }
+    await checkHealth();
+  }
+}
+
+async function waitForLoomRestart(previousBootId = null) {
+  await sleep(1200);
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    try {
+      const response = await fetch("/api/health", { cache: "no-store" });
+      if (response.ok) {
+        const data = await response.json();
+        if (!previousBootId || data.boot_id !== previousBootId) return;
+      }
+    } catch (error) {
+      /* connection refused while the process restarts */
+    }
+    await sleep(750);
+  }
+  throw new Error("Kiyora did not come back in time.");
+}
+
+async function restartLoom() {
+  if (!window.confirm(
+    "Restart Kiyora?\n\nComfyUI and the LLM keep running. "
+    + "Any queued or running job will be interrupted.",
+  )) return;
+  let bootId = null;
+  try {
+    const before = await fetch("/api/health", { cache: "no-store" });
+    if (before.ok) bootId = (await before.json()).boot_id || null;
+  } catch (error) {
+    /* best effort; the POST still restarts Kiyora */
+  }
+  const button = $("#btn-restart-loom");
+  const label = button ? button.textContent : "";
+  state.restarting = true;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Restarting…";
+  }
+  try {
+    await api("/api/restart", { method: "POST", json: { force: true } });
+    toast("Kiyora is restarting. This page reloads when it is back.", "ok");
+    await waitForLoomRestart(bootId);
+    location.reload();
+  } catch (error) {
+    state.restarting = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = label || "Restart Kiyora";
+    }
+    toast("Restart failed: " + error.message, "error");
+  }
+}
+
+let loomStoppedInertElements = [];
+
+function setLoomStoppedBackgroundInert(active) {
+  if (active) {
+    if (loomStoppedInertElements.length) return;
+    for (const element of Array.from(document.body.children)) {
+      if (element.id === "loom-stopped" || element.inert) continue;
+      element.inert = true;
+      loomStoppedInertElements.push(element);
+    }
+    return;
+  }
+  for (const element of loomStoppedInertElements) element.inert = false;
+  loomStoppedInertElements = [];
+}
+
+function showLoomStopped(message = "") {
+  const overlay = $("#loom-stopped");
+  if (!overlay) return;
+  closeChat({ restoreFocus: false });
+  if (typeof suspendStudioForStopped === "function") {
+    suspendStudioForStopped();
+  }
+  const copy = $("#loom-stopped-message");
+  if (message && copy) copy.textContent = message;
+  overlay.classList.remove("hidden");
+  setLoomStoppedBackgroundInert(true);
+  overlay.focus();
+}
+
+function hideLoomStopped() {
+  $("#loom-stopped")?.classList.add("hidden");
+  setLoomStoppedBackgroundInert(false);
+}
+
+async function stopLoom() {
+  if (!window.confirm(
+    "Stop Kiyora?\n\nComfyUI and the LLM keep running. "
+    + "Any queued or running job will be interrupted.",
+  )) return;
+  const button = $("#btn-stop-loom");
+  const label = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Stopping…";
+  }
+  try {
+    await api("/api/stop", { method: "POST", json: { force: true } });
+    state.loomStopping = true;
+    toast("Kiyora stopped. You can close this tab.", "ok");
+    showLoomStopped("Kiyora has stopped. You can close this browser tab now.");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.textContent = label || "Stop Kiyora";
+    }
+    toast("Stop failed: " + error.message, "error");
+  }
+}
+
+/* ---------- settings ---------- */
+
+function updateNsfwWarning() {
+  const on = $("#nsfw-enabled").checked;
+  $("#nsfw-warning").classList.toggle("hidden", !on);
+}
+
+function backendHealthText(health) {
+  if (!health) return "Not checked";
+  const checked = health.checked_at
+    ? " · checked " + timeAgo(health.checked_at)
+    : "";
+  if (!health.ok) {
+    return "Unreachable · " + (health.error || "no response") + checked;
+  }
+  const bits = [];
+  if (health.version) bits.push("ComfyUI " + health.version);
+  if (health.device) bits.push(health.device);
+  if (health.vram_total) bits.push(Math.round(Number(health.vram_total) / 1024 ** 3) + " GB VRAM");
+  if (health.latency_ms !== undefined) bits.push(health.latency_ms + " ms");
+  const text = bits.join(" · ") || "Reachable";
+  return text + checked;
+}
+
+function backendDisplayUrl(url) {
+  try {
+    const parsed = new URL(url);
+    // Drop userinfo and query strings; a token in either must not be on screen.
+    return parsed.origin + parsed.pathname;
+  } catch {
+    return url;
+  }
+}
+
+function renderPaidBackends() {
+  const list = $("#paid-backend-list");
+  if (!list) return;
+  const paidBackends = (state.backends || []).filter(
+    (b) => b.tier === "paid" || b.kind === "remote",
+  );
+  list.innerHTML = "";
+  if (!paidBackends.length) {
+    const empty = document.createElement("p");
+    empty.className = "tiny muted";
+    empty.textContent =
+      "No paid backend is enabled. Turn on the paid-gpu entry in backends.json, then restart Kiyora.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const backend of paidBackends) {
+    const health = state.backendHealth[backend.id];
+    const row = document.createElement("div");
+    row.className = "paid-backend";
+
+    const dot = document.createElement("span");
+    dot.className = "dot" + (health ? (health.ok ? " ok" : " bad") : "");
+
+    const grow = document.createElement("div");
+    grow.className = "grow";
+    const name = document.createElement("strong");
+    name.textContent = backend.label;
+    const meta = document.createElement("div");
+    meta.className = "tiny muted";
+    meta.textContent = [
+      backendDisplayUrl(backend.url),
+      backend.tier === "paid" ? "metered" : "unmetered",
+      backend.nsfw_allowed ? "advanced capable" : "standard only",
+      backend.has_token ? "token" : null,
+    ].filter(Boolean).join(" · ");
+    const line = document.createElement("div");
+    line.className = "tiny";
+    line.id = "paid-health-" + backend.id;
+    line.setAttribute("role", "status");
+    line.textContent = backendHealthText(health);
+    grow.append(name, meta, line);
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost small";
+    button.dataset.probe = backend.id;
+    button.setAttribute("aria-label", "Test " + backend.label);
+    button.textContent = "Test";
+
+    row.append(dot, grow, button);
+    list.appendChild(row);
+  }
+}
+
+async function probePaidBackend(id) {
+  const line = document.getElementById("paid-health-" + id);
+  if (line) line.textContent = "Testing…";
+  try {
+    const health = await api("/api/backends/" + encodeURIComponent(id) + "/probe");
+    health.checked_at = new Date().toISOString();
+    state.backendHealth[id] = health;
+    renderPaidBackends();
+    updateComposerHint();
+    toast(
+      health.ok
+        ? "Backend reachable · " + backendHealthText(health)
+        : "Backend unreachable: " + (health.error || "no response"),
+      health.ok ? "ok" : "error",
+    );
+  } catch (error) {
+    state.backendHealth[id] = {
+      ok: false,
+      error: error.message,
+      checked_at: new Date().toISOString(),
+    };
+    renderPaidBackends();
+    updateComposerHint();
+    toast("Probe failed: " + error.message, "error");
+  }
+}
+
+function renderPaidLedger(paid) {
+  const box = $("#paid-ledger");
+  if (!box) return;
+  const rows = (paid && paid.recent) || [];
+  box.innerHTML = "";
+  if (!rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "tiny muted";
+    empty.textContent = "No paid runs yet.";
+    box.appendChild(empty);
+    return;
+  }
+  for (const row of rows.slice(0, 5)) {
+    const line = document.createElement("div");
+    line.className = "paid-ledger-row";
+
+    const left = document.createElement("span");
+    const link = document.createElement("a");
+    link.href = withToken(
+      "/?mode=paid&job=" + encodeURIComponent(row.job_id || ""),
+    );
+    link.textContent = row.profile || row.job_id || "job";
+    left.appendChild(link);
+
+    const cost = document.createElement("span");
+    if (row.state === "released") {
+      cost.textContent = "—";
+    } else if (row.state === "reserved") {
+      cost.textContent = "~$" + Number(row.estimated_usd || 0).toFixed(2);
+    } else {
+      const actual = row.actual_usd ?? row.estimated_usd ?? 0;
+      cost.textContent = "$" + Number(actual).toFixed(2);
+    }
+
+    const stateLabel = document.createElement("span");
+    stateLabel.className = "state";
+    stateLabel.textContent = row.state || "";
+
+    line.append(left, cost, stateLabel);
+    box.appendChild(line);
+  }
+}
+
+function renderPaidStatus(paid) {
+  const data = paid || {};
+  const monthly = Number(data.monthly_usd ?? 10);
+  const cap = Number(data.job_cap_usd ?? 1);
+  const spent = Number(data.spent_usd ?? 0);
+  const reserved = Number(data.reserved_usd ?? 0);
+  const remaining = Number(data.remaining_usd ?? monthly);
+  const money = (value) => "$" + Number(value).toFixed(2);
+  setStatusLabel(
+    $("#paid-status"),
+    "paid",
+    `Spent ${money(spent)} · reserved ${money(reserved)} · ` +
+      `${money(remaining)} remaining of ${money(monthly)} · cap ${money(cap)}/job`,
+  );
+  renderPaidBackends();
+  renderPaidLedger(data);
+}
+
+async function refreshPaidStatus() {
+  try {
+    const data = await api("/api/paid");
+    state.paid = data;
+    if (state.settings) state.settings.paid = data;
+    renderPaidStatus(data);
+    updateComposerHint();
+    return data;
+  } catch (error) {
+    console.warn("paid status failed", error);
+    return state.paid || {};
+  }
+}
+
+async function loadSettings() {
+  state.settings = await api("/api/settings");
+  const settings = state.settings;
+  const paid = settings.paid || {};
+  state.paid = paid;
+  $("#paid-monthly").value = paid.monthly_usd ?? 10;
+  $("#paid-cap").value = paid.job_cap_usd ?? 1;
+  $("#paid-confirm").checked = settings.paid_confirm !== false;
+  renderPaidStatus(paid);
+  $("#nsfw-enabled").checked = Boolean(settings.nsfw_enabled);
+  updateNsfwWarning();
+  $("#discord-hint").textContent = settings.discord_webhook_set ? "saved " + settings.discord_webhook_hint : "not set";
+  $("#telegram-hint").textContent = settings.telegram_bot_token_set ? "saved " + settings.telegram_bot_token_hint : "not set";
+  $("#telegram-chat").value = settings.telegram_chat_id || "";
+  $("#default-discord").checked = settings.default_notify_discord;
+  $("#default-telegram").checked = settings.default_notify_telegram;
+  $("#default-enhance").checked = settings.prompt_enhance_default;
+  const assistant = settings.assistant || {};
+  const providerSelect = $("#assistant-provider");
+  if (providerSelect) {
+    providerSelect.value = assistant.provider_explicit ? assistant.provider : "";
+  }
+  $("#assistant-model").value = assistant.model || "";
+  $("#assistant-endpoint").value = assistant.endpoint || "";
+  $("#assistant-api-key-env").value = assistant.api_key_env || "";
+  updateAssistantFields();
+  setAssistantStatus(assistant.api_key_configured
+    ? "API key environment variable is configured."
+    : assistant.api_key_env
+      ? "API key environment variable is missing."
+      : "Connection not tested.");
+  const notes = $("#studio-notes");
+  if (notes) notes.value = settings.studio_notes || "";
+  populateTelegramProfiles();
+  if (settings.telegram_default_profile) $("#telegram-profile").value = settings.telegram_default_profile;
+
+  $("#notify-discord").checked = settings.default_notify_discord;
+  $("#notify-telegram").checked = settings.default_notify_telegram;
+  updateComposerHint();
+}
+
+async function saveSettings() {
+  const nsfw = $("#nsfw-enabled").checked;
+  if (nsfw && !state.settings?.nsfw_enabled) {
+    const ok = confirm(
+      "Enable advanced overlay policy?\n\nOnly explicitly supplied rated overlay entries can become available. " +
+      "This does not unlock core or setup entries and is not an output filter."
+    );
+    if (!ok) {
+      $("#nsfw-enabled").checked = false;
+      updateNsfwWarning();
+      return;
+    }
+  }
+  const payload = {
+    telegram_chat_id: $("#telegram-chat").value.trim(),
+    default_notify_discord: $("#default-discord").checked,
+    default_notify_telegram: $("#default-telegram").checked,
+    prompt_enhance_default: $("#default-enhance").checked,
+    ...assistantSettingsPayload(),
+    studio_notes: ($("#studio-notes")?.value || "").slice(0, 4000),
+    telegram_default_profile: $("#telegram-profile").value,
+    rated_overlay_consent: nsfw,
+    paid_confirm: $("#paid-confirm").checked,
+    paid_monthly_usd: Math.max(0, Number($("#paid-monthly").value) || 0),
+    paid_job_cap_usd: Math.max(0, Number($("#paid-cap").value) || 0),
+  };
+  const discord = $("#discord-webhook").value.trim();
+  const telegram = $("#telegram-token").value.trim();
+  if (discord) payload.discord_webhook = discord;
+  if (telegram) payload.telegram_bot_token = telegram;
+  try {
+    state.settings = await api("/api/settings", { method: "PUT", json: payload });
+    $("#discord-webhook").value = "";
+    $("#telegram-token").value = "";
+    await loadSettings();
+    await loadChatStatus();
+    toast("Settings saved", "ok");
+  } catch (error) {
+    toast("Save failed: " + error.message, "error");
+  }
+}
+
+function setAssistantStatus(message, status = "idle") {
+  const target = $("#assistant-status");
+  if (!target) return;
+  setStatusLabel(target, status, message);
+}
+
+function assistantCapabilityLabels(capabilities) {
+  const values = capabilities || {};
+  const labels = [];
+  if (values.chat_stream) labels.push("Chat");
+  if (values.rewrite) labels.push("Enhance");
+  if (values.vision) labels.push("Vision");
+  if (values.repository_tools) labels.push("Admin / Workspace");
+  if (values.session_context) labels.push("Session context");
+  if (values.local_lifecycle) labels.push("Local runtime coordination");
+  return labels;
+}
+
+function assistantSettingsPayload() {
+  const provider = $("#assistant-provider").value;
+  return {
+    assistant_provider: provider,
+    assistant_model: $("#assistant-model").value.trim(),
+    assistant_endpoint: provider === "openai-compatible"
+      ? $("#assistant-endpoint").value.trim()
+      : "",
+    assistant_api_key_env: provider === "openai-compatible"
+      ? $("#assistant-api-key-env").value.trim()
+      : "",
+  };
+}
+
+function updateAssistantFields() {
+  const provider = $("#assistant-provider")?.value || "qwen-local";
+  const remote = provider === "openai-compatible";
+  const endpoint = $("#assistant-endpoint");
+  const env = $("#assistant-api-key-env");
+  if (endpoint) {
+    endpoint.disabled = !remote;
+    endpoint.placeholder = remote
+      ? "https://example.test/v1"
+      : "Used only by an OpenAI-compatible endpoint";
+  }
+  if (env) env.disabled = !remote;
+}
+
+async function testAssistantProvider() {
+  const button = $("#btn-test-assistant");
+  if (button) button.disabled = true;
+  setAssistantStatus("Saving and testing…", "starting");
+  try {
+    state.settings = await api("/api/settings", {
+      method: "PUT",
+      json: assistantSettingsPayload(),
+    });
+    const probe = await api("/api/chat/provider/probe", {
+      method: "POST",
+      json: { use: "chat" },
+    });
+    const labels = assistantCapabilityLabels(probe.capabilities);
+    $("#assistant-capabilities").textContent = labels.length
+      ? `Capabilities: ${labels.join(" · ")}`
+      : "No usable capabilities reported.";
+    if (probe.available) {
+      setAssistantStatus(
+        `Ready · ${probe.provider?.name || probe.provider?.id || "provider"}`,
+        "ready",
+      );
+      toast("Assistant connection ready.", "ok");
+    } else {
+      setAssistantStatus(probe.error || "Provider unavailable.", "warn");
+      toast(probe.error || "Assistant provider unavailable.", "warn");
+    }
+    await loadChatStatus();
+  } catch (error) {
+    setAssistantStatus(error.message, "error");
+    toast("Assistant test failed: " + error.message, "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function testDiscord() {
+  try {
+    const value = $("#discord-webhook").value.trim();
+    await api("/api/settings/test/discord", { method: "POST", json: value ? { discord_webhook: value } : {} });
+    toast("Discord test sent", "ok");
+  } catch (error) {
+    toast("Discord test failed: " + error.message, "error");
+  }
+}
+
+async function testTelegram() {
+  try {
+    const token = $("#telegram-token").value.trim();
+    const chat = $("#telegram-chat").value.trim();
+    const payload = {};
+    if (token) payload.telegram_bot_token = token;
+    if (chat) payload.telegram_chat_id = chat;
+    await api("/api/settings/test/telegram", { method: "POST", json: payload });
+    toast("Telegram test sent", "ok");
+  } catch (error) {
+    toast("Telegram test failed: " + error.message, "error");
+  }
+}
+
+async function clearSetting(key, label) {
+  try {
+    await api("/api/settings/" + key, { method: "DELETE" });
+    await loadSettings();
+    toast(label + " cleared", "ok");
+  } catch (error) {
+    toast("Could not clear: " + error.message, "error");
+  }
+}
+
+/* ---------- studio: recipes + sessions ---------- */
+
+const RECIPE_ICONS = {
+  apply: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M5 12l4.5 4.5L19 6.5"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
+    + '<circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/>'
+    + '<circle cx="12" cy="19" r="1.6"/></svg>',
+  update: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+  duplicate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<rect x="9" y="9" width="11" height="11" rx="2"/>'
+    + '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  delete: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M5 7h14M9 7V5h6v2m-8 0 1 12h8l1-12M10 11v5m4-5v5"/></svg>',
+};
+
+function activeRecipe() {
+  if (!state.activeRecipeId) return null;
+  return state.recipes.find((recipe) => recipe.id === state.activeRecipeId) || null;
+}
+
+async function loadRecipes() {
+  try {
+    const data = await api("/api/recipes");
+    state.recipes = data.recipes || [];
+    if (state.activeRecipeId && !activeRecipe()) state.activeRecipeId = null;
+    renderRecipes();
+  } catch (error) {
+    console.warn("recipes failed", error);
+  }
+}
+
+function buildRecipeTile(recipe) {
+  const isActive = state.activeRecipeId === recipe.id;
+  const item = document.createElement("div");
+  item.className = "studio-item" + (isActive ? " active" : "");
+  const head = document.createElement("div");
+  head.className = "studio-item-head";
+
+  const left = document.createElement("div");
+  const name = document.createElement("div");
+  name.className = "studio-item-name";
+  if (isActive) {
+    const dot = document.createElement("span");
+    dot.className = "recipe-active-dot";
+    dot.title = "Selected recipe";
+    name.appendChild(dot);
+  }
+  name.appendChild(document.createTextNode(recipe.name));
+  const meta = document.createElement("div");
+  meta.className = "studio-item-meta";
+  const loras = (recipe.loras || []).map((l) => l.id).join(", ");
+  const refs = Array.isArray(recipe.references) ? recipe.references : [];
+  const recipeProfile = state.allProfiles.find((profile) => profile.id === recipe.profile);
+  const paidOnly = recipeProfile?.modes?.includes("paid")
+    && !recipeProfile.modes.includes("local");
+  const profileLabel = recipeProfile
+    ? recipeProfile.name + (paidOnly ? " (Paid)" : "")
+    : recipe.profile;
+  meta.textContent = [
+    profileLabel,
+    Object.entries(recipe.presets || {}).map(([k, v]) => `${k}:${v}`).join(" "),
+    loras ? "LoRA: " + loras : null,
+    refs.length ? `${refs.length} expected reference${refs.length === 1 ? "" : "s"}` : null,
+  ].filter(Boolean).join(" · ");
+  left.append(name, meta);
+  if (recipe.description) {
+    const desc = document.createElement("div");
+    desc.className = "tiny muted";
+    desc.textContent = recipe.description;
+    left.appendChild(desc);
+  }
+  if (refs.length) {
+    const refsLine = document.createElement("div");
+    refsLine.className = "tiny muted";
+    refsLine.textContent = "Expected references: " + refs
+      .map((ref, index) => `Ref ${index + 1}${ref.name ? " " + ref.name : ""}`)
+      .join(", ");
+    left.appendChild(refsLine);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "recipe-item-actions";
+  const applyButton = document.createElement("button");
+  applyButton.type = "button";
+  applyButton.className = "icon-action recipe-apply" + (isActive ? " is-active" : "");
+  applyButton.innerHTML = RECIPE_ICONS.apply;
+  applyButton.title = isActive ? `Unselect recipe: ${recipe.name}` : `Apply recipe: ${recipe.name}`;
+  applyButton.setAttribute(
+    "aria-label",
+    isActive ? `Unselect recipe: ${recipe.name}` : `Apply recipe: ${recipe.name}`,
+  );
+  applyButton.addEventListener("click", () => {
+    if (state.activeRecipeId === recipe.id) deselectRecipe(recipe);
+    else applyRecipe(recipe);
+  });
+
+  const menu = document.createElement("details");
+  menu.className = "recipe-menu";
+  const summary = document.createElement("summary");
+  summary.className = "icon-action";
+  summary.title = "Recipe actions";
+  summary.setAttribute("aria-label", `Actions for ${recipe.name}`);
+  summary.innerHTML = RECIPE_ICONS.more;
+  const pop = document.createElement("div");
+  pop.className = "recipe-menu-pop";
+  pop.setAttribute("role", "menu");
+  const addMenuItem = (label, icon, handler, variant = "") => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "recipe-menu-item" + (variant ? " " + variant : "");
+    button.setAttribute("role", "menuitem");
+    button.innerHTML = RECIPE_ICONS[icon] + "<span></span>";
+    button.querySelector("span").textContent = label;
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      menu.open = false;
+      handler();
+    });
+    pop.appendChild(button);
+  };
+  addMenuItem("Update from current", "update", () => updateRecipeFromCurrent(recipe));
+  addMenuItem("Edit details", "edit", () => editRecipe(recipe));
+  addMenuItem("Duplicate", "duplicate", () => duplicateRecipe(recipe));
+  addMenuItem("Delete", "delete", async () => {
+    await api("/api/recipes/" + encodeURIComponent(recipe.id), { method: "DELETE" });
+    if (state.activeRecipeId === recipe.id) state.activeRecipeId = null;
+    loadRecipes();
+  }, "danger");
+  menu.append(summary, pop);
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    for (const other of document.querySelectorAll(".recipe-menu[open]")) {
+      if (other !== menu) other.open = false;
+    }
+  });
+
+  actions.append(applyButton, menu);
+  head.append(left, actions);
+  item.appendChild(head);
+  return item;
+}
+
+function renderRecipes() {
+  const list = $("#recipe-list");
+  if (!list) return;
+  const tray = $("#recipes-tray");
+  const activeSlot = $("#recipe-active");
+  const active = activeRecipe();
+  if (activeSlot) {
+    activeSlot.innerHTML = "";
+    const showActive = Boolean(active) && !tray?.open;
+    activeSlot.classList.toggle("hidden", !showActive);
+    if (showActive) activeSlot.appendChild(buildRecipeTile(active));
+  }
+  list.innerHTML = "";
+  if (!state.recipes.length) {
+    const empty = document.createElement("div");
+    empty.className = "studio-empty";
+    empty.textContent = "No recipes yet. Configure a profile, then save it as a recipe.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const recipe of state.recipes) {
+    list.appendChild(buildRecipeTile(recipe));
+  }
+}
+
+function deselectRecipe(recipe) {
+  if (state.activeRecipeId !== recipe.id) return;
+  state.activeRecipeId = null;
+  state.expectedRefs = [];
+  const suffix = String(recipe.prompt_suffix || "").trim();
+  if (suffix) {
+    const box = $("#prompt");
+    const current = box.value;
+    const index = current.toLowerCase().lastIndexOf(suffix.toLowerCase());
+    if (index >= 0) {
+      const before = current.slice(0, index).replace(/,\s*$/, "").trimEnd();
+      const after = current.slice(index + suffix.length).replace(/^,\s*/, "").trimStart();
+      box.value = [before, after].filter(Boolean).join(", ");
+    }
+  }
+  renderProfileFields();
+  $("#negative").value = "";
+  $("#lora-mode").value = "off";
+  setWeightsMode("default");
+  state.loraPicks = {};
+  renderLoraPanel();
+  updateComposerHint();
+  renderRecipes();
+  toast("Recipe unselected — inputs cleared", "ok");
+}
+
+function recipeRefLabels() {
+  return state.expectedRefs
+    .map((ref, index) => `Ref ${index + 1}${ref.name ? " " + ref.name : ""}`)
+    .join(", ");
+}
+
+function uploadsMatchRecipe(refs) {
+  if (state.uploads.length !== refs.length) return false;
+  return refs.every((ref, index) => {
+    const upload = state.uploads[index];
+    if (ref.kind && ref.kind !== "unknown" && upload.kind !== ref.kind) return false;
+    const expected = String(ref.name || "").toLowerCase();
+    return !expected || String(upload.original_name || "").toLowerCase() === expected;
+  });
+}
+
+async function applyRecipe(recipe, { quiet = false } = {}) {
+  const select = $("#profile");
+  if (![...select.options].some((o) => o.value === recipe.profile)) {
+    const known = state.allProfiles.find((profile) => profile.id === recipe.profile);
+    if (known) {
+      const target = known.modes?.includes("paid") && !known.modes.includes("local")
+        ? "Paid"
+        : "Local";
+      return toast(
+        `This recipe uses ${known.name}, which lives in the ${target} scope. Switch to ${target} to apply it.`,
+        "error",
+      );
+    }
+    return toast("Profile for this recipe is not available", "error");
+  }
+  state.activeRecipeId = recipe.id || null;
+  select.value = recipe.profile;
+  renderProfileFields();
+  if (Object.keys(recipe.params || {}).some((key) => WEIGHT_KEYS.has(key))) {
+    setWeightsMode("custom");
+  }
+  for (const [axis, value] of Object.entries(recipe.presets || {})) {
+    const el = document.getElementById("preset-" + axis);
+    if (el) { el.value = value; state.presetPicks[axis] = value; }
+  }
+  for (const [key, value] of Object.entries(recipe.params || {})) {
+    const el = document.getElementById("param-" + key);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = Boolean(value);
+    else el.value = value;
+  }
+  state.dimsRequest += 1;
+  if ("width" in (recipe.params || {}) || "height" in (recipe.params || {})) {
+    state.sizeManual = true;
+  } else {
+    state.sizeManual = false;
+    syncPresetDims({ force: true });
+  }
+  $("#negative").value = recipe.negative || "";
+  $("#lora-mode").value = recipe.lora_mode || "off";
+  state.loraPicks = {};
+  state.loraReasons = {};
+  for (const item of recipe.loras || []) {
+    state.loraPicks[item.id] = { checked: true, weight: item.weight };
+  }
+  renderLoraPanel();
+  if (recipe.prompt_suffix) {
+    const box = $("#prompt");
+    if (!box.value.toLowerCase().includes(recipe.prompt_suffix.toLowerCase())) {
+      box.value = (box.value.trim() ? box.value.trim() + ", " : "") + recipe.prompt_suffix;
+    }
+  }
+  const refs = Array.isArray(recipe.references) ? recipe.references : [];
+  const maxRefs = Number(selectedProfile()?.max_inputs || 0);
+  state.expectedRefs = maxRefs > 0 ? refs.slice(0, maxRefs) : [];
+  const mismatch = state.expectedRefs.length > 0
+    && state.uploads.length > 0
+    && !uploadsMatchRecipe(state.expectedRefs);
+  updateComposerHint();
+  const tray = $("#recipes-tray");
+  if (tray) tray.open = false;
+  renderRecipes();
+  if (mismatch) {
+    toast(`Recipe applied: ${recipe.name} — attach ${recipeRefLabels()} in order, or keep the current files.`, "error");
+  } else if (!quiet) {
+    toast("Recipe applied: " + recipe.name, "ok");
+  }
+}
+
+function currentRecipePayload(extra = {}) {
+  const profile = selectedProfile();
+  if (!profile) return null;
+  return {
+    profile: profile.id,
+    presets: state.presetPicks,
+    params: collectParams(),
+    loras: selectedLoras(),
+    references: Number(profile.max_inputs || 0) > 0
+      ? state.uploads.map((upload) => ({
+          kind: upload.kind,
+          name: upload.original_name || "",
+        }))
+      : [],
+    lora_mode: $("#lora-mode").value,
+    negative: $("#negative").value,
+    ...extra,
+  };
+}
+
+function saveCurrentRecipe() {
+  const profile = selectedProfile();
+  if (!profile) return toast("Choose a profile first", "error");
+  openRecipeForm({
+    title: "Save current as recipe",
+    submitLabel: "Save recipe",
+    name: profile.name,
+    note: "Captures the current profile, presets, advanced values, LoRAs, references and negative prompt. The prompt itself is not saved.",
+    onSubmit: async (values) => {
+      const payload = currentRecipePayload(values);
+      const entry = await api("/api/recipes", { method: "POST", json: payload });
+      state.activeRecipeId = entry.id || null;
+      await loadRecipes();
+      const tray = $("#recipes-tray");
+      if (tray) tray.open = false;
+      renderRecipes();
+      toast("Recipe saved", "ok");
+    },
+  });
+}
+
+async function saveResultAsRecipe() {
+  const job = state.currentJob;
+  if (!job || job.status !== "succeeded" || !job.outputs?.length) return;
+  if (job.recipe_id) {
+    try {
+      const entry = await api("/api/recipes/from-job/" + job.id, {
+        method: "POST",
+        json: { id: job.recipe_id },
+      });
+      await loadRecipes();
+      toast("Recipe updated: " + entry.name, "ok");
+    } catch (error) {
+      toast("Could not update recipe: " + error.message, "error");
+    }
+    return;
+  }
+  openRecipeForm({
+    title: "Save result as recipe",
+    submitLabel: "Save recipe",
+    name: job.title || "Saved result",
+    simple: true,
+    note: "Captures this result's profile, seed, parameters and LoRA weights.",
+    onSubmit: async (values) => {
+      await api("/api/recipes/from-job/" + job.id, {
+        method: "POST",
+        json: { name: values.name },
+      });
+      toast("Recipe saved from result", "ok");
+      await loadRecipes();
+    },
+  });
+}
+
+async function updateRecipeFromCurrent(recipe) {
+  const payload = currentRecipePayload({
+    id: recipe.id,
+    name: recipe.name,
+    description: recipe.description || "",
+    prompt_suffix: recipe.prompt_suffix || "",
+  });
+  if (!payload) return toast("Choose a profile first", "error");
+  try {
+    await api("/api/recipes", { method: "POST", json: payload });
+    await loadRecipes();
+    toast("Recipe updated from current setup", "ok");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function editRecipe(recipe) {
+  openRecipeForm({
+    title: "Edit recipe",
+    submitLabel: "Save changes",
+    name: recipe.name,
+    description: recipe.description || "",
+    suffix: recipe.prompt_suffix || "",
+    note: "Edits the recipe's labels only. Use Update from current to capture the composer setup.",
+    onSubmit: async (values) => {
+      const payload = { ...recipe, ...values };
+      delete payload.created_at;
+      delete payload.updated_at;
+      await api("/api/recipes", { method: "POST", json: payload });
+      await loadRecipes();
+      toast("Recipe updated", "ok");
+    },
+  });
+}
+
+function duplicateRecipe(recipe) {
+  openRecipeForm({
+    title: "Duplicate recipe",
+    submitLabel: "Create copy",
+    name: recipe.name + " copy",
+    description: recipe.description || "",
+    suffix: recipe.prompt_suffix || "",
+    note: "Copies every saved setting; the copy gets its own id.",
+    onSubmit: async (values) => {
+      const payload = { ...recipe, ...values };
+      delete payload.id;
+      delete payload.created_at;
+      delete payload.updated_at;
+      await api("/api/recipes", { method: "POST", json: payload });
+      await loadRecipes();
+      toast("Recipe duplicated", "ok");
+    },
+  });
+}
+
+let workflowImportReturnFocus = null;
+let workflowImportReturnToSettings = false;
+let workflowImportGeneration = 0;
+let workflowImportRequest = 0;
+let workflowImportFileRequest = 0;
+
+function populateWorkflowImportBackends() {
+  const select = $("#workflow-import-backend");
+  if (!select) return;
+  const selected = select.value || state.defaultBackend || "";
+  select.innerHTML = "";
+  for (const backend of state.backends || []) {
+    if (backend.enabled === false) continue;
+    const option = document.createElement("option");
+    option.value = backend.id;
+    option.textContent = `${backend.name || backend.id}${
+      backend.origin === "overlay" ? " · overlay" : ""
+    }`;
+    select.appendChild(option);
+  }
+  if (!select.options.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No configured renderer";
+    select.appendChild(option);
+    select.disabled = true;
+  } else {
+    select.disabled = false;
+    if ([...select.options].some((option) => option.value === selected)) {
+      select.value = selected;
+    }
+  }
+}
+
+function setWorkflowImportError(message) {
+  const box = $("#workflow-import-error");
+  if (!box) return;
+  box.textContent = message || "";
+  box.classList.toggle("hidden", !message);
+}
+
+function workflowImportErrorMessage(error) {
+  if (error?.detail?.message) return error.detail.message;
+  if (typeof error?.message === "string") {
+    try {
+      const parsed = JSON.parse(error.message);
+      if (typeof parsed?.message === "string") return parsed.message;
+    } catch {
+      // The API also uses ordinary string details.
+    }
+  }
+  return error?.message || "Workflow import failed.";
+}
+
+function clearWorkflowImportResult() {
+  $("#workflow-import-result").replaceChildren();
+  $("#workflow-import-result").classList.add("hidden");
+}
+
+function invalidateWorkflowImportRequests() {
+  workflowImportGeneration += 1;
+  workflowImportRequest += 1;
+  workflowImportFileRequest += 1;
+  const button = $("#btn-review-workflow-import");
+  if (button) {
+    button.disabled = false;
+    button.textContent = "Review with renderer";
+  }
+}
+
+function workflowImportInputsChanged() {
+  workflowImportRequest += 1;
+  workflowImportFileRequest += 1;
+  clearWorkflowImportResult();
+  setWorkflowImportError("");
+  $("#workflow-import-summary").textContent =
+    "Ready for configured-renderer review.";
+  $("#btn-review-workflow-import").disabled = false;
+  $("#btn-review-workflow-import").textContent = "Review with renderer";
+}
+
+function workflowImportSnapshot() {
+  return JSON.stringify({
+    backend: $("#workflow-import-backend").value,
+    raw: $("#workflow-import-json").value.trim(),
+    profileId: $("#workflow-import-profile-id").value.trim(),
+    name: $("#workflow-import-name").value.trim(),
+    kind: $("#workflow-import-kind").value,
+  });
+}
+
+function workflowImportContextCurrent(generation, fingerprint = null) {
+  return generation === workflowImportGeneration
+    && !$("#workflow-import-modal").classList.contains("hidden")
+    && (fingerprint === null || fingerprint === workflowImportSnapshot());
+}
+
+function openWorkflowImport() {
+  invalidateWorkflowImportRequests();
+  workflowImportReturnFocus = document.activeElement;
+  workflowImportReturnToSettings = !$("#settings-modal").classList.contains("hidden");
+  $("#settings-modal").classList.add("hidden");
+  populateWorkflowImportBackends();
+  $("#workflow-import-json").value = "";
+  $("#workflow-import-file").value = "";
+  $("#workflow-import-profile-id").value = "imported-workflow";
+  $("#workflow-import-name").value = "Imported workflow";
+  $("#workflow-import-kind").value = "image";
+  $("#workflow-import-summary").textContent = "No import requested.";
+  clearWorkflowImportResult();
+  setWorkflowImportError("");
+  $("#workflow-import-modal").classList.remove("hidden");
+  setTimeout(() => $("#workflow-import-json").focus(), 0);
+}
+
+function closeWorkflowImport() {
+  invalidateWorkflowImportRequests();
+  $("#workflow-import-modal").classList.add("hidden");
+  if (workflowImportReturnToSettings) {
+    $("#settings-modal").classList.remove("hidden");
+  }
+  const target = workflowImportReturnFocus
+    && document.contains(workflowImportReturnFocus)
+    ? workflowImportReturnFocus
+    : $("#btn-import-workflow");
+  target?.focus();
+  workflowImportReturnFocus = null;
+  workflowImportReturnToSettings = false;
+}
+
+function workflowImportFocusedControls() {
+  return Array.from($("#workflow-import-modal").querySelectorAll(
+    'button:not([disabled]), input:not([disabled]), '
+      + 'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )).filter((element) => !element.closest(".hidden, [hidden]"));
+}
+
+function handleWorkflowImportKeyboard(event) {
+  const modal = $("#workflow-import-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeWorkflowImport();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const controls = workflowImportFocusedControls();
+  if (!controls.length) {
+    event.preventDefault();
+    modal.focus();
+    return;
+  }
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const outside = !modal.contains(document.activeElement);
+  if (event.shiftKey && (document.activeElement === first || outside)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (document.activeElement === last || outside)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function appendWorkflowImportSection(box, title, items, { empty = null } = {}) {
+  if (!items?.length && !empty) return;
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  const list = document.createElement("ul");
+  for (const item of items || []) {
+    const row = document.createElement("li");
+    row.className = item.className || "";
+    row.textContent = item.text;
+    list.appendChild(row);
+  }
+  if (!items?.length) {
+    const row = document.createElement("li");
+    row.className = "success-item";
+    row.textContent = empty;
+    list.appendChild(row);
+  }
+  box.append(heading, list);
+}
+
+function renderWorkflowImportResult(result) {
+  const box = $("#workflow-import-result");
+  box.replaceChildren();
+  box.classList.remove("hidden");
+  const candidate = result.candidate;
+  const validation = candidate?.validation || {};
+  const title = document.createElement("h3");
+  title.textContent = candidate
+    ? `${candidate.profile.name} · review only`
+    : "Import needs attention";
+  const inert = document.createElement("p");
+  inert.className = "tiny";
+  inert.textContent = candidate
+    ? "Candidate is disabled. No profile, model or runnable workflow was changed."
+    : "No runnable candidate was created.";
+  inert.classList.add("inert-label");
+  const summary = document.createElement("div");
+  summary.className = "workflow-import-summary-grid";
+  for (const [label, value] of [
+    ["Nodes", result.node_count ?? result.nodes?.length ?? 0],
+    ["Detected inputs", result.inputs?.length || 0],
+    ["Dependencies", validation.models?.references?.length || 0],
+  ]) {
+    const cell = document.createElement("div");
+    const valueNode = document.createElement("b");
+    valueNode.textContent = String(value);
+    const labelNode = document.createElement("span");
+    labelNode.className = "tiny muted";
+    labelNode.textContent = label;
+    cell.append(valueNode, labelNode);
+    summary.appendChild(cell);
+  }
+  box.append(title, inert, summary);
+
+  const diagnostics = [
+    ...(result.diagnostics || []),
+    ...(validation.blockers || []),
+  ];
+  const seen = new Set();
+  appendWorkflowImportSection(
+    box,
+    "Renderer diagnostics",
+    diagnostics
+      .filter((item) => {
+        const key = `${item.code}:${item.node_id || ""}:${item.message}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((item) => ({
+        text: `${item.code}${item.node_id ? ` · node ${item.node_id}` : ""}: ${item.message}`,
+        className: item.severity === "warning"
+          ? "warning-item"
+          : "error-item",
+      })),
+    { empty: "No missing or unsupported nodes reported." },
+  );
+  appendWorkflowImportSection(
+    box,
+    "Detected inputs",
+    (result.inputs || []).map((item) => ({
+      text: `${item.kind} · ${item.name} · node ${item.node_id}`,
+      className: "success-item",
+    })),
+    { empty: "No supported input loader was detected." },
+  );
+  appendWorkflowImportSection(
+    box,
+    "Model dependencies",
+    (validation.models?.references || []).map((item) => ({
+      text: `${item.kind} · ${item.value} — ${
+        item.resolution === "path"
+          ? `validate ${item.requirement}`
+          : item.resolution_reason || "server model validation required"
+      }`,
+      className: item.resolution === "path" ? "warning-item" : "error-item",
+    })),
+    { empty: "No loader model dependencies were detected." },
+  );
+  $("#workflow-import-summary").textContent = candidate
+    ? validation.blocked
+      ? "Review complete · candidate blocked"
+      : "Review complete · candidate remains inert"
+    : "Review complete · no candidate";
+}
+
+async function loadWorkflowImportFile() {
+  const file = $("#workflow-import-file").files?.[0];
+  if (!file) return;
+  const generation = workflowImportGeneration;
+  const request = ++workflowImportFileRequest;
+  workflowImportRequest += 1;
+  const fingerprint = workflowImportSnapshot();
+  clearWorkflowImportResult();
+  setWorkflowImportError("");
+  $("#workflow-import-summary").textContent = `Reading ${file.name}…`;
+  $("#btn-review-workflow-import").disabled = false;
+  $("#btn-review-workflow-import").textContent = "Review with renderer";
+  try {
+    const text = await file.text();
+    if (
+      !workflowImportContextCurrent(generation, fingerprint)
+      || request !== workflowImportFileRequest
+    ) return;
+    workflowImportRequest += 1;
+    $("#workflow-import-json").value = text;
+    clearWorkflowImportResult();
+    setWorkflowImportError("");
+    $("#workflow-import-summary").textContent = `Loaded ${file.name}`;
+  } catch (error) {
+    if (
+      !workflowImportContextCurrent(generation, fingerprint)
+      || request !== workflowImportFileRequest
+    ) return;
+    clearWorkflowImportResult();
+    setWorkflowImportError(`Could not read ${file.name}: ${error.message}`);
+    $("#workflow-import-summary").textContent =
+      "File read failed; no candidate was created.";
+  }
+}
+
+async function reviewWorkflowImport() {
+  const button = $("#btn-review-workflow-import");
+  const raw = $("#workflow-import-json").value.trim();
+  let workflow;
+  setWorkflowImportError("");
+  try {
+    if (!raw) throw new Error("Paste a workflow or choose a JSON file.");
+    workflow = JSON.parse(raw);
+    if (!workflow || typeof workflow !== "object" || Array.isArray(workflow)) {
+      throw new Error("Expected a workflow object, not an array.");
+    }
+    if (!$("#workflow-import-backend").value) {
+      throw new Error("Select a configured renderer first.");
+    }
+  } catch (error) {
+    setWorkflowImportError(error.message);
+    return;
+  }
+  const generation = workflowImportGeneration;
+  const request = ++workflowImportRequest;
+  const fingerprint = workflowImportSnapshot();
+  workflowImportFileRequest += 1;
+  clearWorkflowImportResult();
+  button.disabled = true;
+  button.textContent = "Reviewing…";
+  $("#workflow-import-summary").textContent = "Reading configured renderer nodes…";
+  try {
+    const result = await api("/api/workflows/import", {
+      method: "POST",
+      json: {
+        workflow,
+        backend: $("#workflow-import-backend").value,
+        profile_id: $("#workflow-import-profile-id").value.trim(),
+        name: $("#workflow-import-name").value.trim(),
+        kind: $("#workflow-import-kind").value,
+        rating: "public",
+      },
+    });
+    if (
+      !workflowImportContextCurrent(generation, fingerprint)
+      || request !== workflowImportRequest
+    ) return;
+    renderWorkflowImportResult(result);
+  } catch (error) {
+    if (
+      !workflowImportContextCurrent(generation, fingerprint)
+      || request !== workflowImportRequest
+    ) return;
+    clearWorkflowImportResult();
+    setWorkflowImportError(workflowImportErrorMessage(error));
+    $("#workflow-import-summary").textContent = "Review failed; no candidate was created.";
+  } finally {
+    if (
+      workflowImportContextCurrent(generation)
+      && request === workflowImportRequest
+    ) {
+      button.disabled = false;
+      button.textContent = "Review with renderer";
+    }
+  }
+}
+
+const RECIPE_IMPORT_KEYS = [
+  "id", "name", "description", "profile", "presets", "params", "loras",
+  "references", "lora_mode", "negative", "prompt_suffix",
+];
+
+function recipeImportExample() {
+  return {
+    name: "Moody portrait",
+    description: "Late-afternoon window light, muted palette.",
+    profile: "sdxl_fast",
+    presets: { quality: "standard", aspect: "2:3" },
+    params: { width: 832, height: 1216, steps: 8, cfg: 2, seed: 42 },
+    loras: [],
+    references: [],
+    lora_mode: "off",
+    negative: "blurry, watermark, extra fingers",
+    prompt_suffix: "",
+  };
+}
+
+function setRecipeImportError(message) {
+  const box = $("#recipe-import-error");
+  if (!box) return;
+  box.textContent = message || "";
+  box.classList.toggle("hidden", !message);
+}
+
+function updateRecipeImportSummary() {
+  const summary = $("#recipe-import-summary");
+  if (!summary) return;
+  const parsed = parseRecipeImport($("#recipe-import-json").value, { quiet: true });
+  summary.textContent = parsed
+    ? `Ready: ${parsed.name || "Untitled"} · ${parsed.profile}` +
+      `${state.recipes.some((r) => r.id === parsed.id) ? " · updates existing" : ""}`
+    : "";
+}
+
+function parseRecipeImport(text, { quiet = false } = {}) {
+  if (!String(text || "").trim()) {
+    if (!quiet) throw new Error("Paste a recipe object or choose a JSON file.");
+    return null;
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    if (quiet) return null;
+    throw new Error("Not valid JSON: " + error.message);
+  }
+  const fail = (message) => {
+    if (quiet) return null;
+    throw new Error(message);
+  };
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return fail("Expected a single recipe object, not an array.");
+  }
+  const payload = {};
+  for (const key of RECIPE_IMPORT_KEYS) {
+    if (key in data) payload[key] = data[key];
+  }
+  if (payload.id !== undefined && (typeof payload.id !== "string" || !payload.id.trim())) {
+    return fail("`id` must be a non-empty string when present.");
+  }
+  if (typeof payload.profile !== "string" || !payload.profile.trim()) {
+    return fail("`profile` is required, for example \"sdxl_fast\".");
+  }
+  for (const key of ["name", "description", "lora_mode", "negative", "prompt_suffix"]) {
+    if (payload[key] !== undefined && typeof payload[key] !== "string") {
+      return fail("`" + key + "` must be a string.");
+    }
+  }
+  for (const key of ["presets", "params"]) {
+    if (payload[key] === undefined) continue;
+    if (!payload[key] || typeof payload[key] !== "object" || Array.isArray(payload[key])) {
+      return fail("`" + key + "` must be an object.");
+    }
+  }
+  if (payload.loras !== undefined) {
+    if (!Array.isArray(payload.loras)) return fail("`loras` must be an array.");
+    for (const [index, item] of payload.loras.entries()) {
+      if (!item || typeof item !== "object" || Array.isArray(item) || !item.id) {
+        return fail("`loras[" + index + "]` needs an `id`.");
+      }
+    }
+  }
+  if (payload.references !== undefined) {
+    if (!Array.isArray(payload.references)) return fail("`references` must be an array.");
+    for (const [index, item] of payload.references.entries()) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return fail("`references[" + index + "]` must be an object with `kind` and `name`.");
+      }
+    }
+  }
+  return payload;
+}
+
+function openRecipeImport() {
+  $("#recipe-import-json").value = "";
+  $("#recipe-import-file").value = "";
+  $("#recipe-import-summary").textContent = "";
+  setRecipeImportError("");
+  $("#recipe-import-modal").classList.remove("hidden");
+  setTimeout(() => $("#recipe-import-json").focus(), 0);
+}
+
+function closeRecipeImport() {
+  $("#recipe-import-modal").classList.add("hidden");
+}
+
+async function importRecipe() {
+  const button = $("#btn-submit-recipe-import");
+  let payload;
+  try {
+    payload = parseRecipeImport($("#recipe-import-json").value);
+  } catch (error) {
+    setRecipeImportError(error.message);
+    return;
+  }
+  setRecipeImportError("");
+  const existing = payload.id && state.recipes.some((recipe) => recipe.id === payload.id);
+  button.disabled = true;
+  button.textContent = "Importing…";
+  try {
+    const entry = await api("/api/recipes", { method: "POST", json: payload });
+    closeRecipeImport();
+    await loadRecipes();
+    toast(
+      (existing ? "Recipe updated: " : "Recipe imported: ") + entry.name,
+      "ok",
+    );
+  } catch (error) {
+    setRecipeImportError(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Import recipe";
+  }
+}
+
+async function loadRecipeImportFile(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  try {
+    $("#recipe-import-json").value = await file.text();
+    setRecipeImportError("");
+    updateRecipeImportSummary();
+  } catch (error) {
+    setRecipeImportError("Could not read " + file.name + ": " + error.message);
+  }
+}
+
+function openRecipeForm(options) {
+  state.recipeFormSubmit = options.onSubmit;
+  $("#recipe-form-title").textContent = options.title || "Recipe";
+  $("#btn-submit-recipe-form").textContent = options.submitLabel || "Save recipe";
+  $("#recipe-name").value = options.name || "";
+  $("#recipe-description").value = options.description || "";
+  $("#recipe-suffix").value = options.suffix || "";
+  $("#recipe-form-extra").classList.toggle("hidden", Boolean(options.simple));
+  const note = $("#recipe-form-note");
+  note.textContent = options.note || "";
+  note.classList.toggle("hidden", !options.note);
+  const error = $("#recipe-form-error");
+  error.textContent = "";
+  error.classList.add("hidden");
+  $("#recipe-form-modal").classList.remove("hidden");
+  setTimeout(() => {
+    $("#recipe-name").focus();
+    $("#recipe-name").select();
+  }, 0);
+}
+
+function closeRecipeForm() {
+  state.recipeFormSubmit = null;
+  $("#recipe-form-modal").classList.add("hidden");
+}
+
+async function submitRecipeForm(event) {
+  event.preventDefault();
+  const name = $("#recipe-name").value.trim();
+  const error = $("#recipe-form-error");
+  if (!name) {
+    error.textContent = "Give the recipe a name.";
+    error.classList.remove("hidden");
+    $("#recipe-name").focus();
+    return;
+  }
+  const values = {
+    name,
+    description: $("#recipe-description").value.trim(),
+    prompt_suffix: $("#recipe-suffix").value.trim(),
+  };
+  const handler = state.recipeFormSubmit;
+  if (!handler) return;
+  const button = $("#btn-submit-recipe-form");
+  button.disabled = true;
+  error.classList.add("hidden");
+  try {
+    await handler(values);
+    closeRecipeForm();
+  } catch (err) {
+    error.textContent = err.message;
+    error.classList.remove("hidden");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/* ---------- actions ---------- */
+
+async function enhancePrompt() {
+  const prompt = $("#prompt").value.trim();
+  if (!prompt) return toast("Write a prompt first.", "error");
+  const button = $("#btn-enhance");
+  button.disabled = true;
+  setButtonLabel(button, "Thinking…", "spark");
+  try {
+    const data = await api("/api/prompt/enhance", { method: "POST", json: { prompt } });
+    $("#prompt").value = data.prompt;
+    if (data.fallback) {
+      toast(data.reason || "Enhancer refused; kept your prompt.", "warn");
+    } else {
+      const providerNames = {
+        "qwen-local": "Qwen Local",
+        "openai-compatible": "the configured endpoint",
+        opencode: "OpenCode",
+      };
+      const engine = providerNames[data.provider || data.engine] || "the selected provider";
+      toast(`Prompt enhanced with ${engine}`, "ok");
+    }
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    setButtonLabel(button, "Enhance prompt", "spark");
+  }
+}
+
+async function describeAsPrompt() {
+  const job = state.currentJob;
+  const output = (job?.outputs || []).find((item) => item.kind === "image");
+  if (!output) return;
+  try {
+    const response = await fetch(withToken(output.url));
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const blob = await response.blob();
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(reader.error || new Error("could not read the image"));
+      reader.readAsDataURL(blob);
+    });
+    setChatAttachment(dataUrl, "Result image", blob.type || "image/jpeg");
+    openChat();
+    const input = $("#chat-input");
+    input.value =
+      "Turn this result into a reusable prompt. Name the profile and aspect ratio, and put the prompt in a fenced code block.";
+    input.focus();
+  } catch (error) {
+    toast("Could not attach the result: " + error.message, "error");
+  }
+}
+
+async function reuseJob() {
+  const job = state.currentJob;
+  if (!job) return;
+  if (job.mode && job.mode !== state.mode) {
+    await setMode(job.mode, { reload: true, keepJob: true, announce: false });
+  }
+  const params = job.params || {};
+  await applyRecipe({
+    name: "this result",
+    profile: job.profile,
+    presets: params.presets || {},
+    params,
+    negative: job.negative || "",
+    lora_mode: job.lora_mode || params.lora_mode || "off",
+    loras: job.loras || params.loras || [],
+    references: [],
+  }, { quiet: true });
+  if ($("#profile").value !== job.profile) return;
+  if (job.recipe_id && state.recipes.some((recipe) => recipe.id === job.recipe_id)) {
+    state.activeRecipeId = job.recipe_id;
+    renderRecipes();
+  }
+  $("#prompt").value = job.prompt || "";
+  $("#notify-discord").checked = Boolean(job.notify_discord);
+  $("#notify-telegram").checked = Boolean(job.notify_telegram);
+  const backend = Array.from($("#backend").options || []).find(
+    (option) => option.value === job.backend,
+  );
+  if (backend) $("#backend").value = job.backend;
+  state.uploads = [];
+  renderPreview();
+  updateComposerHint();
+  const composer = document.querySelector(".composer");
+  if (composer) composer.scrollIntoView({ behavior: "smooth", block: "start" });
+  toast("Re-used this result in the Create pane.", "ok");
+}
+
+function updateReviseButton() {
+  const button = $("#btn-revise-submit");
+  if (!button) return;
+  const hasText = Boolean($("#revise-input").value.trim());
+  const hasProfile = Boolean(selectedReviseProfile());
+  button.disabled = !hasText || !hasProfile;
+  button.title = !hasProfile
+    ? "No edit profile is available for this result"
+    : hasText
+      ? "Use this result as input and apply the revision text"
+      : "Type a revision first";
+}
+
+function openSettings(tab = null) {
+  $("#docs-modal").classList.add("hidden");
+  $("#settings-modal").classList.remove("hidden");
+  updateUrl({ panel: "settings", tab });
+  checkHealth();
+  refreshResources(true);
+  if (!tab || tab.toLowerCase() === "models") loadModels();
+  if (tab && tab.toLowerCase() === "paid") {
+    // A direct link to the budget section should open it even in Local scope.
+    for (const el of $$(".settings-paid")) el.classList.remove("hidden");
+    loadBackends(true);
+    refreshPaidStatus();
+  }
+  if (tab) {
+    const heading = $$("#settings-modal .modal-body > h3, #settings-modal .settings-paid > h3").find(
+      (item) => item.textContent.trim().toLowerCase() === tab.toLowerCase()
+    );
+    if (heading) {
+      setTimeout(() => heading.scrollIntoView({ block: "start", behavior: "smooth" }), 40);
+    }
+  }
+}
+
+function closeSettings() {
+  $("#settings-modal").classList.add("hidden");
+  renderSettingsSections();
+  updateUrl({ panel: null, tab: null });
+}
+
+function docsSlug(text) {
+  return String(text)
+    .toLowerCase()
+    .replace(/[`*_]/g, "")
+    .replace(/[^a-z0-9\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-");
+}
+
+function renderDocsInline(text) {
+  let html = String(text);
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+  html = html.replace(/!\[([^\]]*)\]\([^)\s]+\)/g, "$1");
+  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
+    if (/^https?:\/\//.test(href)) {
+      return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    }
+    if (href.startsWith("#")) return `<a href="${href}">${label}</a>`;
+    return label;
+  });
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  return html;
+}
+
+function renderDocsMarkdown(text) {
+  const source = escapeHtml(text || "");
+  const blocks = [];
+  const stashed = source.replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_, code) => {
+    blocks.push(
+      '<pre class="docs-code"><code>' + code.replace(/\n$/, "") + "</code></pre>"
+    );
+    return "\u0000" + (blocks.length - 1) + "\u0000";
+  });
+  const lines = stashed.split("\n");
+  const out = [];
+  const paragraph = [];
+  let list = null;
+  let index = 0;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    out.push("<p>" + paragraph.map(renderDocsInline).join(" ") + "</p>");
+    paragraph.length = 0;
+  };
+  const closeList = () => {
+    if (!list) return;
+    out.push("</" + list + ">");
+    list = null;
+  };
+  const tableCells = (row) =>
+    row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+
+  while (index < lines.length) {
+    const raw = lines[index];
+    const line = raw.trim();
+    const codeMatch = line.match(/^\u0000(\d+)\u0000$/);
+    if (codeMatch) {
+      flushParagraph();
+      closeList();
+      out.push(blocks[Number(codeMatch[1])]);
+      index += 1;
+      continue;
+    }
+    if (!line) {
+      flushParagraph();
+      closeList();
+      index += 1;
+      continue;
+    }
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const level = heading[1].length;
+      out.push(
+        `<h${level} id="${docsSlug(heading[2])}">${renderDocsInline(heading[2])}</h${level}>`
+      );
+      index += 1;
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) {
+      flushParagraph();
+      closeList();
+      out.push("<hr>");
+      index += 1;
+      continue;
+    }
+    if (line.startsWith(">")) {
+      flushParagraph();
+      closeList();
+      const quote = [];
+      while (index < lines.length && lines[index].trim().startsWith(">")) {
+        quote.push(lines[index].trim().replace(/^>\s?/, ""));
+        index += 1;
+      }
+      out.push("<blockquote>" + renderDocsInline(quote.join(" ")) + "</blockquote>");
+      continue;
+    }
+    if (
+      line.startsWith("|") &&
+      index + 1 < lines.length &&
+      /^\|?[\s:|-]+\|[\s:|-]*$/.test(lines[index + 1].trim())
+    ) {
+      flushParagraph();
+      closeList();
+      const header = tableCells(line);
+      index += 2;
+      const rows = [];
+      while (index < lines.length && lines[index].trim().startsWith("|")) {
+        rows.push(tableCells(lines[index]));
+        index += 1;
+      }
+      let table = "<table><thead><tr>";
+      for (const cell of header) table += "<th>" + renderDocsInline(cell) + "</th>";
+      table += "</tr></thead><tbody>";
+      for (const row of rows) {
+        table += "<tr>";
+        for (const cell of row) table += "<td>" + renderDocsInline(cell) + "</td>";
+        table += "</tr>";
+      }
+      out.push(table + "</tbody></table>");
+      continue;
+    }
+    const bullet = line.match(/^[-*+]\s+(.*)$/);
+    const numbered = line.match(/^\d+[.)]\s+(.*)$/);
+    if (bullet || numbered) {
+      flushParagraph();
+      const kind = numbered ? "ol" : "ul";
+      if (list !== kind) {
+        closeList();
+        out.push("<" + kind + ">");
+        list = kind;
+      }
+      out.push("<li>" + renderDocsInline((bullet || numbered)[1]) + "</li>");
+      index += 1;
+      continue;
+    }
+    paragraph.push(line);
+    index += 1;
+  }
+  flushParagraph();
+  closeList();
+  return out.join("\n");
+}
+
+function renderDocsPaths(paths) {
+  const list = $("#docs-path-list");
+  if (!list) return;
+  list.innerHTML = "";
+  for (const [key, value] of Object.entries(paths || {})) {
+    const row = document.createElement("div");
+    const label = document.createElement("b");
+    label.textContent = key;
+    const code = document.createElement("span");
+    code.textContent = value;
+    row.append(label, code);
+    list.appendChild(row);
+  }
+}
+
+async function loadDocs() {
+  const data = await api("/api/docs");
+  const guide = $("#docs-guide");
+  if (guide) guide.innerHTML = renderDocsMarkdown(data.readme || "");
+  renderDocsPaths(data.paths);
+}
+
+function setDocsTab(name) {
+  const tab = name === "paths" ? "paths" : "guide";
+  for (const item of $$("[data-docs-tab]")) {
+    item.classList.toggle("active", item.dataset.docsTab === tab);
+  }
+  $("#docs-guide").classList.toggle("hidden", tab !== "guide");
+  $("#docs-paths").classList.toggle("hidden", tab !== "paths");
+  const body = $("#docs-modal .modal-body");
+  if (body) body.scrollTop = 0;
+}
+
+async function openDocs(tab = null) {
+  setDocsTab(tab === "paths" ? "paths" : "guide");
+  $("#settings-modal").classList.add("hidden");
+  $("#docs-modal").classList.remove("hidden");
+  updateUrl({ panel: "docs", tab: tab === "paths" ? "paths" : "guide" });
+  try {
+    await loadDocs();
+  } catch (error) {
+    toast("Could not load the docs: " + error.message, "error");
+  }
+}
+
+function closeDocs() {
+  $("#docs-modal").classList.add("hidden");
+  updateUrl({ panel: null, tab: null });
+}
+
+async function revealOutputs() {
+  try {
+    const result = await api("/api/outputs/open", { method: "POST" });
+    toast("Opened the output folder on the Kiyora machine: " + result.path, "ok");
+  } catch (error) {
+    toast(error.message || "Could not open the output folder.", "error");
+  }
+}
+
+async function openResultFolder() {
+  const job = state.currentJob;
+  if (!job) return;
+  try {
+    const result = await api(
+      "/api/outputs/" + encodeURIComponent(job.id) + "/open",
+      { method: "POST" },
+    );
+    toast("Opened " + result.path, "ok");
+  } catch (error) {
+    toast(error.message || "Could not open the output folder.", "error");
+  }
+}
+
+function syncViewSwitch() {
+  const studio = !$("#view-studio").classList.contains("hidden");
+  const create = $("#view-create-btn");
+  const studioButton = $("#view-studio-btn");
+  if (!create || !studioButton) return;
+  create.classList.toggle("active", !studio);
+  studioButton.classList.toggle("active", studio);
+  create.setAttribute("aria-pressed", String(!studio));
+  studioButton.setAttribute("aria-pressed", String(studio));
+}
+
+async function openStudio(projectId = null) {
+  $("#settings-modal").classList.add("hidden");
+  $("#docs-modal").classList.add("hidden");
+  await openStudioView(projectId);
+  syncViewSwitch();
+}
+
+function closeStudio() {
+  closeStudioView();
+  syncViewSwitch();
+}
+
+async function applyDeepLink() {
+  const params = new URLSearchParams(location.search);
+  const jobId = params.get("job");
+  if (jobId) {
+    try {
+      const job = await api("/api/jobs/" + encodeURIComponent(jobId));
+      if (job.mode && job.mode !== state.mode) {
+        if (job.mode === "paid" && !state.modes.paid) {
+          toast("That job is Paid; add a remote backend to switch scope.", "error");
+        } else {
+          await setMode(job.mode, { reload: true, keepJob: true, announce: false });
+          toast(
+            `Switched to ${modeLabel(job.mode)} to open that job.`,
+            job.mode === "paid" ? "paid" : "ok",
+          );
+        }
+      }
+      renderJob(job);
+      if (jobCanFinishWatch(job)) stopWatching();
+      else watchJob(job.id);
+      const result = document.querySelector(".result");
+      if (result) result.scrollIntoView({ block: "start" });
+    } catch (error) {
+      updateUrl({ job: null });
+      toast("That job could not be opened.", "error");
+    }
+  }
+  const panel = params.get("panel");
+  const tab = params.get("tab");
+  const view = params.get("view");
+  if (view === "studio") {
+    await openStudio(params.get("project"));
+  } else if (panel === "studio" && tab !== "recipes") {
+    await openStudio(params.get("project"));
+  }
+  if (panel === "studio" && tab === "recipes") {
+    setCreateTab("recipes");
+    const tray = $("#recipes-tray");
+    if (tray) tray.open = true;
+    loadRecipes();
+    updateUrl({ panel: null, tab: null });
+  } else if (panel === "settings") {
+    openSettings(tab);
+  } else if (panel === "docs") {
+    await openDocs(tab);
+  }
+  if (params.get("chat") === "1") openChat();
+}
+
+function goHome() {
+  closeSettings();
+  closeStudio();
+  closeDocs();
+  closeChat();
+  resetResult();
+  history.replaceState({}, "", "/?mode=" + encodeURIComponent(state.mode));
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  loadHistory();
+}
+
+function resetResult() {
+  state.currentJob = null;
+  stopWatching();
+  updateUrl({ job: null });
+  $("#progress-wrap").classList.add("hidden");
+  $("#result-media").innerHTML = "";
+  $("#result-media").classList.add("hidden");
+  $("#result-actions").classList.add("hidden");
+  $("#result-error").classList.add("hidden");
+  $("#result-error").textContent = "";
+  $("#result-empty").classList.remove("hidden");
+  $("#result-details").classList.add("hidden");
+  $("#result-prompt").textContent = "";
+  $("#result-negative").classList.add("hidden");
+  $("#result-negative-text").textContent = "";
+  $("#result-recipe-badge").classList.add("hidden");
+  $("#result-recipe-badge").textContent = "";
+  $("#btn-save-result-recipe").textContent = "Save as recipe";
+  $("#result-settings").innerHTML = "";
+  $("#revise-block").classList.add("hidden");
+  $("#revise-input").value = "";
+  for (const id of ["btn-download", "btn-open-folder", "btn-delete", "btn-retry"]) {
+    $("#" + id).classList.add("hidden");
+  }
+  $("#result-icon-group").classList.add("hidden");
+  updateReviseButton();
+  updateResultNav();
+  renderLatestStatus();
+}
+
+async function jobAction(job) {
+  const targetId = job.id;
+  try {
+    if (job.status === "running") {
+      if (!confirm("Stop this job?")) return;
+      await api("/api/jobs/" + job.id + "/cancel", { method: "POST" });
+      toast("Stopped", "ok");
+    } else if (job.status === "queued") {
+      await api("/api/jobs/" + job.id, { method: "DELETE" });
+      toast("Removed from queue", "ok");
+    } else {
+      const message = job.outputs && job.outputs.length
+        ? "Delete this result and its output files?"
+        : "Delete this result?";
+      if (!confirm(message)) return;
+      await api("/api/jobs/" + job.id, { method: "DELETE" });
+      toast("Deleted", "ok");
+    }
+    const wasCurrent = Boolean(
+      state.currentJob && state.currentJob.id === targetId
+    );
+    const historyIndex = state.historyJobs.findIndex((item) => item.id === job.id);
+    if (wasCurrent && job.status === "running") {
+      const updated = await api("/api/jobs/" + job.id);
+      if (state.currentJob?.id === targetId) renderJob(updated);
+    }
+    await Promise.all([loadHistory(), loadMetrics()]);
+    if (
+      wasCurrent
+      && job.status !== "running"
+      && state.currentJob?.id === targetId
+    ) {
+      const jobs = state.historyJobs || [];
+      const nextIndex = historyIndex >= 0
+        ? Math.min(historyIndex, jobs.length - 1)
+        : 0;
+      const next = jobs[nextIndex] || null;
+      if (next) openHistoryJob(next);
+      else resetResult();
+    }
+  } catch (error) {
+    if (state.currentJob?.id === targetId) {
+      toast("Action failed: " + error.message, "error");
+    }
+  }
+}
+
+async function cancelJob() {
+  if (!state.currentJob) return;
+  const target = state.currentJob;
+  if (target.status === "queued") {
+    await jobAction(target);
+    return;
+  }
+  try {
+    const job = await api("/api/jobs/" + target.id + "/cancel", { method: "POST" });
+    if (state.currentJob?.id === target.id) renderJob(job);
+    toast("Stopped", "ok");
+    await Promise.all([loadHistory(), loadMetrics()]);
+    if (state.currentJob?.id !== target.id) return;
+  } catch (error) {
+    toast("Stop failed: " + error.message, "error");
+  }
+}
+
+async function retryRuntimeRecovery() {
+  if (!state.currentJob) return;
+  const targetId = state.currentJob.id;
+  state.runtimeRecoveryActionId = targetId;
+  const button = $("#btn-retry-runtime-recovery");
+  button.disabled = true;
+  button.textContent = "Retrying…";
+  try {
+    const result = await api(
+      `/api/jobs/${encodeURIComponent(targetId)}/runtime/recovery`,
+      { method: "POST" },
+    );
+    const job = result.job || await api(
+      `/api/jobs/${encodeURIComponent(targetId)}`,
+    );
+    if (state.currentJob?.id === targetId) {
+      renderJob(job);
+      watchJob(targetId);
+      toast("Runtime cleanup retry started.", "ok");
+    }
+  } catch (error) {
+    if (state.currentJob?.id === targetId) {
+      toast("Cleanup retry failed: " + error.message, "error");
+    }
+  } finally {
+    if (state.runtimeRecoveryActionId === targetId) {
+      state.runtimeRecoveryActionId = null;
+      if (state.currentJob?.id === targetId) {
+        button.disabled = false;
+        button.textContent = "Retry cleanup";
+      }
+    }
+  }
+}
+
+async function retryJob() {
+  if (!state.currentJob) return;
+  const profile = state.allProfiles.find(
+    (item) => item.id === state.currentJob.profile,
+  );
+  const backend = (state.backends || []).find(
+    (item) => item.id === state.currentJob.backend,
+  );
+  if (!confirmPaidRun(profile, backend, "this rerun")) return;
+  const revision = $("#revise-input").value.trim();
+  try {
+    const job = await api("/api/jobs/" + state.currentJob.id + "/retry", {
+      method: "POST",
+      json: revision ? { revision } : {},
+    });
+    $("#revise-input").value = "";
+    trackLatestJob(job);
+    renderJob(job);
+    watchJob(job.id);
+    updateUrl({ job: job.id });
+    adoptJobMode(job);
+    toast(revision ? "Revised and queued " + job.id.slice(0, 8) : "Re-queued " + job.id.slice(0, 8), "ok");
+    loadHistory();
+  } catch (error) {
+    toast("Re-run failed: " + error.message, "error");
+  }
+}
+
+function reviseCandidates(kind) {
+  return state.profiles.filter((profile) =>
+    profile.available && !profile.utility && profile.kind === kind &&
+    profile.requires_input === kind && Number(profile.max_inputs) >= 1
+  );
+}
+
+function selectedReviseProfile() {
+  const select = $("#revise-profile");
+  const id = select ? select.value : "";
+  return state.profiles.find((profile) => profile.id === id) || null;
+}
+
+function renderRevise(job) {
+  const select = $("#revise-profile");
+  if (!select) return;
+  const kind = job.outputs?.[0]?.kind;
+  const candidates = kind ? reviseCandidates(kind) : [];
+  select.innerHTML = "";
+  for (const profile of candidates) {
+    const option = document.createElement("option");
+    option.value = profile.id;
+    const cap = Number(profile.max_inputs);
+    option.textContent = profile.name + (cap > 1 ? ` · up to ${cap}` : "");
+    select.appendChild(option);
+  }
+  const preferred = kind === "video" ? "vace_edit" : "flux3_edit";
+  select.value = candidates.some((profile) => profile.id === preferred)
+    ? preferred
+    : (candidates[0]?.id || "");
+  renderReviseRefs();
+  updateReviseButton();
+}
+
+function renderReviseRefs() {
+  const container = $("#revise-refs");
+  const job = state.currentJob;
+  if (!container || !job) return;
+  const output = job.outputs?.[0];
+  const add = $("#btn-add-revise-ref");
+  container.innerHTML = "";
+  if (!output) {
+    if (add) add.classList.add("hidden");
+    return;
+  }
+  const kind = output.kind;
+  const profile = selectedReviseProfile();
+  const max = Number(profile?.max_inputs || 0);
+  if (max > 0) {
+    state.reviseRefs = state.reviseRefs.slice(0, Math.max(0, max - 1));
+  }
+  const grid = document.createElement("div");
+  grid.className = "preview-grid revise-grid";
+
+  const original = document.createElement("figure");
+  original.className = "preview-item locked";
+  if (kind === "video") {
+    const video = document.createElement("video");
+    video.src = withToken(output.url);
+    video.muted = true;
+    video.controls = true;
+    original.appendChild(video);
+  } else {
+    const img = document.createElement("img");
+    img.src = withToken(output.url);
+    img.alt = "Original result";
+    original.appendChild(img);
+  }
+  const tag = document.createElement("b");
+  tag.className = "preview-tag";
+  tag.textContent = "Ref 1";
+  const caption = document.createElement("figcaption");
+  caption.textContent = "Original";
+  original.append(tag, caption);
+  grid.appendChild(original);
+
+  state.reviseRefs.forEach((upload, index) => {
+    const card = document.createElement("figure");
+    card.className = "preview-item";
+    if (kind === "video") {
+      const video = document.createElement("video");
+      video.src = uploadUrl(upload);
+      video.muted = true;
+      video.controls = true;
+      card.appendChild(video);
+    } else {
+      const img = document.createElement("img");
+      img.src = uploadUrl(upload);
+      img.alt = upload.original_name || "reference";
+      card.appendChild(img);
+    }
+    const extraTag = document.createElement("b");
+    extraTag.className = "preview-tag";
+    extraTag.textContent = "Ref " + (index + 2);
+    const name = document.createElement("figcaption");
+    name.textContent = upload.original_name || upload.id;
+    name.title = name.textContent;
+    const actions = document.createElement("div");
+    actions.className = "preview-actions";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost small";
+    remove.appendChild(uiIcon("close"));
+    remove.title = "Remove reference";
+    remove.setAttribute("aria-label", remove.title);
+    remove.addEventListener("click", () => {
+      state.reviseRefs.splice(index, 1);
+      renderReviseRefs();
+    });
+    actions.appendChild(remove);
+    card.append(extraTag, name, actions);
+    grid.appendChild(card);
+  });
+  container.appendChild(grid);
+
+  const count = document.createElement("p");
+  count.className = "tiny muted preview-count";
+  count.textContent = max
+    ? `${1 + state.reviseRefs.length} / ${max} references`
+    : "No edit profile is available for this result.";
+  container.prepend(count);
+
+  if (add) {
+    const full = max > 0 && 1 + state.reviseRefs.length >= max;
+    add.classList.toggle("hidden", max <= 1);
+    add.disabled = full;
+    add.textContent = full ? "Reference limit reached" : "Add reference";
+  }
+  const fileInput = $("#revise-file-input");
+  if (fileInput) {
+    fileInput.accept = kind === "video" ? "video/*" : "image/*";
+    fileInput.multiple = max > 2;
+  }
+}
+
+function ensureRevise(job) {
+  const kind = job.outputs?.[0]?.kind;
+  if (!kind) return;
+  if (state.reviseJobId !== job.id) {
+    state.reviseJobId = job.id;
+    state.reviseRefs = [];
+    state.reviseKey = null;
+  }
+  const key = job.id + ":" + kind;
+  if (state.reviseKey === key) return;
+  state.reviseKey = key;
+  renderRevise(job);
+}
+
+async function addReviseRefs(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  const job = state.currentJob;
+  const output = job?.outputs?.[0];
+  if (!files.length || !output) return;
+  const kind = output.kind;
+  const profile = selectedReviseProfile();
+  const max = Number(profile?.max_inputs || 0);
+  const room = Math.max(0, max - 1 - state.reviseRefs.length);
+  if (room <= 0) {
+    return toast(`This revision takes ${max} ${kind}${max === 1 ? "" : "s"} in total.`, "error");
+  }
+  if (files.some((file) => file.type && !file.type.startsWith(kind + "/"))) {
+    return toast(
+      "This revision needs " + (kind === "video" ? "video" : "image") + " references.",
+      "error",
+    );
+  }
+  const accepted = files.slice(0, room);
+  if (accepted.length < files.length) {
+    toast(`Only ${room} more ${room === 1 ? "reference fits" : "references fit"}.`, "error");
+  }
+  for (const file of accepted) {
+    if (1 + state.reviseRefs.length >= max) break;
+    const form = new FormData();
+    form.append("file", file);
+    toast("Uploading " + file.name + "…");
+    try {
+      const upload = await api("/api/uploads", { method: "POST", body: form });
+      state.reviseRefs.push(upload);
+    } catch (error) {
+      toast("Upload failed: " + error.message, "error");
+      break;
+    }
+  }
+  renderReviseRefs();
+}
+
+async function reviseImage() {
+  const parent = state.currentJob;
+  if (!parent) return;
+  const revision = $("#revise-input").value.trim();
+  if (!revision) {
+    toast("Type what to change first.", "error");
+    $("#revise-input").focus();
+    return;
+  }
+  const output = parent.outputs?.[0];
+  const profileId = $("#revise-profile").value || null;
+  if (!profileId) {
+    return toast("No edit profile is available for this result.", "error");
+  }
+  const profile = selectedReviseProfile();
+  const backend = (state.backends || []).find(
+    (item) => item.id === profile?.default_backend,
+  ) || currentBackend();
+  if (!confirmPaidRun(profile, backend, "this revision")) return;
+  const referenceIds = state.reviseRefs.map((upload) => upload.id);
+  const compare = Boolean($("#revise-compare")?.checked);
+  const parentItem = compare && output ? compareItemFromJob(parent, output, 0) : null;
+  const button = $("#btn-revise-submit");
+  button.disabled = true;
+  button.textContent = "Queuing…";
+  try {
+    const job = await api("/api/jobs/" + parent.id + "/revise", {
+      method: "POST",
+      json: { revision, profile: profileId, reference_ids: referenceIds },
+    });
+    $("#revise-input").value = "";
+    state.pendingCompareA = parentItem;
+    state.pendingCompareJobId = parentItem ? job.id : null;
+    trackLatestJob(job);
+    renderJob(job);
+    watchJob(job.id);
+    updateUrl({ job: job.id });
+    adoptJobMode(job);
+    loadHistory();
+    toast("Revision queued " + job.id.slice(0, 8), "ok");
+  } catch (error) {
+    toast("Revise failed: " + error.message, "error");
+  } finally {
+    button.textContent = "Submit";
+    updateReviseButton();
+  }
+}
+
+async function upscale(factor) {
+  if (!state.currentJob) return;
+  try {
+    const job = await api("/api/jobs/" + state.currentJob.id + "/upscale", {
+      method: "POST", json: { factor },
+    });
+    trackLatestJob(job);
+    renderJob(job);
+    watchJob(job.id);
+    updateUrl({ job: job.id });
+    adoptJobMode(job);
+    loadHistory();
+    toast("Upscaling ×" + factor + " queued", "ok");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function useAsInput() {  if (!state.currentJob) return;
+  try {
+    const upload = await api("/api/jobs/" + state.currentJob.id + "/use-as-input", { method: "POST" });
+    const max = Number(selectedProfile()?.max_inputs || 0);
+    state.uploads = max > 1
+      ? [...state.uploads, upload].slice(0, max)
+      : [upload];
+    renderPreview();
+    const preferred = preferredEditProfile(upload.kind);
+    if (preferred) {
+      $("#profile").value = preferred.id;
+      renderProfileFields();
+    }
+    toast(max > 1 ? "Output added as a reference" : "Output attached as input", "ok");
+  } catch (error) {
+    toast("Could not attach: " + error.message, "error");
+  }
+}
+
+async function compareWithParent() {
+  const job = state.currentJob;
+  if (!job?.parent_id) return;
+  if (!job.outputs?.length || job.outputs[0].kind !== "image") return;
+  try {
+    const parent = await api("/api/jobs/" + job.parent_id);
+    const source = (parent.outputs || []).find((item) => item.kind === "image");
+    if (!source) {
+      toast("The original result has no image left to compare.", "error");
+      return;
+    }
+    state.compare.a = compareItemFromJob(parent, source, parent.outputs.indexOf(source));
+    state.compare.b = compareItemFromJob(job, job.outputs[0], 0);
+    renderCompareTray();
+    openCompare();
+  } catch (error) {
+    toast("Could not load the original: " + error.message, "error");
+  }
+}
+
+function compareWithReference() {
+  const job = state.currentJob;
+  const input = (job?.inputs || []).find((item) => item.kind === "image");
+  if (!job?.outputs?.length || !input) return;
+  state.compare.a = compareItemFromUpload(job, input);
+  state.compare.b = compareItemFromJob(job, job.outputs[0], 0);
+  renderCompareTray();
+  openCompare();
+}
+
+/* ---------- assistant ---------- */
+
+const CHAT_STORAGE = "loom_chat_v1";
+const MODEL_OPERATIONS_STORAGE = "kiyora_model_operations_v1";
+const CHAT_ADMIN_STORAGE = "loom_chat_admin";
+const CHAT_WORKSPACE_STORAGE = "loom_chat_workspace";
+const CHAT_MODEL_STORAGE = "loom_chat_model";
+const CHAT_BOOT_STORAGE = "loom_chat_boot";
+const CHAT_PROVIDER_STORAGE = "loom_chat_provider";
+const CHAT_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function renderMarkdown(text) {
+  const blocks = [];
+  let html = escapeHtml(text || "");
+  html = html.replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_, code) => {
+    blocks.push(
+      '<div class="chat-code"><button class="chat-copy" type="button">Copy</button>' +
+      "<pre><code>" + code.replace(/\n$/, "") + "</code></pre></div>"
+    );
+    return "\u0000" + (blocks.length - 1) + "\u0000";
+  });
+  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(
+    /\[([^\]]+)\]\(((?:https?:\/\/|\/(?!\/))[^)\s]+)\)/g,
+    (_, label, url) => {
+      const external = /^https?:\/\//.test(url);
+      const attrs = external
+        ? ' target="_blank" rel="noopener noreferrer"'
+        : "";
+      return '<a href="' + url + '"' + attrs + ">" + label + "</a>";
+    }
+  );
+
+  const out = [];
+  let list = null;
+  const closeList = () => {
+    if (list) { out.push("</" + list + ">"); list = null; }
+  };
+  for (const raw of html.split("\n")) {
+    const line = raw.trimEnd();
+    const codeMatch = line.trim().match(/^\u0000(\d+)\u0000$/);
+    if (codeMatch) {
+      closeList();
+      out.push(blocks[Number(codeMatch[1])]);
+      continue;
+    }
+    if (!line.trim()) { closeList(); continue; }
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      closeList();
+      out.push("<strong>" + heading[2] + "</strong>");
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+    if (bullet) {
+      if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; }
+      out.push("<li>" + bullet[1] + "</li>");
+      continue;
+    }
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (numbered) {
+      if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; }
+      out.push("<li>" + numbered[1] + "</li>");
+      continue;
+    }
+    closeList();
+    out.push("<p>" + line + "</p>");
+  }
+  closeList();
+  return out.join("");
+}
+
+function chatLog() {
+  return $("#chat-log");
+}
+
+function scrollChat(force = false) {
+  const log = chatLog();
+  if (!log) return;
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 140;
+  if (force || nearBottom) log.scrollTop = log.scrollHeight;
+}
+
+function addChatMessage(role, content = "") {
+  const empty = $("#chat-empty");
+  if (empty) empty.remove();
+  const wrap = document.createElement("div");
+  wrap.className = "chat-msg " + role;
+  const roleEl = document.createElement("div");
+  roleEl.className = "chat-role";
+  roleEl.textContent = role === "user" ? "You" : (state.chat.name || "Kira");
+  const bubble = document.createElement("div");
+  bubble.className = "chat-bubble";
+  const tools = document.createElement("div");
+  tools.className = "chat-tools hidden";
+  const body = document.createElement("div");
+  body.className = "chat-body";
+  if (role === "user") body.textContent = content;
+  else if (content) body.innerHTML = renderMarkdown(content);
+  bubble.append(tools, body);
+  wrap.append(roleEl, bubble);
+  chatLog().appendChild(wrap);
+  scrollChat(true);
+  return { wrap, body, tools };
+}
+
+function showThinking(body) {
+  body.innerHTML = `
+    <div class="chat-spinner" role="status" aria-label="Kira is thinking">
+      <span class="chat-spinner-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="chat-spinner-label">Thinking…</span>
+    </div>`;
+}
+
+function addToolLine(tools, tool, detail, status) {
+  tools.classList.remove("hidden");
+  const line = document.createElement("div");
+  line.className = "chat-tool" + (status === "error" ? " error" : "");
+  line.innerHTML = "<b>" + escapeHtml(tool) + "</b> " + escapeHtml(detail || "");
+  tools.appendChild(line);
+  while (tools.children.length > 6) tools.firstElementChild.remove();
+  scrollChat();
+}
+
+function saveChat() {
+  try {
+    localStorage.setItem(CHAT_STORAGE, JSON.stringify({
+      provider: state.chat.provider,
+      providerScope: state.chat.providerScope,
+      sessionId: state.chat.sessionId,
+      messages: state.chat.messages.slice(-40),
+    }));
+  } catch (error) {
+    console.warn("chat save failed", error);
+  }
+}
+
+function chatEmptyMarkup() {
+  const name = escapeHtml(state.chat.name || "Kira");
+  return `
+    <div class="chat-empty" id="chat-empty">
+      <p><strong>Ask ${name} about Kiyora.</strong></p>
+      <p class="tiny muted">Bring a prompt, a failed job, or a rough idea. I can see the live UI, diagnose the stack and start services. Admin adds read-only repo access; Workspace adds a throwaway clone for edits.</p>
+    </div>`;
+}
+
+function applyAssistantIdentity(identity) {
+  const reportedName = identity && identity.name;
+  const name = reportedName && reportedName.toLowerCase() === "lumi"
+    ? "Kira"
+    : (reportedName || "Kira");
+  state.chat.name = name;
+  const title = $("#chat-name");
+  if (title) title.textContent = name;
+  const input = $("#chat-input");
+  if (input) input.placeholder = `Ask ${name} for a prompt, a fix, or a fresh idea…`;
+  if ($("#chat-empty") && chatLog()) chatLog().innerHTML = chatEmptyMarkup();
+}
+
+function resetChatSession() {
+  if (state.chat.controller && !state.chat.controller.signal.aborted) {
+    state.chat.controller.abort();
+  }
+  state.chat.sessionId = null;
+  state.chat.messages = [];
+  state.chat.requestId = null;
+  state.chat.stopping = false;
+  state.chat.active = null;
+  state.chat.unread = false;
+  state.chat.errorNotice = false;
+  state.chat.controller = null;
+  updateChatIndicator();
+  applyChatContext(null);
+  localStorage.removeItem(CHAT_STORAGE);
+  const log = chatLog();
+  if (log) log.innerHTML = chatEmptyMarkup();
+}
+
+function loadChat() {
+  state.chat.admin = localStorage.getItem(CHAT_ADMIN_STORAGE) === "1";
+  state.chat.workspace = localStorage.getItem(CHAT_WORKSPACE_STORAGE) === "1";
+  state.chat.model = localStorage.getItem(CHAT_MODEL_STORAGE) || null;
+  $("#chat-admin").checked = state.chat.admin;
+  $("#chat-workspace").checked = state.chat.workspace;
+  try {
+    const saved = JSON.parse(localStorage.getItem(CHAT_STORAGE) || "{}");
+    state.chat.provider = saved.provider
+      || localStorage.getItem(CHAT_PROVIDER_STORAGE)
+      || null;
+    state.chat.providerScope = saved.providerScope || null;
+    state.chat.sessionId = saved.sessionId || null;
+    state.chat.messages = Array.isArray(saved.messages) ? saved.messages : [];
+  } catch (error) {
+    state.chat.sessionId = null;
+    state.chat.messages = [];
+  }
+  for (const message of state.chat.messages) {
+    const item = addChatMessage(message.role, message.content);
+    if (message.role === "assistant" && message.content === "") item.body.textContent = "";
+    if (message.stopped) markStopped(item);
+  }
+  updateChatMode();
+}
+
+function defaultModelForMode() {
+  const defaults = state.chat.defaults || {};
+  return (state.chat.admin ? defaults.admin : defaults.guide)
+    || (state.chat.models[0] && state.chat.models[0].id) || null;
+}
+
+function formatTokens(value) {
+  const tokens = Number(value) || 0;
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000;
+    const text = millions >= 10 || Number.isInteger(millions)
+      ? millions.toFixed(0)
+      : millions.toFixed(1);
+    return text + "M";
+  }
+  if (tokens >= 1000) return Math.round(tokens / 1000) + "k";
+  return String(tokens);
+}
+
+function formatContext(tokens) {
+  return tokens ? " · " + formatTokens(tokens) : "";
+}
+
+function populateChatModels(info) {
+  state.chat.models = Array.isArray(info.models) ? info.models : [];
+  state.chat.defaults = info.defaults || state.chat.defaults;
+  const select = $("#chat-model");
+  if (!select) return;
+  select.innerHTML = "";
+  for (const item of state.chat.models) {
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = `${item.name}${item.free ? " · free" : ""}${formatContext(item.context)}`;
+    select.appendChild(option);
+  }
+  const stored = localStorage.getItem(CHAT_MODEL_STORAGE);
+  const valid = state.chat.models.some((item) => item.id === stored);
+  state.chat.model = valid ? stored : defaultModelForMode();
+  if (state.chat.model) select.value = state.chat.model;
+  select.disabled = state.chat.models.length < 2 || state.chat.busy;
+  applySelectedModelCapabilities();
+  updateChatCapabilities();
+}
+
+function applySelectedModelCapabilities() {
+  const selected = state.chat.models.find(
+    (item) => item.id === state.chat.model,
+  );
+  if (selected?.capabilities) {
+    state.chat.capabilities = selected.capabilities;
+  }
+}
+
+function updateChatCapabilities() {
+  const capabilities = state.chat.capabilities || {};
+  const supportsVision = Boolean(capabilities.vision);
+  const supportsContext = Boolean(capabilities.session_context);
+  $("#btn-chat-attach").disabled = state.chat.busy || !supportsVision;
+  $("#btn-chat-screen").disabled = state.chat.busy || !supportsVision;
+  $("#btn-chat-send").disabled = (
+    state.chat.busy
+    || !state.chat.enabled
+    || capabilities.chat_stream === false
+  );
+  const compact = $("#btn-chat-compact");
+  if (compact) {
+    compact.disabled = (
+      state.chat.busy
+      || !supportsContext
+      || !state.chat.sessionId
+    );
+    compact.classList.toggle(
+      "hidden",
+      !supportsContext || !state.chat.sessionId,
+    );
+  }
+}
+
+function updateChatMode() {
+  const admin = state.chat.admin;
+  const workspace = admin && state.chat.workspace;
+  $("#chat-mode-badge").textContent = admin
+    ? (workspace ? "admin · clone" : "admin · read-only")
+    : "guide";
+  $("#chat-admin").checked = admin;
+  const box = $("#chat-workspace");
+  if (box) {
+    const blocked = !state.chat.sandbox || !state.chat.sandbox.enabled;
+    box.checked = state.chat.workspace;
+    box.disabled = !admin || blocked;
+    box.title = blocked
+      ? "Workspace mode needs bubblewrap, which is unavailable on this machine."
+      : "Work on a throwaway clone of the repo. Destructive edits stay in the clone; the real repo is read-only.";
+  }
+  $("#chat-warning").classList.toggle(
+    "hidden",
+    !admin || !state.chat.capabilities.repository_tools,
+  );
+  $("#chat-warning").textContent = workspace
+    ? "Admin · workspace clone: edits and commits stay in a throwaway copy; the real repo and data stay read-only."
+    : "Admin · read-only: inspect the repo and diagnose the stack; file edits are blocked. Enable Workspace for a writable clone.";
+  $("#chat-foot").textContent = workspace
+    ? "Workspace: land this branch with loom lumi land <session>. The real repo, data and models stay read-only."
+    : admin
+      ? "Admin · read-only: repo, data and models are readable; writes fail. Guide sees the live UI and stack only."
+      : "Guide: live UI and stack only. Admin adds read-only repo access; Workspace edits a throwaway clone.";
+  localStorage.setItem(CHAT_ADMIN_STORAGE, admin ? "1" : "0");
+  // Until the user picks a model explicitly, follow the mode default.
+  if (!localStorage.getItem(CHAT_MODEL_STORAGE) && state.chat.models.length) {
+    state.chat.model = defaultModelForMode();
+    const select = $("#chat-model");
+    if (select && state.chat.model) select.value = state.chat.model;
+    applySelectedModelCapabilities();
+  }
+  updateChatCapabilities();
+}
+
+function applyChatContext(context) {
+  state.chat.context = context || null;
+  const meter = $("#chat-context");
+  const button = $("#btn-chat-compact");
+  if (!meter) return;
+  meter.classList.remove("warn", "bad");
+  if (!context || !context.limit) {
+    meter.textContent = "";
+    meter.removeAttribute("title");
+    if (button) button.classList.add("hidden");
+    return;
+  }
+  const pct = Math.min(100, Math.round((100 * (context.tokens || 0)) / context.limit));
+  meter.classList.toggle("warn", pct >= 60 && pct < 85);
+  meter.classList.toggle("bad", pct >= 85);
+  meter.textContent =
+    `context ${formatTokens(context.tokens)} / ${formatTokens(context.limit)} · ${pct}%`;
+  meter.title = context.compact_at
+    ? `Auto-compacts at ${formatTokens(context.compact_at)}`
+    : "";
+  if (button) {
+    const hasSession = Boolean(state.chat.sessionId);
+    button.classList.toggle(
+      "hidden",
+      !hasSession || !state.chat.capabilities?.session_context,
+    );
+    button.disabled = (
+      !hasSession
+      || !state.chat.capabilities?.session_context
+      || state.chat.busy
+    );
+    button.title = hasSession
+      ? "Summarise older context now"
+      : "Send a message first";
+  }
+}
+
+const CHAT_SUGGESTIONS = [
+  { label: "Choose a profile", q: "Which profile should I use for this idea?" },
+  { label: "Explain the presets", q: "What do the quality, aspect and creativity presets actually change?" },
+  { label: "Improve my prompt", q: "Help me write a stronger prompt for a poster with legible text." },
+];
+
+function chatContextSuggestions() {
+  const suggestions = [];
+  const jobItems = state.chat.jobSuggestions || [];
+  const failure = jobItems.find((item) => item.kind === "job_failed");
+  const rerun = jobItems.find((item) => item.kind === "rerun_streak");
+  if (failure) suggestions.push(failure);
+  const comfy = state.services && state.services.comfy;
+  const llm = state.services && state.services.llm;
+  if (comfy && serviceState(comfy) !== "running") {
+    suggestions.push({
+      label: "Fix ComfyUI",
+      q: "ComfyUI is not ready. Check the stack and tell me how to start or repair it.",
+    });
+  }
+  if (llm && serviceState(llm) !== "running") {
+    suggestions.push({
+      label: "Fix the prompt LLM",
+      q: "The prompt LLM is not ready. Check it and tell me how to start it.",
+    });
+  }
+  if (rerun && suggestions.length < 3) suggestions.push(rerun);
+  return suggestions.slice(0, 3);
+}
+
+function renderChatSuggestions() {
+  const box = $("#chat-suggest");
+  if (!box) return;
+  const derived = chatContextSuggestions();
+  const items = (derived.length ? derived : CHAT_SUGGESTIONS).slice(0, 3);
+  const key = items.map((item) => item.label).join("|");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = "";
+  for (const item of items) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.q = item.q;
+    button.textContent = item.label;
+    button.title = item.q;
+    box.appendChild(button);
+  }
+}
+
+async function loadChatSuggestions() {
+  try {
+    const data = await api("/api/chat/suggestions");
+    state.chat.jobSuggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+    renderChatSuggestions();
+  } catch (error) {
+    console.warn("chat suggestions failed", error);
+  }
+}
+
+async function refreshChatContext() {
+  try {
+    const params = new URLSearchParams();
+    if (state.chat.sessionId) params.set("session_id", state.chat.sessionId);
+    if (state.chat.model) params.set("model", state.chat.model);
+    const query = params.toString();
+    const data = await api("/api/chat/context" + (query ? "?" + query : ""));
+    applyChatContext(data.context);
+  } catch (error) {
+    console.warn("chat context failed", error);
+    applyChatContext(null);
+  }
+}
+
+async function compactChat() {
+  if (!state.chat.sessionId || state.chat.busy) return;
+  const button = $("#btn-chat-compact");
+  if (button) button.disabled = true;
+  try {
+    const data = await api("/api/chat/compact", {
+      method: "POST",
+      json: { session_id: state.chat.sessionId, model: state.chat.model },
+    });
+    applyChatContext(data.context);
+    toast(
+      data.compacted
+        ? "Context compacted."
+        : "Compaction queued; the next reply will use the summary.",
+      "ok"
+    );
+  } catch (error) {
+    toast("Compact failed: " + error.message, "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function loadChatStatus() {
+  try {
+    const info = await api("/api/chat/status");
+    applyChatStatus(info);
+    await refreshChatContext();
+  } catch (error) {
+    console.warn("chat status failed", error);
+    $("#chat-sub").textContent = `${state.chat.name} status unavailable.`;
+  }
+}
+
+async function ensureChatBoot() {
+  try {
+    const info = await api("/api/chat/status");
+    applyChatStatus(info);
+    return Boolean(state.chat.enabled);
+  } catch (error) {
+    console.warn("chat boot check failed", error);
+    return false;
+  }
+}
+
+function applyChatStatus(info) {
+  const oldModel = localStorage.getItem(CHAT_MODEL_STORAGE) || "";
+  const reconciliation = KiyoraChatScope.reconcile(
+    state.chat,
+    info,
+    oldModel,
+  );
+  const previousBoot = (
+    state.chat.bootId
+    || localStorage.getItem(CHAT_BOOT_STORAGE)
+    || ""
+  );
+  const bootChanged = Boolean(
+    info.boot_id
+    && previousBoot
+    && info.boot_id !== previousBoot
+  );
+  if (
+    reconciliation.reset
+    || reconciliation.clearMessages
+    || bootChanged
+  ) {
+    resetChatSession();
+    if (
+      reconciliation.preserveLegacySession
+      && !bootChanged
+    ) {
+      state.chat.sessionId = reconciliation.sessionId;
+    }
+  }
+  state.chat.provider = reconciliation.provider;
+  state.chat.providerScope = reconciliation.providerScope;
+  state.chat.providerName = info.provider?.name || state.chat.provider;
+  state.chat.capabilities = info.capabilities || {};
+  state.chat.enabled = Boolean(info.available);
+  state.chat.bootId = info.boot_id || null;
+  state.chat.sandbox = info.sandbox || null;
+  if (info.max_image_bytes) {
+    state.chat.maxImageBytes = Number(info.max_image_bytes);
+  }
+  localStorage.setItem(CHAT_PROVIDER_STORAGE, state.chat.provider);
+  if (info.boot_id) {
+    localStorage.setItem(CHAT_BOOT_STORAGE, info.boot_id);
+  }
+  applyAssistantIdentity(info.identity);
+  populateChatModels(info);
+  $("#chat-admin").disabled = !info.available || !info.admin_enabled;
+  if (!info.admin_enabled) {
+    state.chat.admin = false;
+  } else if (localStorage.getItem(CHAT_ADMIN_STORAGE) === null) {
+    state.chat.admin = Boolean(info.admin);
+  }
+  if (localStorage.getItem(CHAT_WORKSPACE_STORAGE) === null) {
+    state.chat.workspace = Boolean(info.workspace);
+  }
+  if (!info.sandbox || !info.sandbox.enabled) {
+    state.chat.workspace = false;
+  }
+  updateChatMode();
+  $("#chat-sub").textContent = info.available
+    ? `${state.chat.providerName} · ${assistantCapabilityLabels(
+        state.chat.capabilities,
+      ).join(", ") || "limited capabilities"}.`
+    : `${state.chat.providerName} unavailable. ${info.provider_configure || "Open Settings to configure it."}`;
+  state.chat.jobSuggestions = Array.isArray(info.suggestions)
+    ? info.suggestions
+    : [];
+  renderChatSuggestions();
+  updateChatCapabilities();
+  if (reconciliation.reset || reconciliation.clearMessages || bootChanged) {
+    saveChat();
+  }
+  if (bootChanged) {
+    toast(`Kiyora restarted — ${state.chat.name} started a fresh session.`, "ok");
+  }
+  return reconciliation;
+}
+
+const CHAT_BUTTON_TITLE = "Open Kira, the Kiyora assistant";
+
+function chatDrawerOpen() {
+  return !$("#chat-drawer").classList.contains("hidden");
+}
+
+function updateChatIndicator() {
+  const button = $("#btn-chat");
+  if (!button) return;
+  const replying = Boolean(state.chat.busy && state.chat.active && state.chat.active.content);
+  const mode = state.chat.busy
+    ? (replying ? "speaking" : "working")
+    : state.chat.errorNotice
+      ? "error"
+      : state.chat.unread
+        ? "done"
+        : "";
+  button.classList.toggle("chat-working", mode === "working");
+  button.classList.toggle("chat-speaking", mode === "speaking");
+  button.classList.toggle("chat-done", mode === "done");
+  button.classList.toggle("chat-error", mode === "error");
+  const stateLabel = $("#chat-state-label");
+  const visibleState = mode === "working"
+    ? "Thinking…"
+    : mode === "speaking"
+      ? "Replying…"
+      : "";
+  if (stateLabel && stateLabel.textContent !== visibleState) {
+    stateLabel.textContent = visibleState;
+  }
+  const accessibleName = mode === "working"
+    ? "Kira is thinking…"
+    : mode === "speaking"
+      ? "Kira is replying…"
+    : mode === "error"
+      ? "Kira hit an error — open to read it"
+      : mode === "done"
+        ? "Kira replied — open to read it"
+        : CHAT_BUTTON_TITLE;
+  if (button.title !== accessibleName) button.title = accessibleName;
+  if (button.getAttribute("aria-label") !== accessibleName) {
+    button.setAttribute("aria-label", accessibleName);
+  }
+}
+
+function setChatBusy(busy) {
+  state.chat.busy = busy;
+  $("#btn-chat-send").disabled = (
+    busy
+    || !state.chat.enabled
+    || state.chat.capabilities?.chat_stream === false
+  );
+  $("#btn-chat-stop").classList.toggle("hidden", !busy);
+  $("#btn-chat-clear").disabled = busy;
+  $("#btn-chat-attach").disabled = busy || !state.chat.capabilities?.vision;
+  $("#btn-chat-screen").disabled = busy || !state.chat.capabilities?.vision;
+  $("#btn-chat-compact").disabled = (
+    busy
+    || !state.chat.sessionId
+    || !state.chat.capabilities?.session_context
+  );
+  const select = $("#chat-model");
+  if (select) select.disabled = busy || state.chat.models.length < 2;
+  updateChatIndicator();
+}
+
+function markStopped(item) {
+  if (!item) return;
+  if (item.wrap.querySelector(".chat-stopped")) return;
+  if (!item.body.innerHTML.trim() || item.body.querySelector(".chat-spinner")) {
+    item.body.innerHTML = renderMarkdown("*Stopped before any text.*");
+  }
+  const note = document.createElement("div");
+  note.className = "chat-stopped";
+  note.textContent = "Stopped — ready for your next prompt.";
+  item.wrap.appendChild(note);
+}
+
+function finalizeActiveStopped() {
+  const active = state.chat.active;
+  if (!active) return;
+  state.chat.active = null;
+  state.chat.unread = false;
+  state.chat.errorNotice = false;
+  markStopped(active.assistant);
+  if (state.chat.requestId === active.requestId) {
+    state.chat.messages.push({
+      role: "assistant",
+      content: active.content,
+      stopped: true,
+    });
+    saveChat();
+  }
+}
+
+async function stopChat() {
+  if (!state.chat.busy || state.chat.stopping) return;
+  state.chat.stopping = true;
+  const requestId = state.chat.requestId;
+  // Free the composer immediately; the cancel call is only an extra guarantee.
+  if (state.chat.controller) state.chat.controller.abort();
+  finalizeActiveStopped();
+  setChatBusy(false);
+  if (!requestId) return;
+  try {
+    await api("/api/chat/cancel", { method: "POST", json: { request_id: requestId } });
+  } catch (error) {
+    console.warn("chat cancel failed", error);
+  }
+}
+
+const CHAT_CONTROL_SELECTOR =
+  "button, a[href], input, select, textarea, [role='button']";
+const CHAT_SENSITIVE = /token|secret|webhook|password|api[-_]?key/i;
+
+function chatControlLabel(el) {
+  const clean = (value) => String(value || "").trim().replace(/\s+/g, " ").slice(0, 80);
+  const aria = el.getAttribute("aria-label");
+  if (aria) return clean(aria);
+  const title = el.getAttribute("title");
+  if (title) return clean(title);
+  if (el.id) {
+    const label = Array.from(document.querySelectorAll("label")).find(
+      (item) => item.htmlFor === el.id
+    );
+    if (label) return clean(label.innerText);
+  }
+  // Field controls wrap a caption in a <span>; use that rather than option
+  // text or a textarea's contents.
+  const wrap = el.closest("label");
+  if (wrap) {
+    const caption = wrap.querySelector("span");
+    return clean((caption || wrap).innerText);
+  }
+  if (el.tagName === "BUTTON" || el.tagName === "A") {
+    const text = clean(el.innerText);
+    if (text) return text;
+  }
+  return clean(
+    el.getAttribute("placeholder") || el.name || el.id || el.tagName.toLowerCase()
+  );
+}
+
+function chatControlValue(el) {
+  if (el.type === "checkbox" || el.type === "radio") return el.checked;
+  if (el.tagName === "SELECT") {
+    const option = el.options[el.selectedIndex];
+    return option ? option.textContent.trim().slice(0, 60) : "";
+  }
+  if (el.type === "password" || el.type === "file") return null;
+  if (CHAT_SENSITIVE.test(`${el.id} ${el.name || ""}`)) return null;
+  if (el.type === "number" || el.type === "range") return el.value;
+  // Free-text values are already summarised and may hold secrets.
+  return null;
+}
+
+function chatUiElements() {
+  const items = [];
+  for (const el of document.querySelectorAll(CHAT_CONTROL_SELECTOR)) {
+    if (items.length >= 120) break;
+    if (!el.getClientRects().length) continue;
+    if (el.closest("#chat-log, [aria-hidden='true'], .hidden")) continue;
+    const modal = el.closest(".modal");
+    items.push({
+      id: el.id || null,
+      tag: el.tagName.toLowerCase(),
+      type: el.type || null,
+      label: chatControlLabel(el),
+      value: chatControlValue(el),
+      disabled: Boolean(el.disabled),
+      panel: modal
+        ? modal.id.replace(/-modal$/, "")
+        : el.closest("#chat-drawer") ? "assistant" : "main",
+    });
+  }
+  return items;
+}
+
+function chatUiSnapshot() {
+  const job = state.currentJob;
+  const visibleModal = $$(".modal").find((el) => !el.classList.contains("hidden"));
+  const view = $("#view-studio").classList.contains("hidden") ? "create" : "studio";
+  const advanced = {};
+  const skipWeights = weightsMode() === "default";
+  for (const field of state.fields) {
+    if (skipWeights && WEIGHT_KEYS.has(field.key)) continue;
+    const el = $("#param-" + field.key);
+    if (el) advanced[field.key] = field.type === "bool" ? el.checked : el.value;
+  }
+  return {
+    open_panel: visibleModal
+      ? visibleModal.id.replace(/-modal$/, "")
+      : ($("#chat-drawer").classList.contains("hidden") ? "main" : "assistant"),
+    view,
+    project: view === "studio" ? (window.STUDIO?.project?.name || null) : null,
+    open_tab: null,
+    chat_open: !$("#chat-drawer").classList.contains("hidden"),
+    mode: state.mode,
+    project_id: view === "studio" ? (window.STUDIO?.project?.id || null) : null,
+    item_id: view === "studio" ? (window.STUDIO?.selectedItemId || null) : null,
+    profile: $("#profile").value,
+    profile_name: selectedProfile()?.name || null,
+    prompt: $("#prompt").value.slice(0, 500),
+    negative: $("#negative").value.slice(0, 200),
+    lora_mode: $("#lora-mode").value,
+    presets: state.presetPicks,
+    advanced,
+    viewport: {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr: Math.round((window.devicePixelRatio || 1) * 100) / 100,
+    },
+    current_job: job ? {
+      id: job.id,
+      status: job.status,
+      profile: job.profile,
+      progress_pct: job.progress_pct,
+      error: job.error,
+      outputs: (job.outputs || []).length,
+      loras: job.loras,
+    } : null,
+    elements: chatUiElements(),
+    visible_text: (Array.from(document.querySelectorAll("main"))
+      .find((el) => !el.classList.contains("hidden"))?.innerText || "").slice(0, 4000),
+  };
+}
+
+// Share Kiyora view draws the page itself instead of asking the browser for a
+// screen surface. The DOM is the page's own source of truth, so this needs no
+// permission prompt, no picker and no add-on, and behaves the same in every
+// browser. A cross-origin frame or a remote stylesheet cannot be serialised and
+// is left blank; Kiyora is same-origin and self-contained, so nothing is lost.
+const LOOM_VIEW_MAX_WIDTH = 1400;
+const LOOM_VIEW_MEDIA_MAX = 800;
+
+async function loomViewStyles() {
+  const parts = [];
+  for (const node of document.querySelectorAll('link[rel="stylesheet"], style')) {
+    if (node.tagName === "STYLE") {
+      parts.push(node.textContent || "");
+      continue;
+    }
+    try {
+      const response = await fetch(node.href);
+      if (response.ok) parts.push(await response.text());
+    } catch {
+      // A stylesheet the page cannot read is one the copy goes without.
+    }
+  }
+  return parts.join("\n");
+}
+
+function loomViewThumbnail(source) {
+  const width = source.naturalWidth || source.videoWidth || source.width || 0;
+  const height = source.naturalHeight || source.videoHeight || source.height || 0;
+  if (!width || !height) return "";
+  const scale = Math.min(1, LOOM_VIEW_MEDIA_MAX / Math.max(width, height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  try {
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } catch {
+    return ""; // A tainted frame stays blank rather than failing the capture.
+  }
+}
+
+function loomViewSwap(target, data, rect) {
+  // Video and canvas frames become images so the copy is pure markup.
+  const replacement = target.ownerDocument.createElement("img");
+  replacement.className = target.className;
+  const width = Math.max(1, Math.round(rect.width));
+  const height = Math.max(1, Math.round(rect.height));
+  replacement.setAttribute(
+    "style",
+    `display:block;width:${width}px;height:${height}px;object-fit:cover;` +
+      (data ? "" : "background:rgba(0,0,0,0.5);")
+  );
+  if (data) replacement.setAttribute("src", data);
+  target.replaceWith(replacement);
+}
+
+function loomViewInlineMedia(original, copy) {
+  const images = original.querySelectorAll("img");
+  const imageCopies = copy.querySelectorAll("img");
+  images.forEach((image, index) => {
+    const target = imageCopies[index];
+    if (!target) return;
+    target.removeAttribute("srcset");
+    target.removeAttribute("loading");
+    const data =
+      image.complete && image.naturalWidth ? loomViewThumbnail(image) : "";
+    if (!data) {
+      target.removeAttribute("src");
+      target.style.visibility = "hidden";
+      return;
+    }
+    target.setAttribute("src", data);
+  });
+
+  const videos = [...original.querySelectorAll("video")];
+  [...copy.querySelectorAll("video")].forEach((target, index) => {
+    const video = videos[index];
+    if (!video) return;
+    const data = video.readyState >= 2 ? loomViewThumbnail(video) : "";
+    loomViewSwap(target, data, video.getBoundingClientRect());
+  });
+
+  const canvases = [...original.querySelectorAll("canvas")];
+  [...copy.querySelectorAll("canvas")].forEach((target, index) => {
+    const canvas = canvases[index];
+    if (!canvas) return;
+    let data = "";
+    try {
+      data = canvas.toDataURL("image/png");
+    } catch {
+      data = "";
+    }
+    loomViewSwap(target, data, canvas.getBoundingClientRect());
+  });
+}
+
+function loomViewFreezeFields(original, copy) {
+  // Typed text lives in the property, not the markup, so the copy would show
+  // empty inputs without this.
+  const fields = original.querySelectorAll("input, textarea, select");
+  const copies = copy.querySelectorAll("input, textarea, select");
+  fields.forEach((field, index) => {
+    const target = copies[index];
+    if (!target) return;
+    if (field.tagName === "SELECT") {
+      target.selectedIndex = field.selectedIndex;
+      return;
+    }
+    if (field.type === "password" || field.type === "file") return;
+    if (field.tagName === "TEXTAREA") {
+      target.textContent = field.value;
+      return;
+    }
+    target.setAttribute("value", field.value);
+    if (field.checked) target.setAttribute("checked", "checked");
+    else target.removeAttribute("checked");
+  });
+}
+
+function loomViewFreezeScroll(original, copy) {
+  const nodes = [original, ...original.querySelectorAll("*")];
+  const copies = [copy, ...copy.querySelectorAll("*")];
+  if (nodes.length !== copies.length) return;
+  nodes.forEach((node, index) => {
+    if (node === original) return; // page scroll is handled on the copy itself
+    const left = Math.round(node.scrollLeft || 0);
+    const top = Math.round(node.scrollTop || 0);
+    if (!left && !top) return;
+    const target = copies[index];
+    if (!target || !target.firstChild) return;
+    const { display } = getComputedStyle(node);
+    // Wrapping keeps the layout only for block containers; a flex or grid
+    // scroller would reflow, so it stays at its scroll origin.
+    if (!["block", "flow-root", "list-item"].includes(display)) return;
+    const shifter = copy.ownerDocument.createElement("div");
+    shifter.style.transform = `translate(${-left}px, ${-top}px)`;
+    while (target.firstChild) shifter.appendChild(target.firstChild);
+    target.appendChild(shifter);
+    target.style.overflow = "hidden";
+  });
+}
+
+function loomViewRaster(markup, width, height, background) {
+  const blob = new Blob([markup], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const image = new Image();
+  const loaded = new Promise((resolve, reject) => {
+    image.onload = resolve;
+    image.onerror = () => reject(new Error("the browser could not draw the view"));
+  });
+  image.src = url;
+  return loaded
+    .then(() => {
+      const scale = Math.min(1, LOOM_VIEW_MAX_WIDTH / width);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const context = canvas.getContext("2d");
+      context.fillStyle = background;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.85);
+    })
+    .finally(() => URL.revokeObjectURL(url));
+}
+
+async function renderLoomView() {
+  const width = Math.max(1, window.innerWidth);
+  const height = Math.max(1, window.innerHeight);
+  const background = getComputedStyle(document.body).backgroundColor || "#ffffff";
+  const styles = await loomViewStyles();
+  const copy = document.body.cloneNode(true);
+  copy.removeAttribute("style");
+  copy.style.margin = "0";
+  copy.style.width = `${width}px`;
+  copy.style.height = `${height}px`;
+  copy.style.overflow = "hidden";
+  copy.style.background = background;
+  copy.querySelectorAll("script").forEach((node) => node.remove());
+  loomViewFreezeFields(document.body, copy);
+  loomViewFreezeScroll(document.body, copy);
+  loomViewInlineMedia(document.body, copy);
+  loomViewStripAssistant(copy);
+  const scrolledX = Math.round(window.scrollX || 0);
+  const scrolledY = Math.round(window.scrollY || 0);
+  if (scrolledX || scrolledY) {
+    copy.style.transform = `translate(${-scrolledX}px, ${-scrolledY}px)`;
+  }
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  const foreign = document.createElementNS("http://www.w3.org/2000/svg", "foreignObject");
+  foreign.setAttribute("width", String(width));
+  foreign.setAttribute("height", String(height));
+  const host = document.createElement("div");
+  host.setAttribute(
+    "style",
+    `width:${width}px;height:${height}px;overflow:hidden;background:${background};`
+  );
+  const sheet = document.createElement("style");
+  // The image renders an <svg> root, so the sheet's :root tokens are moved
+  // onto the body copy where the var() lookups will resolve.
+  sheet.textContent = styles.replaceAll(":root", "body");
+  host.appendChild(sheet);
+  host.appendChild(copy);
+  foreign.appendChild(host);
+  svg.appendChild(foreign);
+  return loomViewRaster(new XMLSerializer().serializeToString(svg), width, height, background);
+}
+
+function loomViewStripAssistant(copy) {
+  copy.querySelectorAll("#chat-drawer, #chat-scrim").forEach((node) => node.remove());
+}
+
+async function shareLoomView() {
+  if (!state.chat.capabilities?.vision) {
+    toast("The selected assistant model does not accept images.", "warn");
+    return;
+  }
+  const button = $("#btn-chat-screen");
+  button.disabled = true;
+  try {
+    setChatAttachment(await renderLoomView(), "Kiyora view", "image/jpeg");
+    toast("Kiyora view attached. It will be sent with your next message.", "ok");
+  } catch (error) {
+    toast("Kiyora view failed: " + ((error && error.message) || error), "error");
+  } finally {
+    button.disabled = state.chat.busy || !state.chat.capabilities?.vision;
+  }
+}
+
+function setChatAttachment(dataUrl, label, mime) {
+  state.chat.image = dataUrl;
+  state.chat.imageLabel = label || "Image attached";
+  state.chat.imageMime = mime || "image/jpeg";
+  const image = $("#chat-attach-img");
+  if (image) image.src = dataUrl;
+  const name = $("#chat-attach-name");
+  if (name) name.textContent = state.chat.imageLabel;
+  $("#chat-attach").classList.remove("hidden", "expanded");
+}
+
+async function attachImageFile(file) {
+  if (!file || state.chat.busy) return;
+  if (!state.chat.capabilities?.vision) {
+    toast("The selected assistant model does not accept images.", "warn");
+    return;
+  }
+  const type = (file.type || "").toLowerCase();
+  const extension = (file.name || "").toLowerCase().split(".").pop();
+  if (!CHAT_IMAGE_TYPES.includes(type) && !["jpg", "jpeg", "png", "webp"].includes(extension)) {
+    toast("Attach a JPEG, PNG or WebP image.", "error");
+    return;
+  }
+  const limit = state.chat.maxImageBytes || CHAT_IMAGE_MAX_BYTES;
+  if (file.size > limit) {
+    const mb = Math.round(limit / (1024 * 1024));
+    toast(`That image is over ${mb} MB. Use a smaller file.`, "error");
+    return;
+  }
+  try {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(reader.error || new Error("could not read the file"));
+      reader.readAsDataURL(file);
+    });
+    if (!dataUrl) throw new Error("empty image");
+    const mime = CHAT_IMAGE_TYPES.includes(type) ? type : "image/jpeg";
+    setChatAttachment(dataUrl, file.name || "Image attached", mime);
+    toast("Image attached. It will be sent with your next message.", "ok");
+  } catch (error) {
+    toast("Could not attach that image: " + error.message, "error");
+  }
+}
+
+async function copyToClipboard(text, button) {
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } else {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "-1000px";
+      document.body.appendChild(area);
+      area.select();
+      ok = document.execCommand("copy");
+      area.remove();
+    }
+  } catch (error) {
+    ok = false;
+  }
+  button.textContent = ok ? "Copied" : "Copy failed";
+  button.classList.toggle("copied", ok);
+  setTimeout(() => {
+    button.textContent = "Copy";
+    button.classList.remove("copied");
+  }, 1400);
+  if (!ok) toast("Copy failed; select the text and copy manually.", "error");
+}
+
+function clearAttachment() {
+  state.chat.image = null;
+  state.chat.imageLabel = null;
+  state.chat.imageMime = null;
+  $("#chat-attach").classList.add("hidden");
+  $("#chat-attach").classList.remove("expanded");
+  $("#chat-attach-img").removeAttribute("src");
+  const name = $("#chat-attach-name");
+  if (name) name.textContent = "Image attached";
+}
+
+function newRequestId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return "req_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
+async function sendChat() {
+  if (state.chat.busy || state.chat.starting) return;
+  if (!state.chat.enabled) {
+    toast(`${state.chat.name} is unavailable.`, "error");
+    return;
+  }
+  const input = $("#chat-input");
+  const text = input.value.trim();
+  if (!text) { input.focus(); return; }
+
+  // A restart while this tab stayed open invalidates the stored session. Claim
+  // the composer before awaiting so a second click cannot race this check.
+  state.chat.starting = true;
+  try {
+    const ready = await ensureChatBoot();
+    if (!ready) {
+      toast("The assistant provider is unavailable. Your input was kept.", "warn");
+      input.focus();
+      return;
+    }
+  } finally {
+    state.chat.starting = false;
+  }
+
+  const image = state.chat.image;
+  const imageLabel = state.chat.imageLabel || "Image attached";
+  const imageMime = state.chat.imageMime || "image/jpeg";
+  const requestId = newRequestId();
+  const requestScope = state.chat.providerScope;
+  let turnId = requestId;
+  state.chat.requestId = turnId;
+  state.chat.stopping = false;
+  state.chat.controller = new AbortController();
+  state.chat.unread = false;
+  state.chat.errorNotice = false;
+  setChatBusy(true);
+  const history = KiyoraChatScope.snapshotHistory(state.chat, requestScope);
+  input.value = "";
+  clearAttachment();
+  state.chat.messages.push({ role: "user", content: text });
+  addChatMessage("user", text);
+  if (image) {
+    const last = chatLog().lastElementChild;
+    const note = document.createElement("div");
+    note.className = "tiny muted";
+    note.textContent = imageLabel;
+    last.appendChild(note);
+  }
+
+  const assistant = addChatMessage("assistant", "");
+  const active = { requestId: turnId, assistant, content: "" };
+  state.chat.active = active;
+  showThinking(assistant.body);
+  let content = "";
+  let hadError = false;
+  let stopped = false;
+
+  try {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (state.token) headers.set("X-API-Token", state.token);
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers,
+      signal: state.chat.controller.signal,
+      body: JSON.stringify({
+        message: text,
+        session_id: state.chat.sessionId,
+        provider_scope: requestScope,
+        history,
+        model: state.chat.model,
+        request_id: requestId,
+        admin: state.chat.admin,
+        workspace: state.chat.admin ? state.chat.workspace : null,
+        image: image ? { data: image, mime: imageMime } : null,
+        ui: chatUiSnapshot(),
+      }),
+    });
+    if (!response.ok || !response.body) {
+      const detail = await response.text();
+      throw new Error(detail || ("HTTP " + response.status));
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finished = false;
+    while (!finished) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split;
+      while ((split = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        for (const line of frame.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          let event;
+          try { event = JSON.parse(line.slice(5).trim()); } catch { continue; }
+          if (
+            !KiyoraChatScope.ownsTurn(state.chat, requestScope, turnId)
+          ) {
+            continue;
+          }
+          if (event.type === "mode") {
+            state.chat.admin = Boolean(event.admin);
+            updateChatMode();
+          } else if (event.type === "start") {
+            turnId = event.request_id || turnId;
+            state.chat.requestId = turnId;
+            active.requestId = turnId;
+          } else if (event.type === "session") {
+            state.chat.sessionId = event.session_id;
+          } else if (event.type === "delta") {
+            if (!content) assistant.body.innerHTML = "";
+            content += event.text;
+            active.content = content;
+            assistant.body.innerHTML = renderMarkdown(content);
+            scrollChat();
+            updateChatIndicator();
+          } else if (event.type === "tool") {
+            addToolLine(assistant.tools, event.tool, event.detail, event.status);
+          } else if (event.type === "compacting") {
+            addToolLine(
+              assistant.tools,
+              "compact",
+              `summarising ${formatTokens(event.tokens)} of context…`,
+              "running"
+            );
+          } else if (event.type === "compact_failed") {
+            addToolLine(assistant.tools, "compact", event.error || "compaction failed", "error");
+          } else if (event.type === "error") {
+            hadError = true;
+            const note = document.createElement("div");
+            note.className = "chat-tool error";
+            note.textContent = "error: " + event.error;
+            assistant.tools.classList.remove("hidden");
+            assistant.tools.appendChild(note);
+            if (!content) assistant.body.innerHTML = renderMarkdown("**The assistant failed.** " + event.error);
+            scrollChat();
+          } else if (event.type === "stopped") {
+            state.chat.sessionId = event.session_id || state.chat.sessionId;
+            stopped = true;
+            finished = true;
+          } else if (event.type === "done") {
+            state.chat.sessionId = event.session_id || state.chat.sessionId;
+            if (event.context) applyChatContext(event.context);
+            finished = true;
+          }
+        }
+      }
+    }
+    if (stopped || state.chat.stopping) {
+      stopped = true;
+      if (state.chat.active === active) finalizeActiveStopped();
+    } else if (state.chat.active === active) {
+      // Stop already finalized this turn if it owns a newer one now.
+      state.chat.active = null;
+      if (!content && !hadError) {
+        assistant.body.innerHTML = renderMarkdown("*(no response)*");
+      }
+      state.chat.messages.push({ role: "assistant", content: content || "(no response)" });
+      saveChat();
+      if (hadError) {
+        state.chat.unread = false;
+        state.chat.errorNotice = true;
+      } else {
+        state.chat.errorNotice = false;
+        state.chat.unread = !chatDrawerOpen();
+      }
+    }
+  } catch (error) {
+    if (state.chat.stopping || error.name === "AbortError") {
+      if (state.chat.active === active) finalizeActiveStopped();
+    } else if (state.chat.active === active) {
+      state.chat.active = null;
+      hadError = true;
+      state.chat.unread = false;
+      state.chat.errorNotice = true;
+      assistant.body.innerHTML = renderMarkdown(`**${state.chat.name} error:** ` + error.message);
+      state.chat.messages.push({ role: "assistant", content: "Error: " + error.message });
+      saveChat();
+      toast(`${state.chat.name} error: ` + error.message, "error");
+    }
+  } finally {
+    if (state.chat.active === active) state.chat.active = null;
+    // Stop already freed the composer; a newer request may own the state now.
+    if (state.chat.requestId === turnId) {
+      state.chat.requestId = null;
+      state.chat.stopping = false;
+      setChatBusy(false);
+    }
+    scrollChat(true);
+  }
+}
+
+function clearChat() {
+  resetChatSession();
+  clearAttachment();
+  refreshChatContext();
+  toast("Conversation cleared.", "ok");
+}
+
+let chatReturnFocus = null;
+let chatInertElements = [];
+
+function setChatBackgroundInert(active) {
+  if (active) {
+    chatInertElements = [];
+    for (const element of Array.from(document.body.children)) {
+      if (element.id === "chat-drawer" || element.id === "chat-scrim") continue;
+      if (!element.inert) {
+        element.inert = true;
+        chatInertElements.push(element);
+      }
+    }
+    return;
+  }
+  for (const element of chatInertElements) element.inert = false;
+  chatInertElements = [];
+}
+
+function chatFocusableElements() {
+  const drawer = $("#chat-drawer");
+  if (!drawer) return [];
+  return Array.from(drawer.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), '
+      + 'textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+  )).filter((element) => (
+    !element.closest(".hidden, [hidden]")
+      && (typeof element.getClientRects !== "function" || element.getClientRects().length > 0)
+  ));
+}
+
+function handleChatKeyboard(event) {
+  const drawer = $("#chat-drawer");
+  if (!drawer || drawer.classList.contains("hidden")) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeChat();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const focusable = chatFocusableElements();
+  if (!focusable.length) {
+    event.preventDefault();
+    drawer.focus();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const outside = !drawer.contains(document.activeElement);
+  if (event.shiftKey && (document.activeElement === first || outside)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (document.activeElement === last || outside)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function openChat() {
+  const drawer = $("#chat-drawer");
+  if (!drawer.classList.contains("hidden")) return;
+  chatReturnFocus = document.activeElement && document.activeElement !== document.body
+    ? document.activeElement
+    : $("#btn-chat");
+  drawer.classList.remove("hidden");
+  $("#chat-scrim").classList.remove("hidden");
+  $("#btn-chat").classList.add("active");
+  $("#btn-chat").setAttribute("aria-expanded", "true");
+  setChatBackgroundInert(true);
+  state.chat.unread = false;
+  state.chat.errorNotice = false;
+  updateChatIndicator();
+  updateUrl({ chat: "1" });
+  $("#chat-input").focus();
+  scrollChat(true);
+  refreshChatContext();
+  loadChatSuggestions();
+}
+
+function closeChat({ restoreFocus = true } = {}) {
+  if ($("#chat-drawer").classList.contains("hidden")) return;
+  $("#chat-drawer").classList.add("hidden");
+  $("#chat-scrim").classList.add("hidden");
+  $("#btn-chat").classList.remove("active");
+  $("#btn-chat").setAttribute("aria-expanded", "false");
+  setChatBackgroundInert(false);
+  updateChatIndicator();
+  updateUrl({ chat: null });
+  const returnTarget = chatReturnFocus && chatReturnFocus.isConnected
+    ? chatReturnFocus
+    : $("#btn-chat");
+  chatReturnFocus = null;
+  if (restoreFocus) returnTarget?.focus();
+}
+
+/* ---------- wiring ---------- */
+
+function bind() {
+  $("#brand-home").addEventListener("click", (event) => {
+    event.preventDefault();
+    goHome();
+  });
+  $("#mode-local").addEventListener("click", () => setMode("local"));
+  $("#mode-paid").addEventListener("click", () => setMode("paid"));
+  $("#btn-mode-setup").addEventListener("click", () => openSettings("paid"));
+  $("#backend").addEventListener("change", updateComposerHint);
+  $("#btn-generate").addEventListener("click", generate);
+  $("#btn-enhance").addEventListener("click", enhancePrompt);
+  $("#btn-cancel").addEventListener("click", cancelJob);
+  $("#btn-stop-decode").addEventListener("click", cancelJob);
+  $("#btn-retry-runtime-recovery").addEventListener(
+    "click",
+    retryRuntimeRecovery,
+  );
+  $("#btn-delete").addEventListener("click", () => { if (state.currentJob) jobAction(state.currentJob); });
+  $("#btn-copy-prompt").addEventListener("click", async () => {
+    if (!state.currentJob) return;
+    try {
+      await navigator.clipboard.writeText(state.currentJob.prompt || "");
+      toast("Prompt copied", "ok");
+    } catch (error) {
+      toast("Could not copy prompt", "error");
+    }
+  });
+  $("#btn-copy-negative").addEventListener("click", async () => {
+    const text = state.currentJob ? state.currentJob.negative || "" : "";
+    if (!text.trim()) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Negative prompt copied", "ok");
+    } catch (error) {
+      toast("Could not copy the negative prompt", "error");
+    }
+  });
+  $("#btn-reuse").addEventListener("click", reuseJob);
+  $("#job-status").addEventListener("click", openLatestJob);
+  $("#monitor-job-status").addEventListener("click", openLatestJob);
+  $("#btn-retry").addEventListener("click", retryJob);
+  $("#btn-open-folder").addEventListener("click", openResultFolder);
+  $("#btn-revise-submit").addEventListener("click", reviseImage);
+  $("#btn-describe-prompt").addEventListener("click", describeAsPrompt);
+  $("#btn-result-prev").addEventListener("click", () => navigateResult(-1));
+  $("#btn-result-next").addEventListener("click", () => navigateResult(1));
+  $("#btn-compare-parent").addEventListener("click", compareWithParent);
+  $("#btn-compare-reference").addEventListener("click", compareWithReference);
+  $("#btn-use-input").addEventListener("click", useAsInput);
+  $("#btn-upscale-2").addEventListener("click", () => upscale(2));
+  $("#btn-refresh").addEventListener("click", loadHistory);
+  $("#btn-history-prev").addEventListener("click", () => loadHistory(state.historyPage - 1));
+  $("#btn-history-next").addEventListener("click", () => loadHistory(state.historyPage + 1));
+  for (const tab of $$("[data-create-tab]")) {
+    tab.addEventListener("click", () => setCreateTab(tab.dataset.createTab));
+    tab.addEventListener("keydown", handleCreateTabKeydown);
+  }
+  $("#stack-toggle").addEventListener("click", toggleStack);
+  $("#btn-free-memory").addEventListener("click", freeMemory);
+  $("#btn-restart-loom").addEventListener("click", restartLoom);
+  $("#btn-stop-loom").addEventListener("click", stopLoom);
+  $("#comfy-svc").addEventListener("click", () => toggleService("comfy"));
+  $("#llm-svc").addEventListener("click", () => toggleService("llm"));
+  $("#profile").addEventListener("change", () => {
+    if (state.activeRecipeId && activeRecipe()?.profile !== $("#profile").value) {
+      state.activeRecipeId = null;
+    }
+    renderProfileFields();
+    renderRecipes();
+  });
+  document.addEventListener("click", (event) => {
+    for (const menu of $$(".recipe-menu[open]")) {
+      if (!menu.contains(event.target)) menu.open = false;
+    }
+  });
+  $("#lora-mode").addEventListener("change", async () => {
+    if ($("#lora-mode").value === "suggest") await refreshLoraSuggestions();
+    else { state.loraPicks = {}; state.loraReasons = {}; renderLoraPanel(); }
+  });
+  $("#advanced").addEventListener("toggle", () => {});
+
+  const dropzone = $("#dropzone");
+  const fileInput = $("#file-input");
+  dropzone.addEventListener("click", () => fileInput.click());
+  dropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); fileInput.click(); }
+  });
+  fileInput.addEventListener("change", () => {
+    uploadFiles(fileInput.files);
+    fileInput.value = "";
+  });
+  $("#input-preview").addEventListener("click", (event) => event.stopPropagation());
+  $("#input-preview").addEventListener("mousedown", (event) => event.stopPropagation());
+  for (const eventName of ["dragenter", "dragover"]) {
+    dropzone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+  }
+  for (const eventName of ["dragleave", "drop"]) {
+    dropzone.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      dropzone.classList.remove("dragover");
+    });
+  }
+  dropzone.addEventListener("drop", (event) => uploadFiles(event.dataTransfer.files));
+
+  $("#btn-settings").addEventListener("click", () => openSettings());
+  $("#theme-preference").addEventListener("change", (event) => {
+    setThemePreference(event.target);
+  });
+  window.addEventListener("kiyora:themechange", syncThemePreference);
+  syncThemePreference();
+  $("#paid-backend-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-probe]");
+    if (button) probePaidBackend(button.dataset.probe);
+  });
+  $("#view-create-btn").addEventListener("click", closeStudio);
+  $("#view-studio-btn").addEventListener("click", () => openStudio(window.STUDIO?.project?.id || null));
+  $("#btn-docs").addEventListener("click", () => openDocs());
+  $("#btn-reveal-outputs").addEventListener("click", revealOutputs);
+  $("#btn-close-docs").addEventListener("click", closeDocs);
+  for (const tab of $$("[data-docs-tab]")) {
+    tab.addEventListener("click", () => {
+      setDocsTab(tab.dataset.docsTab);
+      updateUrl({ panel: "docs", tab: tab.dataset.docsTab });
+    });
+  }
+  $("#docs-modal").addEventListener("click", (event) => {
+    if (event.target === $("#docs-modal")) closeDocs();
+  });
+  $("#btn-save-recipe").addEventListener("click", saveCurrentRecipe);
+  $("#btn-save-result-recipe").addEventListener("click", saveResultAsRecipe);
+  $("#btn-refresh-recipes").addEventListener("click", loadRecipes);
+  $("#btn-import-recipe").addEventListener("click", openRecipeImport);
+  $("#btn-close-recipe-import").addEventListener("click", closeRecipeImport);
+  $("#btn-cancel-recipe-import").addEventListener("click", closeRecipeImport);
+  $("#btn-submit-recipe-import").addEventListener("click", importRecipe);
+  $("#recipe-import-file").addEventListener("change", loadRecipeImportFile);
+  $("#recipe-import-json").addEventListener("input", () => {
+    setRecipeImportError("");
+    updateRecipeImportSummary();
+  });
+  $("#btn-recipe-import-example").addEventListener("click", () => {
+    $("#recipe-import-json").value = JSON.stringify(recipeImportExample(), null, 2);
+    setRecipeImportError("");
+    updateRecipeImportSummary();
+  });
+  $("#recipe-import-modal").addEventListener("click", (event) => {
+    if (event.target === $("#recipe-import-modal")) closeRecipeImport();
+  });
+  $("#recipe-form").addEventListener("submit", submitRecipeForm);
+  $("#btn-close-recipe-form").addEventListener("click", closeRecipeForm);
+  $("#btn-cancel-recipe-form").addEventListener("click", closeRecipeForm);
+  $("#recipe-form-modal").addEventListener("click", (event) => {
+    if (event.target === $("#recipe-form-modal")) closeRecipeForm();
+  });
+  $("#recipes-tray").addEventListener("toggle", () => {
+    if ($("#recipes-tray").open) loadRecipes();
+    else renderRecipes();
+  });
+  $("#btn-close-settings").addEventListener("click", closeSettings);
+  $("#btn-cancel-settings").addEventListener("click", closeSettings);
+  $("#btn-save-settings").addEventListener("click", saveSettings);
+  $("#btn-refresh-models").addEventListener("click", loadModels);
+  $("#btn-review-model-setup").addEventListener("click", reviewModelSetup);
+  $("#btn-confirm-model-setup").addEventListener("click", confirmModelSetup);
+  $("#btn-import-workflow").addEventListener("click", openWorkflowImport);
+  $("#btn-close-workflow-import").addEventListener(
+    "click",
+    closeWorkflowImport,
+  );
+  $("#btn-cancel-workflow-import").addEventListener(
+    "click",
+    closeWorkflowImport,
+  );
+  $("#btn-review-workflow-import").addEventListener(
+    "click",
+    reviewWorkflowImport,
+  );
+  $("#workflow-import-file").addEventListener("change", loadWorkflowImportFile);
+  $("#workflow-import-modal").addEventListener("click", (event) => {
+    if (event.target === $("#workflow-import-modal")) closeWorkflowImport();
+  });
+  for (const selector of [
+    "#workflow-import-json",
+    "#workflow-import-profile-id",
+    "#workflow-import-name",
+  ]) {
+    $(selector).addEventListener("input", workflowImportInputsChanged);
+  }
+  for (const selector of [
+    "#workflow-import-backend",
+    "#workflow-import-kind",
+  ]) {
+    $(selector).addEventListener("change", workflowImportInputsChanged);
+  }
+  $("#model-over-spec").addEventListener("change", () => {
+    state.modelManager.preview = null;
+    updateModelConfirm();
+  });
+  $("#btn-test-assistant").addEventListener("click", testAssistantProvider);
+  $("#assistant-provider").addEventListener("change", () => {
+    updateAssistantFields();
+    if ($("#assistant-provider").value !== "openai-compatible") {
+      $("#assistant-endpoint").value = "";
+      $("#assistant-api-key-env").value = "";
+    }
+    setAssistantStatus("Save and test after changing the provider.", "idle");
+  });
+  $("#nsfw-enabled").addEventListener("change", updateNsfwWarning);
+  $("#btn-test-discord").addEventListener("click", testDiscord);
+  $("#btn-test-telegram").addEventListener("click", testTelegram);
+  $("#btn-clear-discord").addEventListener("click", () => clearSetting("discord_webhook", "Discord webhook"));
+  $("#btn-clear-telegram").addEventListener("click", () => clearSetting("telegram_bot_token", "Telegram token"));
+  $("#settings-modal").addEventListener("click", (event) => {
+    if (event.target === $("#settings-modal")) closeSettings();
+  });
+
+  $("#prompt").addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") generate();
+  });
+
+  // Assistant
+  $("#btn-chat").addEventListener("click", () => {
+    if ($("#chat-drawer").classList.contains("hidden")) openChat();
+    else closeChat();
+  });
+  $("#chat-scrim").addEventListener("click", closeChat);
+  $("#btn-chat-close").addEventListener("click", closeChat);
+  document.addEventListener("keydown", handleChatKeyboard);
+  document.addEventListener("keydown", handleWorkflowImportKeyboard);
+  $("#btn-chat-send").addEventListener("click", sendChat);
+  $("#btn-chat-stop").addEventListener("click", stopChat);
+  $("#btn-chat-compact").addEventListener("click", compactChat);
+  $("#btn-chat-clear").addEventListener("click", clearChat);
+  $("#chat-model").addEventListener("change", () => {
+    state.chat.model = $("#chat-model").value;
+    localStorage.setItem(CHAT_MODEL_STORAGE, state.chat.model);
+    applySelectedModelCapabilities();
+    updateChatCapabilities();
+    updateChatMode();
+    refreshChatContext();
+  });
+  $("#btn-chat-screen").addEventListener("click", shareLoomView);
+  $("#btn-chat-attach-remove").addEventListener("click", clearAttachment);
+  $("#chat-attach-img").addEventListener("click", (event) => {
+    event.stopPropagation();
+    $("#chat-attach").classList.toggle("expanded");
+  });
+  $("#btn-chat-attach").addEventListener("click", () => $("#chat-file").click());
+  $("#chat-file").addEventListener("change", () => {
+    const file = $("#chat-file").files?.[0];
+    if (file) attachImageFile(file);
+    $("#chat-file").value = "";
+  });
+  $("#chat-input").addEventListener("paste", (event) => {
+    for (const item of event.clipboardData?.items || []) {
+      if (item.type && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          attachImageFile(file);
+          return;
+        }
+      }
+    }
+  });
+  $("#chat-log").addEventListener("click", (event) => {
+    const button = event.target.closest(".chat-copy");
+    if (!button) return;
+    const code = button.closest(".chat-code")?.querySelector("pre code");
+    if (code) copyToClipboard(code.textContent, button);
+  });
+  const drawer = $("#chat-drawer");
+  const hasFiles = (event) =>
+    Array.from(event.dataTransfer?.types || []).includes("Files");
+  for (const type of ["dragenter", "dragover"]) {
+    drawer.addEventListener(type, (event) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      drawer.classList.add("drag-over");
+    });
+  }
+  for (const type of ["dragleave", "dragend"]) {
+    drawer.addEventListener(type, () => drawer.classList.remove("drag-over"));
+  }
+  drawer.addEventListener("drop", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    drawer.classList.remove("drag-over");
+    const file = event.dataTransfer?.files?.[0];
+    if (file) attachImageFile(file);
+  });
+  $("#chat-admin").addEventListener("change", async () => {
+    state.chat.admin = $("#chat-admin").checked;
+    updateChatMode();
+    try {
+      const info = await api("/api/chat/mode", {
+        method: "POST",
+        json: { admin: state.chat.admin },
+      });
+      state.chat.admin = Boolean(info.admin);
+      updateChatMode();
+      refreshChatContext();
+    } catch (error) {
+      console.warn("chat mode save failed", error);
+    }
+  });
+  $("#chat-workspace").addEventListener("change", () => {
+    state.chat.workspace = $("#chat-workspace").checked;
+    localStorage.setItem(CHAT_WORKSPACE_STORAGE, state.chat.workspace ? "1" : "0");
+    updateChatMode();
+  });
+  $("#chat-suggest").addEventListener("click", (event) => {
+    const chip = event.target.closest("button[data-q]");
+    if (!chip) return;
+    $("#chat-input").value = chip.dataset.q;
+    $("#chat-input").focus();
+  });
+  renderChatSuggestions();
+  $("#chat-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      sendChat();
+    }
+  });
+  $("#revise-input").addEventListener("input", updateReviseButton);
+  $("#revise-profile").addEventListener("change", renderReviseRefs);
+  $("#btn-add-revise-ref").addEventListener("click", () => $("#revise-file-input").click());
+  $("#revise-file-input").addEventListener("change", () => {
+    addReviseRefs($("#revise-file-input").files);
+    $("#revise-file-input").value = "";
+  });
+  updateScopedLinks();
+}
+
+async function init() {
+  initToken();
+  initMode();
+  bind();
+  setCreateTab(state.createTab);
+  loadChat();
+  try {
+    await loadModes();
+    await loadProfiles();
+    consumeGalleryReference();
+    await loadRecipes();
+    await loadBackends();
+    await loadSettings();
+    await Promise.all([loadHistory(0), loadMetrics(), checkHealth(), loadChatStatus()]);
+    renderRecipes();
+    await applyDeepLink();
+    syncViewSwitch();
+  } catch (error) {
+    toast("Startup error: " + error.message, "error");
+  }
+  setInterval(checkHealth, 6000);
+  setInterval(loadMetrics, 15000);
+  setInterval(refreshResources, 5000);
+  setInterval(() => {
+    if (!state.currentJob || isTerminal(state.currentJob.status)) loadHistory();
+  }, 20000);
+}
+
+document.addEventListener("DOMContentLoaded", init);

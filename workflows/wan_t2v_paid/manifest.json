@@ -1,0 +1,318 @@
+{
+  "id": "wan_t2v_paid",
+  "name": "Wan 2.2 14B",
+  "category": "Video",
+  "description": "Wan 2.2 A14B · text-to-video · 16 fps",
+  "kind": "video",
+  "order": 130,
+  "enabled": true,
+  "notes": "High/low-noise pair with split steps; 24 GB for 480–640p, 48 GB for 720p.",
+  "params": {
+    "prompt": {
+      "node": "89",
+      "input": "text"
+    },
+    "negative": {
+      "node": "72",
+      "input": "text"
+    },
+    "width": {
+      "node": "74",
+      "input": "width"
+    },
+    "height": {
+      "node": "74",
+      "input": "height"
+    },
+    "length": {
+      "node": "74",
+      "input": "length"
+    },
+    "seed": {
+      "node": "81",
+      "input": "noise_seed"
+    },
+    "cfg": [
+      {
+        "node": "81",
+        "input": "cfg"
+      },
+      {
+        "node": "78",
+        "input": "cfg"
+      }
+    ],
+    "filename_prefix": {
+      "node": "115",
+      "input": "filename_prefix"
+    },
+    "unet_high": {
+      "node": "75",
+      "input": "unet_name"
+    },
+    "unet_low": {
+      "node": "76",
+      "input": "unet_name"
+    },
+    "clip_name": {
+      "node": "71",
+      "input": "clip_name"
+    },
+    "vae_name": {
+      "node": "73",
+      "input": "vae_name"
+    }
+  },
+  "derived": {
+    "steps": [
+      {
+        "node": "81",
+        "input": "steps"
+      },
+      {
+        "node": "81",
+        "input": "end_at_step",
+        "div": 2
+      },
+      {
+        "node": "78",
+        "input": "steps"
+      },
+      {
+        "node": "78",
+        "input": "start_at_step",
+        "div": 2
+      },
+      {
+        "node": "78",
+        "input": "end_at_step"
+      }
+    ]
+  },
+  "defaults": {
+    "steps": 20,
+    "cfg": 3.5,
+    "width": 848,
+    "height": 480,
+    "length": 25,
+    "unet_high": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+    "unet_low": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+    "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae_name": "wan_2.1_vae.safetensors"
+  },
+  "fields": [
+    {
+      "key": "width",
+      "label": "Width",
+      "type": "int",
+      "default": 848,
+      "min": 256,
+      "max": 1280,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "type": "int",
+      "default": 480,
+      "min": 256,
+      "max": 1280,
+      "step": 16
+    },
+    {
+      "key": "length",
+      "label": "Frames",
+      "type": "int",
+      "default": 25,
+      "min": 25,
+      "max": 161,
+      "step": 4,
+      "advanced": true
+    },
+    {
+      "key": "steps",
+      "label": "Steps (split across both samplers)",
+      "type": "int",
+      "default": 20,
+      "min": 4,
+      "max": 30,
+      "advanced": true
+    },
+    {
+      "key": "cfg",
+      "label": "CFG",
+      "type": "float",
+      "default": 3.5,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    },
+    {
+      "key": "unet_high",
+      "label": "High-noise weights",
+      "type": "text",
+      "default": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+      "help": "Filename in the paid host's diffusion_models folder.",
+      "allow_empty": false
+    },
+    {
+      "key": "unet_low",
+      "label": "Low-noise weights",
+      "type": "text",
+      "default": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+      "help": "Filename in the paid host's diffusion_models folder.",
+      "allow_empty": false
+    },
+    {
+      "key": "clip_name",
+      "label": "Text encoder",
+      "type": "text",
+      "default": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "help": "Filename in the paid host's text_encoders folder.",
+      "allow_empty": false
+    },
+    {
+      "key": "vae_name",
+      "label": "VAE",
+      "type": "text",
+      "default": "wan_2.1_vae.safetensors",
+      "help": "Wan 2.1 VAE, as used by the A14B models.",
+      "allow_empty": false
+    }
+  ],
+  "estimate_usd": 0.6,
+  "max_usd": 1.0,
+  "tier": "paid",
+  "default_backend": "paid-gpu",
+  "nsfw_allowed": true,
+  "presets": {
+    "quality": {
+      "label": "Quality",
+      "default": "draft",
+      "options": {
+        "draft": {
+          "label": "Draft \u00b7 480p \u00b7 1.5 s",
+          "size": 640,
+          "params": {
+            "steps": 20,
+            "length": 25
+          }
+        },
+        "standard": {
+          "label": "Standard \u00b7 720p \u00b7 3 s",
+          "size": 960,
+          "params": {
+            "steps": 20,
+            "length": 49
+          }
+        },
+        "final": {
+          "label": "Final \u00b7 720p \u00b7 5 s",
+          "size": 960,
+          "params": {
+            "steps": 20,
+            "length": 81
+          }
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    },
+    "aspect": {
+      "label": "Aspect",
+      "default": "16:9",
+      "options": {
+        "16:9": {
+          "label": "Landscape 16:9",
+          "ratio": [
+            16,
+            9
+          ]
+        },
+        "9:16": {
+          "label": "Portrait 9:16",
+          "ratio": [
+            9,
+            16
+          ]
+        },
+        "4:3": {
+          "label": "Landscape 4:3",
+          "ratio": [
+            4,
+            3
+          ]
+        },
+        "3:4": {
+          "label": "Portrait 3:4",
+          "ratio": [
+            3,
+            4
+          ]
+        },
+        "1:1": {
+          "label": "Square 1:1",
+          "ratio": [
+            1,
+            1
+          ]
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    },
+    "creativity": {
+      "label": "Creativity",
+      "default": "balanced",
+      "options": {
+        "faithful": {
+          "label": "Faithful",
+          "params": {
+            "cfg": 2.5
+          }
+        },
+        "balanced": {
+          "label": "Balanced",
+          "params": {
+            "cfg": 3.5
+          }
+        },
+        "adventurous": {
+          "label": "Adventurous",
+          "params": {
+            "cfg": 5.0
+          }
+        }
+      }
+    },
+    "grid": {
+      "step": 16,
+      "min": 256,
+      "max": 1280
+    }
+  },
+  "lora_base": [
+    {
+      "node": "75",
+      "model_out": 0
+    },
+    {
+      "node": "76",
+      "model_out": 0
+    }
+  ]
+}

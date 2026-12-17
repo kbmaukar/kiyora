@@ -1,0 +1,135 @@
+{
+  "contract": "kiyora-comfy-runtime-plan-v1",
+  "runtime_id": "macos-arm64-mps",
+  "states": [
+    "provisionable",
+    "verified_mps",
+    "blocked"
+  ],
+  "pins": {
+    "comfyui": {
+      "repository": "https://github.com/comfyanonymous/ComfyUI.git",
+      "revision": "d01a94788a03b30ee1772a764e438686dcdc0408"
+    },
+    "stock_custom_nodes_only": true,
+    "python": "3.12",
+    "macos_minimum": "14.0",
+    "source_documents": [
+      "https://developer.apple.com/metal/pytorch/",
+      "https://docs.comfy.org/installation/manual_install",
+      "https://raw.githubusercontent.com/comfyanonymous/ComfyUI/d01a94788a03b30ee1772a764e438686dcdc0408/requirements.txt"
+    ],
+    "native_wheels": [
+      {
+        "name": "torch",
+        "version": "2.11.0",
+        "python": "cp312",
+        "platform": "macosx_11_0_arm64",
+        "url": "https://files.pythonhosted.org/packages/6f/8b/69e3008d78e5cee2b30183340cc425081b78afc5eff3d080daab0adda9aa/torch-2.11.0-cp312-cp312-macosx_11_0_arm64.whl",
+        "sha256": "4b5866312ee6e52ea625cd211dcb97d6a2cdc1131a5f15cc0d87eec948f6dd34"
+      },
+      {
+        "name": "torchvision",
+        "version": "0.26.0",
+        "python": "cp312",
+        "platform": "macosx_11_0_arm64",
+        "url": "https://files.pythonhosted.org/packages/ae/e7/56b47cc3b132aea90ccce22bcb8975dec688b002150012acc842846039d0/torchvision-0.26.0-cp312-cp312-macosx_11_0_arm64.whl",
+        "sha256": "c409e1c3fdebec7a3834465086dbda8bf7680eff79abf7fd2f10c6b59520a7a4"
+      },
+      {
+        "name": "torchaudio",
+        "version": "2.11.0",
+        "python": "cp312",
+        "platform": "macosx_11_0_arm64",
+        "url": "https://files.pythonhosted.org/packages/f1/b1/77658817acacd01a72b714440c62f419efc4d90170e704e8e7a2c0918988/torchaudio-2.11.0-cp312-cp312-macosx_11_0_arm64.whl",
+        "sha256": "a1cf1acc883bee9cb906a933572fed6a8a933f86ef34e9ea7d803f72317e8c1b"
+      }
+    ]
+  },
+  "assumptions": [
+    "CPython 3.12 native arm64 provides compatible pinned PyTorch wheels.",
+    "Stable PyTorch 2.11.0 MPS is the reviewed Apple guidance baseline.",
+    "No custom nodes are needed for the native managed runtime lane.",
+    "Actual MPS availability and endpoint readiness require runtime probes.",
+    "Live image generation and memory fit remain UNRUN in this offline slice."
+  ],
+  "handoff": {
+    "owner": "T030A",
+    "fixture_scope": "tested serialization subsets of actual ComfyRuntimeManager.plan() and runtime_status() as_dict() output",
+    "contract": "plan() performs no writes and can return provisionable before torch exists; runtime_status() returns verified_mps only after a native managed-interpreter MPS tensor probe, managed-process ownership, endpoint readiness and ComfyUI MPS device evidence.",
+    "does_not_claim": [
+      "CPU fallback",
+      "same-ID model availability",
+      "GPU fit from host facts",
+      "external renderer ownership",
+      "successful endpoint from MPS probe alone"
+    ]
+  },
+  "serialized_subsets": {
+    "plan_provisionable": {
+      "contract": "kiyora-comfy-runtime-plan-v1",
+      "runtime_id": "macos-arm64-mps",
+      "state": "provisionable",
+      "preflight": {
+        "ok": true
+      },
+      "actions": [
+        "install_managed"
+      ],
+      "existing_runtime": null
+    },
+    "plan_reuse_managed": {
+      "contract": "kiyora-comfy-runtime-plan-v1",
+      "runtime_id": "macos-arm64-mps",
+      "state": "provisionable",
+      "actions": [
+        "reuse_managed"
+      ]
+    },
+    "plan_start_managed": {
+      "contract": "kiyora-comfy-runtime-plan-v1",
+      "runtime_id": "macos-arm64-mps",
+      "state": "provisionable",
+      "actions": [
+        "start_managed"
+      ]
+    },
+    "status_verified_mps": {
+      "contract": "kiyora-comfy-runtime-plan-v1",
+      "runtime_id": "macos-arm64-mps",
+      "state": "verified_mps",
+      "kind": "managed",
+      "endpoint": {
+        "ready": true
+      },
+      "mps": {
+        "probe": "verified",
+        "available": true,
+        "built": true,
+        "native_arm64": true,
+        "device": "mps:0",
+        "torch_version": "2.11.0",
+        "python_version": "3.12"
+      },
+      "completion_ready": true,
+      "reasons": []
+    },
+    "status_blocked_renderer_cpu": {
+      "contract": "kiyora-comfy-runtime-plan-v1",
+      "runtime_id": "macos-arm64-mps",
+      "state": "blocked",
+      "kind": "managed",
+      "endpoint": {
+        "ready": true
+      },
+      "mps": {
+        "probe": "verified",
+        "device": "mps:0"
+      },
+      "completion_ready": false,
+      "reason_codes": [
+        "mps_renderer_device_mismatch"
+      ]
+    }
+  }
+}
