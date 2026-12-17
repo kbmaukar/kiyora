@@ -85,39 +85,40 @@ histories never mix. With no enabled remote backend (the shipped Vast stub is
 disabled), Paid stays disabled and **Set up Paid** opens Settings → Paid. Adding
 a backend to `backends.json` requires a Loom restart before the switch enables.
 
-`loom start` starts **Loom itself only**. Use `loom up` if you want Loom plus
-ComfyUI and the LLM from one command.
+`kiyora start` starts the UI only. Use `kiyora up` when ComfyUI and LLM start
+commands are configured.
+
+### First-time install (one command)
+
+Linux, macOS, or WSL: install for the current user under XDG data, with no
+sudo and no system packages:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf \
+  https://raw.githubusercontent.com/variable-hq/kiyora/main/install.sh | sh
+```
+
+The installer creates an isolated venv under `${XDG_DATA_HOME:-~/.local/share}/kiyora`,
+links `kiyora` into `~/.local/bin`, and prints the PATH line if needed. Append
+`--start` to launch the UI immediately:
+
+```bash
+curl --proto '=https' --tlsv1.2 -LsSf \
+  https://raw.githubusercontent.com/variable-hq/kiyora/main/install.sh | sh -s -- --start
+```
 
 ### First run
 
-1. Run `loom start`; it opens <http://127.0.0.1:7860> in your browser.
-2. Open **Settings → Services** and click the power toggle. The first ComfyUI
-   start is the slow one (~10–40 s).
-3. Pick a profile, type a prompt, press **Generate** (or `Ctrl/Cmd+Enter`).
-4. Profiles whose models are missing show as `unavailable` and explain why.
+1. Run `kiyora start`; the UI is at <http://127.0.0.1:7860>.
+2. Review and install a fitting public starter with `kiyora setup --plan`, then
+   confirm with `kiyora setup --variant <variant-id>`.
+3. Configure ComfyUI/LLM commands or endpoints in `kiyora.toml` or via
+   `KIYORA_COMFY_COMMAND`, `KIYORA_LLM_COMMAND`, `KIYORA_COMFY_URL`,
+   `KIYORA_LLM_URL`, then use `kiyora up` or an already-running ComfyUI.
+4. Pick an available profile, type a prompt, and press **Generate**
+   (`Ctrl/Cmd+Enter`). Missing models show which files are required.
 
-### Run without the launcher
-
-```bash
-kiyora start --no-browser
-```
-
-### First-time install
-
-Install Kiyora from a wheel or this checkout. The UI and packaged browser assets
-do not depend on the old personal launcher, nginx, or model/service scripts.
-
-```bash
-python -m venv .venv
-.venv/bin/pip install 'kiyora[postprocess]'  # omit the extra unless needed
-kiyora start
-```
-
-Editable development remains available with `pip install -e '.[dev]'`.
-External ComfyUI/LLM start commands can be set with
-`KIYORA_COMFY_COMMAND` and `KIYORA_LLM_COMMAND` (or TOML
-`[comfyui].command` / `[llm].command`). Setup and model installation are not
-exposed by this checkpoint.
+Editable development remains available with `uv pip install --python .venv/bin/python -e '.[dev]'`.
 
 ---
 
