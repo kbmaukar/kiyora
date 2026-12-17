@@ -905,6 +905,7 @@ class ChatManager:
             emitted_session = session_id
             seen_parts: set[str] = set()
             text_parts: list[str] = []
+            reported_error = False
             tokens: dict = {}
             cost = 0.0
             timed_out = False
@@ -967,6 +968,7 @@ class ChatManager:
                     tokens = part.get("tokens") or tokens
                     cost += float(part.get("cost") or 0)
                 elif event_type == "error":
+                    reported_error = True
                     yield {
                         "type": "error",
                         "error": _short_error(event.get("error") or part or event),
@@ -984,19 +986,21 @@ class ChatManager:
                     "request_id": handle,
                 }
             elif process.returncode not in (0, None) and not text_parts:
-                detail = "\n".join(stderr_chunks[-6:]).strip()
-                yield {
-                    "type": "error",
-                    "error": f"opencode exited with {process.returncode}"
-                    + (f": {detail}" if detail else ""),
-                }
+                if not reported_error:
+                    detail = "\n".join(stderr_chunks[-6:]).strip()
+                    yield {
+                        "type": "error",
+                        "error": f"opencode exited with {process.returncode}"
+                        + (f": {detail}" if detail else ""),
+                    }
             elif not text_parts:
-                detail = "\n".join(stderr_chunks[-6:]).strip()
-                yield {
-                    "type": "error",
-                    "error": "the assistant returned no text"
-                    + (f": {detail}" if detail else ""),
-                }
+                if not reported_error:
+                    detail = "\n".join(stderr_chunks[-6:]).strip()
+                    yield {
+                        "type": "error",
+                        "error": "the assistant returned no text"
+                        + (f": {detail}" if detail else ""),
+                    }
             else:
                 # input + cache.read matches the session endpoint's measured
                 # value and avoids another CLI round trip on every reply.

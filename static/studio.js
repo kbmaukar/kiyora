@@ -1087,14 +1087,10 @@ function renderStudioDraft({ preserveEditor = false } = {}) {
   select.innerHTML = "";
   const candidates = state.profiles.filter(
     (profile) => profile.kind === target && !profile.utility &&
-      profile.available && profile.max_inputs === 0,
+      profile.available && profile.max_inputs === 0 &&
+      (typeof profileModeAvailable !== "function" || profileModeAvailable(profile)),
   );
-  for (const profile of candidates) {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    option.textContent = profile.name;
-    select.appendChild(option);
-  }
+  appendProfileOptions(select, candidates, { withTier: false, hideT2V: false });
   if (candidates.some((profile) => profile.id === current)) select.value = current;
   renderStudioContinueMode(project);
 }
@@ -1314,14 +1310,10 @@ function renderStudioInspector({ preserveEditor = false } = {}) {
   const candidates = state.profiles.filter(
     (profile) => profile.kind === target && !profile.utility && profile.available &&
       (profile.max_inputs === 0 || !anchor.upload_id ||
-        profile.requires_input === anchorKind),
+        profile.requires_input === anchorKind) &&
+      (typeof profileModeAvailable !== "function" || profileModeAvailable(profile)),
   );
-  for (const profile of candidates) {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    option.textContent = profile.name;
-    profileSelect.appendChild(option);
-  }
+  appendProfileOptions(profileSelect, candidates, { withTier: false });
   const settings = STUDIO.project?.settings || {};
   const storedProfile = STUDIO.itemProfiles[item.id];
   let preferred = storedProfile;

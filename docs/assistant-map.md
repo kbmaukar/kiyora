@@ -190,7 +190,7 @@ load and the address bar stays in sync as panels open:
 - `/?mode=paid` — switch the studio to the Paid scope (Local is the default).
 - `/?mode=paid&job=<job_id>` — open a job and switch to its scope.
 
-- `/?panel=settings` — Settings; add `&tab=services|content|paid|notifications`
+- `/?panel=settings` — Settings; add `&tab=services|models|assistant|paid` (legacy `content`, `notifications`, `workflows` and `policy` map into Services)
   to scroll to that section.
 - `/?view=studio&project=<id>` — open a Studio project (omit `project` to open
   the most recent one). `&item=<id>` selects an item.

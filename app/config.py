@@ -480,7 +480,7 @@ TITLE_LLM = _boolean(
 )
 
 APP_NAME = "Kiyora"
-VERSION = "0.1.0"
+VERSION = "1.0.0"
 OUTPUT_PREFIX = "kiyora"
 
 

@@ -1,6 +1,7 @@
 /* Kiyora frontend — vanilla JS, no build step. */
 const state = {
   mode: "local",
+  explicitMode: false,
   modes: { local: true, paid: false, paid_backends: [] },
   modeSwitching: 0,
   profiles: [],
@@ -29,13 +30,14 @@ const state = {
   recipes: [],
   activeRecipeId: null,
   recipeFormSubmit: null,
-  createTab: "history",
+  createTab: "metrics",
   uploads: [],
   expectedRefs: [],
   currentJob: null,
   historyJobs: [],
   historyPage: 0,
   historyTotal: 0,
+  historyPageSize: 5,
   latestJobId: null,
   latestJob: null,
   latestStatus: "idle",
@@ -89,10 +91,14 @@ const state = {
     active: null,
     unread: false,
     errorNotice: false,
+    statusLoaded: false,
   },
 };
 
-const HISTORY_PAGE_SIZE = 12;
+const HISTORY_PAGE_SIZES = [5, 10, 15];
+const HISTORY_PAGE_SIZE = 5;
+const HISTORY_PAGE_STORAGE = "kiyora_history_page_size";
+const PROFILE_STORAGE = "kiyora_profile";
 const MODE_STORAGE = "loom_mode";
 const GALLERY_HANDOFF_KEY = "kiyora_gallery_reference";
 const RESOURCE_STALE_MS = 10000;
@@ -187,6 +193,18 @@ function setStatusLabel(element, status, label) {
   element.replaceChildren(statusIcon(status), text);
 }
 
+function hoverTip(status, message, { tone = "warn" } = {}) {
+  const wrap = document.createElement("span");
+  wrap.className = "hover-tip" + (tone === "error" ? " hover-tip-danger" : "");
+  wrap.dataset.tooltip = message;
+  wrap.setAttribute("data-tooltip", message);
+  wrap.setAttribute("aria-label", message);
+  wrap.setAttribute("role", "img");
+  wrap.setAttribute("tabindex", "0");
+  wrap.appendChild(statusIcon(status));
+  return wrap;
+}
+
 function uiIcon(name, className = "ui-icon") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.classList.add(className);
@@ -244,8 +262,23 @@ function initMode() {
   const params = new URLSearchParams(location.search);
   const param = params.get("mode");
   const saved = localStorage.getItem(MODE_STORAGE);
-  const wanted = param === "paid" || param === "local" ? param : saved;
+  const explicit = param === "paid" || param === "local";
+  const wanted = explicit ? param : saved;
+  state.explicitMode = explicit;
   state.mode = wanted === "paid" ? "paid" : "local";
+}
+
+function profileScope(profile) {
+  if (!profile) return "local";
+  const modes = Array.isArray(profile.modes) ? profile.modes : [];
+  if (modes.length && !modes.includes("local") && modes.includes("paid")) {
+    return "paid";
+  }
+  return profile.tier === "paid" ? "paid" : "local";
+}
+
+function profileModeAvailable(profile) {
+  return profileScope(profile) !== "paid" || Boolean(state.modes?.paid);
 }
 
 function scopedPath(path, mode = state.mode) {
@@ -276,6 +309,14 @@ function renderSettingsSections() {
   // The Paid block is global: budget, backend health and the confirm setting
   // stay reachable from Local, and the setup CTA can explain backends.json.
   for (const el of $$(".settings-paid")) el.classList.remove("hidden");
+}
+
+function setThemeMenuOpen(open) {
+  const pop = $("#theme-menu-pop");
+  const button = $("#btn-theme");
+  if (!pop || !button) return;
+  pop.classList.toggle("hidden", !open);
+  button.setAttribute("aria-expanded", String(Boolean(open)));
 }
 
 function syncThemePreference() {
@@ -776,28 +817,7 @@ function formatBytes(value) {
 }
 
 function renderModeSwitch() {
-  const paidAvailable = Boolean(state.modes.paid);
   document.body.dataset.mode = state.mode;
-  const local = $("#mode-local");
-  const paid = $("#mode-paid");
-  if (local) {
-    local.classList.toggle("active", state.mode === "local");
-    local.setAttribute("aria-pressed", String(state.mode === "local"));
-  }
-  if (paid) {
-    paid.classList.toggle("active", state.mode === "paid");
-    paid.setAttribute("aria-pressed", String(state.mode === "paid"));
-    paid.disabled = !paidAvailable;
-    paid.title = paidAvailable
-      ? "Paid — remote GPU runs; metered backends draw from your pool"
-      : "No paid backend is enabled. Turn on paid-gpu in backends.json, then restart Kiyora.";
-  }
-  const setup = $("#btn-mode-setup");
-  if (setup) setup.classList.toggle("hidden", paidAvailable || state.mode === "paid");
-  const resources = document.querySelector(".metrics-subhead");
-  if (resources) {
-    resources.textContent = state.mode === "paid" ? "Resources · local" : "Resources";
-  }
   renderSettingsSections();
   updateScopedLinks();
   updateComposerHint();
@@ -820,6 +840,49 @@ async function loadModes() {
   }
   renderModeSwitch();
   updateUrl({ mode: state.mode });
+}
+
+function updateProfileMode(profile, { persist = true } = {}) {
+  const next = profileScope(profile);
+  if (next === state.mode) return false;
+  state.mode = next;
+  if (persist) localStorage.setItem(MODE_STORAGE, next);
+  renderModeSwitch();
+  applyScopeBackends();
+  updateUrl({ mode: next });
+  return true;
+}
+
+function selectProfileForMode(mode) {
+  const candidates = (state.profiles || []).filter(
+    (profile) => profile.available && profileScope(profile) === mode && !isT2VProfile(profile),
+  );
+  const preferred = candidates.find((profile) => profile.kind === "image")
+    || candidates[0]
+    || null;
+  const select = $("#profile");
+  if (!preferred || !select) return false;
+  select.value = preferred.id;
+  localStorage.setItem(PROFILE_STORAGE, preferred.id);
+  renderProfileFields();
+  if (state.activeRecipeId && activeRecipe()?.profile !== select.value) {
+    state.activeRecipeId = null;
+    renderRecipes();
+  }
+  return true;
+}
+
+async function refreshScopeData() {
+  state.modeSwitching += 1;
+  try {
+    await loadBackends(false);
+    await Promise.all([loadHistory(0), loadMetrics(), refreshPaidStatus()]);
+    checkHealth();
+  } catch (error) {
+    toast("Could not refresh scope: " + error.message, "error");
+  } finally {
+    state.modeSwitching -= 1;
+  }
 }
 
 async function setMode(next, { reload = true, keepJob = false, announce = true } = {}) {
@@ -845,7 +908,10 @@ async function setMode(next, { reload = true, keepJob = false, announce = true }
   if (!reload) return;
   state.modeSwitching += 1;
   try {
-    await loadProfiles();
+    const current = selectedProfile();
+    if (!current || profileScope(current) !== value) {
+      selectProfileForMode(value);
+    }
     await loadBackends(false);
     await Promise.all([loadHistory(0), loadMetrics(), refreshPaidStatus()]);
     checkHealth();
@@ -1022,6 +1088,12 @@ async function loadBackends(probe = true) {
 /* ---------- profiles ---------- */
 
 const PROFILE_GROUPS = ["Image", "Edit", "Video", "Utility"];
+const PAID_PROFILE_GROUP_LABELS = {
+  Image: "Image · Paid",
+  Edit: "Edit · Paid",
+  Video: "Video · Paid",
+  Utility: "Utility · Paid",
+};
 
 // Model filenames are only meaningful to someone swapping weights on a remote
 // host, so they hide behind a Default/Custom switch instead of sitting in the
@@ -1039,23 +1111,61 @@ function profileGroup(profile) {
   return "Image";
 }
 
-function appendProfileOptions(select, profiles, { withTier = true } = {}) {
-  const groups = new Map(PROFILE_GROUPS.map((label) => [label, []]));
-  for (const profile of profiles) {
-    const group = profileGroup(profile);
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push(profile);
+function isT2VProfile(profile) {
+  const id = String(profile?.id || "");
+  const name = String(profile?.name || "");
+  return /(^|[_-])t2v([_-]|$)/i.test(id) || /\bT2V\b/i.test(name);
+}
+
+function profileOptionName(profile) {
+  let label = String(profile?.name || profile?.id || "");
+  if (profileGroup(profile) === "Edit") {
+    label = label.replace(/\s*\(Edit\)\s*/gi, " ").trim();
   }
-  for (const [label, items] of groups) {
+  label = label.replace(/\bI2V\b/gi, "Image to Video");
+  label = label.replace(/\(Image to Video Fast\)/gi, "(Image to Video · Fast)");
+  return label;
+}
+
+function appendProfileOptions(select, profiles, { withTier = true, hideT2V = true } = {}) {
+  const localBuckets = new Map(PROFILE_GROUPS.map((label) => [label, []]));
+  const paidBuckets = new Map(PROFILE_GROUPS.map((label) => [label, []]));
+  for (const profile of profiles) {
+    if (hideT2V && isT2VProfile(profile)) continue;
+    const group = profileGroup(profile);
+    const bucket = profileScope(profile) === "paid" ? paidBuckets : localBuckets;
+    if (!bucket.has(group)) bucket.set(group, []);
+    bucket.get(group).push(profile);
+  }
+  for (const [label, items] of localBuckets) {
     if (!items.length) continue;
     const optgroup = document.createElement("optgroup");
     optgroup.label = label;
     for (const profile of items) {
       const option = document.createElement("option");
       option.value = profile.id;
+      const unavailable = !profile.available;
       const paid = withTier && profile.tier === "paid" ? " · paid" : "";
-      option.textContent = profile.name + paid + (profile.available ? "" : " · unavailable");
-      option.disabled = !profile.available;
+      option.textContent = profileOptionName(profile) + paid + (unavailable ? " · unavailable" : "");
+      option.disabled = unavailable;
+      optgroup.appendChild(option);
+    }
+    select.appendChild(optgroup);
+  }
+  for (const [label, items] of paidBuckets) {
+    if (!items.length) continue;
+    const optgroup = document.createElement("optgroup");
+    optgroup.label = PAID_PROFILE_GROUP_LABELS[label] || `${label} · Paid`;
+    for (const profile of items) {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      const unavailable = !profile.available;
+      const noPaidBackend = !state.modes?.paid;
+      let suffix = "";
+      if (unavailable) suffix = " · unavailable";
+      else if (noPaidBackend) suffix = " · no paid backend";
+      option.textContent = profileOptionName(profile) + suffix;
+      option.disabled = unavailable || noPaidBackend;
       optgroup.appendChild(option);
     }
     select.appendChild(optgroup);
@@ -1063,8 +1173,8 @@ function appendProfileOptions(select, profiles, { withTier = true } = {}) {
 }
 
 async function loadProfiles() {
-  // Fetch both scopes: the active list drives the composer, while the merged
-  // list keeps global pickers (Telegram intake, recipes) complete.
+  // Fetch both scopes so the unified profile picker can show local models
+  // first and the paid sections beneath them.
   const [local, paid] = await Promise.all([
     api("/api/profiles?mode=local"),
     api("/api/profiles?mode=paid"),
@@ -1078,26 +1188,44 @@ async function loadProfiles() {
     if (!merged.has(profile.id)) merged.set(profile.id, profile);
   }
   state.allProfiles = Array.from(merged.values());
-  state.profiles = state.profileCache[state.mode] || [];
+  state.profiles = state.allProfiles;
   const select = $("#profile");
+  const previous = (select.value || localStorage.getItem(PROFILE_STORAGE) || "").trim();
+  const explicitMode = Boolean(state.explicitMode);
   select.innerHTML = "";
   $("#btn-generate").disabled = false;
   if (!state.profiles.length) {
     const opt = document.createElement("option");
-    opt.textContent = "No " + modeLabel(state.mode).toLowerCase() + " profiles found";
+    opt.textContent = "No profiles found";
     select.appendChild(opt);
     $("#btn-generate").disabled = true;
     renderProfileFields();
     populateTelegramProfiles();
     return;
   }
-  appendProfileOptions(select, state.profiles, { withTier: state.mode !== "paid" });
-  // Price order puts the 4-step video drafts first; keep a still as the default
-  // selection, matching the Local scope where sdxl_fast leads.
-  const preferred =
-    state.profiles.find((p) => p.available && p.kind === "image") ||
-    state.profiles.find((p) => p.available);
+  appendProfileOptions(select, state.profiles, { withTier: true });
+  const usable = state.profiles.filter(
+    (profile) => profile.available && profileModeAvailable(profile) && !isT2VProfile(profile),
+  );
+  let preferred = !explicitMode
+    ? (usable.find((profile) => profile.id === previous) || null)
+    : (usable.find(
+        (profile) => profile.id === previous && profileScope(profile) === state.mode,
+      ) || null);
+  if (!preferred && state.mode === "paid") {
+    preferred = usable.find((profile) => profileScope(profile) === "paid" && profile.kind === "image")
+      || usable.find((profile) => profileScope(profile) === "paid")
+      || null;
+  }
+  if (!preferred) {
+    preferred = usable.find((profile) => profileScope(profile) === "local" && profile.kind === "image")
+      || usable.find((profile) => profileScope(profile) === "local")
+      || usable[0]
+      || null;
+  }
   select.value = preferred ? preferred.id : state.profiles[0].id;
+  localStorage.setItem(PROFILE_STORAGE, select.value);
+  updateProfileMode(selectedProfile(), { persist: true });
   if (state.activeRecipeId && activeRecipe()?.profile !== select.value) {
     state.activeRecipeId = null;
     renderRecipes();
@@ -1820,11 +1948,14 @@ function maybeAutoProfile(kind) {
   const preferred = preferredEditProfile(kind);
   if (preferred) {
     $("#profile").value = preferred.id;
+    localStorage.setItem(PROFILE_STORAGE, preferred.id);
+    const changed = updateProfileMode(selectedProfile());
     if (state.activeRecipeId && activeRecipe()?.profile !== preferred.id) {
       state.activeRecipeId = null;
       renderRecipes();
     }
     renderProfileFields();
+    if (changed) refreshScopeData();
   }
 }
 
@@ -1890,6 +2021,14 @@ function consumeGalleryReference() {
     return;
   }
   $("#profile").value = profile.id;
+  try {
+    localStorage.setItem(PROFILE_STORAGE, profile.id);
+  } catch (error) {
+    /* A restricted preview may block storage; selection still applies. */
+  }
+  const changed = typeof updateProfileMode === "function"
+    ? updateProfileMode(selectedProfile())
+    : false;
   if (state.activeRecipeId && activeRecipe()?.profile !== profile.id) {
     state.activeRecipeId = null;
     renderRecipes();
@@ -1897,6 +2036,7 @@ function consumeGalleryReference() {
   state.uploads = [...base, upload].slice(0, max);
   renderProfileFields();
   renderPreview();
+  if (changed && typeof refreshScopeData === "function") refreshScopeData();
   toast(
     `${upload.original_name || kind} attached as Ref ${state.uploads.length}. ` +
       "Review the prompt, then Generate.",
@@ -2532,7 +2672,9 @@ function handleCreateTabKeydown(event) {
 async function loadHistory(page = state.historyPage) {
   const mode = state.mode;
   try {
-    const size = HISTORY_PAGE_SIZE;
+    const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
+      ? Number(state.historyPageSize)
+      : HISTORY_PAGE_SIZE;
     const wanted = Math.max(0, Number(page) || 0);
     const data = await api(scopedPath(`/api/jobs?limit=${size}&offset=${wanted * size}`, mode));
     if (mode !== state.mode) return;
@@ -2641,11 +2783,14 @@ async function loadHistory(page = state.historyPage) {
 function renderHistoryPager() {
   const pager = $("#history-pager");
   if (!pager) return;
-  const pages = Math.max(1, Math.ceil(state.historyTotal / HISTORY_PAGE_SIZE));
+  const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
+    ? Number(state.historyPageSize)
+    : HISTORY_PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(state.historyTotal / size));
   $("#history-page").textContent = `Page ${state.historyPage + 1} of ${pages}`;
   $("#btn-history-prev").disabled = state.historyPage <= 0;
   $("#btn-history-next").disabled = state.historyPage >= pages - 1;
-  pager.classList.toggle("hidden", state.historyTotal <= HISTORY_PAGE_SIZE);
+  pager.classList.toggle("hidden", state.historyTotal <= size);
 }
 
 function placeholderThumb() {
@@ -2761,26 +2906,22 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
   const age = resourceSampleAge(sampledAt);
   const stale = age !== null
     && (unavailable || age * 1000 > RESOURCE_STALE_MS);
-  const staleSuffix = stale
-    ? age !== null
-      ? `stale · sampled ${age}s ago`
-      : "stale"
-    : "live";
+  const staleMessage = age !== null
+    ? `stale · sampled ${age}s ago`
+    : "stale";
   const rows = [];
   const gpuTotal = resourceNumber(gpu?.vram_total_mb);
   const gpuUsed = resourceNumber(gpu?.vram_used_mb);
   const gpuUtil = resourceNumber(gpu?.util_pct);
   if (gpu && gpuTotal !== null && gpuTotal > 0 && gpuUsed !== null) {
+    const meta = `${gpu.name} · VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}` +
+      (gpu.temp_c != null ? ` · ${gpu.temp_c} °C` : "");
     rows.push({
       label: "GPU",
       util: gpuUtil === null ? null : Math.max(0, Math.min(100, gpuUtil)),
-      head: stale
-        ? staleSuffix
-        : gpuUtil !== null
-          ? `${gpuUtil}%`
-          : "available",
-      meta: `${gpu.name} · VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}` +
-        (gpu.temp_c != null ? ` · ${gpu.temp_c} °C` : ""),
+      head: gpuUtil !== null ? `${gpuUtil}%` : "available",
+      meta,
+      warning: stale ? `GPU: ${staleMessage} · ${meta}` : null,
       warm: (Number(gpu.util_pct) || 0) >= 100 && gpuUtil !== null
         || (resourceNumber(gpu.temp_c) ?? 0) >= 80,
       state: stale ? "stale" : "live",
@@ -2789,8 +2930,9 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
     rows.push({
       label: "GPU",
       util: null,
-      head: "Unavailable",
+      head: "",
       meta: "No readable GPU/VRAM sample",
+      warning: "GPU: Unavailable · No readable GPU/VRAM sample",
       warm: false,
       state: "unavailable",
     });
@@ -2799,16 +2941,14 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
   const ramUsed = resourceNumber(ram?.used_mb);
   const ramPct = resourceNumber(ram?.used_pct);
   if (ram && ramTotal !== null && ramTotal > 0 && ramUsed !== null) {
+    const meta = `${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}` +
+      (ram.swap_used_mb ? ` · swap ${formatGB(ram.swap_used_mb)}` : "");
     rows.push({
       label: "RAM",
       util: ramPct === null ? null : Math.max(0, Math.min(100, ramPct)),
-      head: stale
-        ? staleSuffix
-        : ramPct !== null
-          ? `${ramPct}%`
-          : "available",
-      meta: `${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}` +
-        (ram.swap_used_mb ? ` · swap ${formatGB(ram.swap_used_mb)}` : ""),
+      head: ramPct !== null ? `${ramPct}%` : "available",
+      meta,
+      warning: stale ? `RAM: ${staleMessage} · ${meta}` : null,
       warm: (ramPct ?? 0) >= 90,
       state: stale ? "stale" : "live",
     });
@@ -2816,8 +2956,9 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
     rows.push({
       label: "RAM",
       util: null,
-      head: "Unavailable",
+      head: "",
       meta: "No readable host RAM sample",
+      warning: "RAM: Unavailable · No readable host RAM sample",
       warm: false,
       state: "unavailable",
     });
@@ -2826,14 +2967,21 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
   for (const row of rows) {
     const wrap = document.createElement("div");
     wrap.className = `resource ${row.state}`;
-    wrap.setAttribute("aria-label", `${row.label}: ${row.head}. ${row.meta}`);
+    wrap.setAttribute("aria-label", `${row.label}: ${row.warning || row.head}. ${row.meta}`);
+    if (!row.warning) wrap.title = `${row.label}: ${row.head}. ${row.meta}`;
     const head = document.createElement("div");
     head.className = "resource-head";
     const name = document.createElement("span");
     name.textContent = row.label;
-    const value = document.createElement("b");
-    value.textContent = row.head;
-    head.append(name, value);
+    const valueWrap = document.createElement("span");
+    valueWrap.className = "resource-value";
+    if (row.head) {
+      const value = document.createElement("b");
+      value.textContent = row.head;
+      valueWrap.appendChild(value);
+    }
+    if (row.warning) valueWrap.appendChild(hoverTip("warn", row.warning));
+    head.append(name, valueWrap);
     const track = document.createElement("div");
     track.className = "resource-track";
     const fill = document.createElement("div");
@@ -2852,6 +3000,7 @@ function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
   const line = $("#progress-resources");
   if (!line) return;
   const bits = [];
+  const warnings = [];
   const age = resourceSampleAge(sampledAt);
   const stale = age !== null
     && (unavailable || age * 1000 > RESOURCE_STALE_MS);
@@ -2867,17 +3016,26 @@ function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
     bits.push(`VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}`);
     if (gpu.temp_c != null) bits.push(`${gpu.temp_c} °C`);
   } else {
-    bits.push("GPU unavailable", "VRAM unavailable");
+    warnings.push("GPU unavailable", "VRAM unavailable");
   }
   if (validRam) {
     bits.push(`RAM ${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}`);
   } else {
-    bits.push("RAM unavailable");
+    warnings.push("RAM unavailable");
   }
   if (stale) {
-    bits.push(age === null ? "readings stale" : `stale ${age}s`);
+    warnings.push(
+      age === null
+        ? "readings stale"
+        : `readings stale · sampled ${age}s ago`,
+    );
   }
-  line.textContent = bits.join(" · ");
+  const text = document.createElement("span");
+  text.textContent = bits.join(" · ");
+  line.replaceChildren(text);
+  if (warnings.length) {
+    line.appendChild(hoverTip("warn", warnings.join(" · ")));
+  }
 }
 
 function renderResources(data, { unavailable = false } = {}) {
@@ -3798,6 +3956,10 @@ const RECIPE_ICONS = {
   delete: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
     + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     + '<path d="M5 7h14M9 7V5h6v2m-8 0 1 12h8l1-12M10 11v5m4-5v5"/></svg>',
+  view: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>'
+    + '<circle cx="12" cy="12" r="2.7"/></svg>',
 };
 
 function activeRecipe() {
@@ -3850,12 +4012,6 @@ function buildRecipeTile(recipe) {
     refs.length ? `${refs.length} expected reference${refs.length === 1 ? "" : "s"}` : null,
   ].filter(Boolean).join(" · ");
   left.append(name, meta);
-  if (recipe.description) {
-    const desc = document.createElement("div");
-    desc.className = "tiny muted";
-    desc.textContent = recipe.description;
-    left.appendChild(desc);
-  }
   if (refs.length) {
     const refsLine = document.createElement("div");
     refsLine.className = "tiny muted";
@@ -3905,8 +4061,8 @@ function buildRecipeTile(recipe) {
     });
     pop.appendChild(button);
   };
+  addMenuItem("View", "view", () => openRecipeView(recipe));
   addMenuItem("Update from current", "update", () => updateRecipeFromCurrent(recipe));
-  addMenuItem("Edit details", "edit", () => editRecipe(recipe));
   addMenuItem("Duplicate", "duplicate", () => duplicateRecipe(recipe));
   addMenuItem("Delete", "delete", async () => {
     await api("/api/recipes/" + encodeURIComponent(recipe.id), { method: "DELETE" });
@@ -3996,14 +4152,15 @@ function uploadsMatchRecipe(refs) {
 
 async function applyRecipe(recipe, { quiet = false } = {}) {
   const select = $("#profile");
-  if (![...select.options].some((o) => o.value === recipe.profile)) {
+  const option = [...select.options].find((o) => o.value === recipe.profile);
+  if (!option) {
+    return toast("Profile for this recipe is not available", "error");
+  }
+  if (option.disabled) {
     const known = state.allProfiles.find((profile) => profile.id === recipe.profile);
-    if (known) {
-      const target = known.modes?.includes("paid") && !known.modes.includes("local")
-        ? "Paid"
-        : "Local";
+    if (known && profileScope(known) === "paid" && !state.modes.paid) {
       return toast(
-        `This recipe uses ${known.name}, which lives in the ${target} scope. Switch to ${target} to apply it.`,
+        `${known.name} needs a remote paid backend. Add one to backends.json first.`,
         "error",
       );
     }
@@ -4011,7 +4168,10 @@ async function applyRecipe(recipe, { quiet = false } = {}) {
   }
   state.activeRecipeId = recipe.id || null;
   select.value = recipe.profile;
+  localStorage.setItem(PROFILE_STORAGE, recipe.profile);
+  const changed = updateProfileMode(selectedProfile());
   renderProfileFields();
+  if (changed) await refreshScopeData();
   if (Object.keys(recipe.params || {}).some((key) => WEIGHT_KEYS.has(key))) {
     setWeightsMode("custom");
   }
@@ -4152,6 +4312,71 @@ async function updateRecipeFromCurrent(recipe) {
   } catch (error) {
     toast(error.message, "error");
   }
+}
+
+let recipeViewRecipeId = null;
+
+function appendRecipeViewRow(grid, label, value) {
+  if (!value) return;
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  dd.textContent = String(value);
+  grid.append(dt, dd);
+}
+
+function formatRecipeParams(values) {
+  if (!values || typeof values !== "object") return "";
+  return Object.entries(values)
+    .map(([key, value]) => `${key}: ${value}`)
+    .join(" · ");
+}
+
+function openRecipeView(recipe) {
+  recipeViewRecipeId = recipe.id;
+  $("#recipe-view-title").textContent = recipe.name || "Recipe";
+  const body = $("#recipe-view-body");
+  body.innerHTML = "";
+  if (recipe.description) {
+    const description = document.createElement("p");
+    description.className = "recipe-view-description";
+    description.textContent = recipe.description;
+    body.appendChild(description);
+  }
+  const grid = document.createElement("dl");
+  grid.className = "recipe-view-grid";
+  const profile = state.allProfiles.find((item) => item.id === recipe.profile);
+  const paidOnly = profile?.modes?.includes("paid") && !profile.modes.includes("local");
+  appendRecipeViewRow(
+    grid,
+    "Profile",
+    profile ? profile.name + (paidOnly ? " (Paid)" : "") : recipe.profile,
+  );
+  appendRecipeViewRow(grid, "Lora mode", recipe.lora_mode);
+  appendRecipeViewRow(grid, "Prompt suffix", recipe.prompt_suffix);
+  appendRecipeViewRow(grid, "Negative prompt", recipe.negative);
+  appendRecipeViewRow(grid, "Presets", formatRecipeParams(recipe.presets));
+  appendRecipeViewRow(grid, "Advanced", formatRecipeParams(recipe.params));
+  const loras = (recipe.loras || [])
+    .map((item) => `${item.id}${item.weight != null ? ` @ ${item.weight}` : ""}`)
+    .join(", ");
+  appendRecipeViewRow(grid, "LoRAs", loras);
+  const refs = Array.isArray(recipe.references) ? recipe.references : [];
+  appendRecipeViewRow(
+    grid,
+    "References",
+    refs.map((ref, index) =>
+      `Ref ${index + 1}${ref.kind ? " · " + ref.kind : ""}${ref.name ? " · " + ref.name : ""}`
+    ).join(", "),
+  );
+  body.appendChild(grid);
+  $("#recipe-view-modal").classList.remove("hidden");
+  setTimeout(() => $("#btn-close-recipe-view").focus(), 0);
+}
+
+function closeRecipeView() {
+  recipeViewRecipeId = null;
+  $("#recipe-view-modal").classList.add("hidden");
 }
 
 function editRecipe(recipe) {
@@ -4872,27 +5097,71 @@ function updateReviseButton() {
       : "Type a revision first";
 }
 
-function openSettings(tab = null) {
-  $("#docs-modal").classList.add("hidden");
-  $("#settings-modal").classList.remove("hidden");
-  updateUrl({ panel: "settings", tab });
-  checkHealth();
-  refreshResources(true);
-  if (!tab || tab.toLowerCase() === "models") loadModels();
-  if (tab && tab.toLowerCase() === "paid") {
+const SETTINGS_TAB_ALIASES = {
+  general: "services",
+  generation: "services",
+  notifications: "services",
+  workflows: "services",
+  workflow: "services",
+  policy: "services",
+  content: "services",
+  nsfw: "services",
+};
+const SETTINGS_SECTION_SCROLL = new Set([
+  "generation",
+  "notifications",
+  "workflows",
+  "policy",
+]);
+
+function setSettingsTab(name, { focus = false, scrollTo = null } = {}) {
+  const tabs = $$("[data-settings-tab]");
+  const names = tabs.map((tab) => tab.dataset.settingsTab);
+  let target = String(name || "services").trim().toLowerCase();
+  target = SETTINGS_TAB_ALIASES[target] || target;
+  if (!names.includes(target)) target = "services";
+  for (const tab of tabs) {
+    const active = tab.dataset.settingsTab === target;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    if (panel) {
+      panel.classList.toggle("hidden", !active);
+      panel.hidden = !active;
+    }
+    if (active && focus) tab.focus();
+  }
+  if (target === "models") loadModels();
+  if (target === "paid") {
     // A direct link to the budget section should open it even in Local scope.
     for (const el of $$(".settings-paid")) el.classList.remove("hidden");
     loadBackends(true);
     refreshPaidStatus();
   }
-  if (tab) {
-    const heading = $$("#settings-modal .modal-body > h3, #settings-modal .settings-paid > h3").find(
-      (item) => item.textContent.trim().toLowerCase() === tab.toLowerCase()
-    );
+  const body = $("#settings-modal .modal-body");
+  if (body) body.scrollTop = 0;
+  if (scrollTo) {
+    const heading = Array.from(
+      document.querySelectorAll("#settings-panel-" + target + " h3"),
+    ).find((item) => item.textContent.trim().toLowerCase() === scrollTo);
     if (heading) {
       setTimeout(() => heading.scrollIntoView({ block: "start", behavior: "smooth" }), 40);
     }
   }
+  return target;
+}
+
+function openSettings(tab = null) {
+  $("#docs-modal").classList.add("hidden");
+  $("#settings-modal").classList.remove("hidden");
+  const requested = tab ? String(tab).trim().toLowerCase() : "services";
+  const scrollTo = SETTINGS_SECTION_SCROLL.has(requested) ? requested : null;
+  const target = setSettingsTab(requested, { scrollTo });
+  updateUrl({ panel: "settings", tab: tab ? target : null });
+  checkHealth();
+  refreshResources(true);
+  loadModels();
 }
 
 function closeSettings() {
@@ -5122,6 +5391,7 @@ async function openResultFolder() {
 
 function syncViewSwitch() {
   const studio = !$("#view-studio").classList.contains("hidden");
+  document.body.dataset.view = studio ? "studio" : "create";
   const create = $("#view-create-btn");
   const studioButton = $("#view-studio-btn");
   if (!create || !studioButton) return;
@@ -5380,12 +5650,11 @@ function renderRevise(job) {
   const kind = job.outputs?.[0]?.kind;
   const candidates = kind ? reviseCandidates(kind) : [];
   select.innerHTML = "";
-  for (const profile of candidates) {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    const cap = Number(profile.max_inputs);
-    option.textContent = profile.name + (cap > 1 ? ` · up to ${cap}` : "");
-    select.appendChild(option);
+  appendProfileOptions(select, candidates, { withTier: false });
+  for (const option of select.options) {
+    const profile = candidates.find((item) => item.id === option.value);
+    const cap = Number(profile?.max_inputs || 0);
+    if (cap > 1) option.textContent += ` · up to ${cap}`;
   }
   const preferred = kind === "video" ? "vace_edit" : "flux3_edit";
   select.value = candidates.some((profile) => profile.id === preferred)
@@ -5625,7 +5894,10 @@ async function useAsInput() {  if (!state.currentJob) return;
     const preferred = preferredEditProfile(upload.kind);
     if (preferred) {
       $("#profile").value = preferred.id;
+      localStorage.setItem(PROFILE_STORAGE, preferred.id);
+      const changed = updateProfileMode(selectedProfile());
       renderProfileFields();
+      if (changed) refreshScopeData();
     }
     toast(max > 1 ? "Output added as a reference" : "Output attached as input", "ok");
   } catch (error) {
@@ -5756,11 +6028,11 @@ function scrollChat(force = false) {
   if (force || nearBottom) log.scrollTop = log.scrollHeight;
 }
 
-function addChatMessage(role, content = "") {
+function addChatMessage(role, content = "", { error = false } = {}) {
   const empty = $("#chat-empty");
   if (empty) empty.remove();
   const wrap = document.createElement("div");
-  wrap.className = "chat-msg " + role;
+  wrap.className = "chat-msg " + role + (error ? " error" : "");
   const roleEl = document.createElement("div");
   roleEl.className = "chat-role";
   roleEl.textContent = role === "user" ? "You" : (state.chat.name || "Kira");
@@ -5770,7 +6042,7 @@ function addChatMessage(role, content = "") {
   tools.className = "chat-tools hidden";
   const body = document.createElement("div");
   body.className = "chat-body";
-  if (role === "user") body.textContent = content;
+  if (role === "user" || error) body.textContent = content;
   else if (content) body.innerHTML = renderMarkdown(content);
   bubble.append(tools, body);
   wrap.append(roleEl, bubble);
@@ -5870,8 +6142,14 @@ function loadChat() {
     state.chat.messages = [];
   }
   for (const message of state.chat.messages) {
-    const item = addChatMessage(message.role, message.content);
-    if (message.role === "assistant" && message.content === "") item.body.textContent = "";
+    const item = addChatMessage(message.role, message.content, {
+      error: Boolean(message.error),
+    });
+    if (
+      message.role === "assistant"
+      && message.content === ""
+      && !message.error
+    ) item.body.textContent = "";
     if (message.stopped) markStopped(item);
   }
   updateChatMode();
@@ -5971,13 +6249,18 @@ function updateChatMode() {
       ? "Workspace mode needs bubblewrap, which is unavailable on this machine."
       : "Work on a throwaway clone of the repo. Destructive edits stay in the clone; the real repo is read-only.";
   }
-  $("#chat-warning").classList.toggle(
-    "hidden",
-    !admin || !state.chat.capabilities.repository_tools,
-  );
-  $("#chat-warning").textContent = workspace
-    ? "Admin · workspace clone: edits and commits stay in a throwaway copy; the real repo and data stay read-only."
-    : "Admin · read-only: inspect the repo and diagnose the stack; file edits are blocked. Enable Workspace for a writable clone.";
+  const warning = $("#chat-warning");
+  const warningVisible = admin && Boolean(state.chat.capabilities.repository_tools);
+  if (warning) {
+    warning.classList.toggle("hidden", !warningVisible);
+    warning.replaceChildren();
+    if (warningVisible) {
+      const message = workspace
+        ? "Admin · workspace clone: edits and commits stay in a throwaway copy; the real repo and data stay read-only."
+        : "Admin · read-only: inspect the repo and diagnose the stack; file edits are blocked. Enable Workspace for a writable clone.";
+      warning.appendChild(hoverTip("warn", message));
+    }
+  }
   $("#chat-foot").textContent = workspace
     ? "Workspace: land this branch with loom lumi land <session>. The real repo, data and models stay read-only."
     : admin
@@ -6134,7 +6417,10 @@ async function loadChatStatus() {
     await refreshChatContext();
   } catch (error) {
     console.warn("chat status failed", error);
+    state.chat.statusLoaded = true;
+    state.chat.enabled = false;
     $("#chat-sub").textContent = `${state.chat.name} status unavailable.`;
+    updateChatIndicator();
   }
 }
 
@@ -6184,6 +6470,7 @@ function applyChatStatus(info) {
   state.chat.providerName = info.provider?.name || state.chat.provider;
   state.chat.capabilities = info.capabilities || {};
   state.chat.enabled = Boolean(info.available);
+  state.chat.statusLoaded = true;
   state.chat.bootId = info.boot_id || null;
   state.chat.sandbox = info.sandbox || null;
   if (info.max_image_bytes) {
@@ -6218,6 +6505,7 @@ function applyChatStatus(info) {
     : [];
   renderChatSuggestions();
   updateChatCapabilities();
+  updateChatIndicator();
   if (reconciliation.reset || reconciliation.clearMessages || bootChanged) {
     saveChat();
   }
@@ -6237,17 +6525,24 @@ function updateChatIndicator() {
   const button = $("#btn-chat");
   if (!button) return;
   const replying = Boolean(state.chat.busy && state.chat.active && state.chat.active.content);
+  const unavailable = Boolean(
+    state.chat.statusLoaded
+    && (!state.chat.enabled || !(state.chat.models || []).length)
+  );
   const mode = state.chat.busy
     ? (replying ? "speaking" : "working")
-    : state.chat.errorNotice
-      ? "error"
-      : state.chat.unread
-        ? "done"
-        : "";
+    : unavailable
+      ? "unavailable"
+      : state.chat.errorNotice
+        ? "error"
+        : state.chat.unread
+          ? "done"
+          : "";
   button.classList.toggle("chat-working", mode === "working");
   button.classList.toggle("chat-speaking", mode === "speaking");
   button.classList.toggle("chat-done", mode === "done");
   button.classList.toggle("chat-error", mode === "error");
+  button.classList.toggle("chat-unavailable", mode === "unavailable");
   const stateLabel = $("#chat-state-label");
   const visibleState = mode === "working"
     ? "Thinking…"
@@ -6261,6 +6556,8 @@ function updateChatIndicator() {
     ? "Kira is thinking…"
     : mode === "speaking"
       ? "Kira is replying…"
+    : mode === "unavailable"
+      ? "Kira is unavailable — no model is reachable"
     : mode === "error"
       ? "Kira hit an error — open to read it"
       : mode === "done"
@@ -6830,6 +7127,7 @@ async function sendChat() {
   state.chat.active = active;
   showThinking(assistant.body);
   let content = "";
+  let errorText = "";
   let hadError = false;
   let stopped = false;
 
@@ -6855,7 +7153,14 @@ async function sendChat() {
     });
     if (!response.ok || !response.body) {
       const detail = await response.text();
-      throw new Error(detail || ("HTTP " + response.status));
+      let message = detail || ("HTTP " + response.status);
+      try {
+        const parsed = JSON.parse(detail);
+        if (typeof parsed?.detail === "string") message = parsed.detail;
+      } catch {
+        /* Non-JSON error bodies stay as plain text. */
+      }
+      throw new Error(message);
     }
 
     const reader = response.body.getReader();
@@ -6889,6 +7194,7 @@ async function sendChat() {
           } else if (event.type === "session") {
             state.chat.sessionId = event.session_id;
           } else if (event.type === "delta") {
+            if (hadError) continue;
             if (!content) assistant.body.innerHTML = "";
             content += event.text;
             active.content = content;
@@ -6908,12 +7214,13 @@ async function sendChat() {
             addToolLine(assistant.tools, "compact", event.error || "compaction failed", "error");
           } else if (event.type === "error") {
             hadError = true;
-            const note = document.createElement("div");
-            note.className = "chat-tool error";
-            note.textContent = "error: " + event.error;
-            assistant.tools.classList.remove("hidden");
-            assistant.tools.appendChild(note);
-            if (!content) assistant.body.innerHTML = renderMarkdown("**The assistant failed.** " + event.error);
+            if (!errorText) errorText = String(event.error || "The assistant failed.");
+            content = "";
+            active.content = "";
+            assistant.wrap.classList.add("error");
+            assistant.tools.innerHTML = "";
+            assistant.tools.classList.add("hidden");
+            assistant.body.textContent = errorText;
             scrollChat();
           } else if (event.type === "stopped") {
             state.chat.sessionId = event.session_id || state.chat.sessionId;
@@ -6933,18 +7240,30 @@ async function sendChat() {
     } else if (state.chat.active === active) {
       // Stop already finalized this turn if it owns a newer one now.
       state.chat.active = null;
-      if (!content && !hadError) {
-        assistant.body.innerHTML = renderMarkdown("*(no response)*");
-      }
-      state.chat.messages.push({ role: "assistant", content: content || "(no response)" });
-      saveChat();
       if (hadError) {
+        assistant.wrap.classList.add("error");
+        assistant.tools.innerHTML = "";
+        assistant.tools.classList.add("hidden");
+        assistant.body.textContent = errorText || "The assistant failed.";
+        state.chat.messages.push({
+          role: "assistant",
+          content: errorText || "The assistant failed.",
+          error: true,
+        });
         state.chat.unread = false;
         state.chat.errorNotice = true;
       } else {
+        if (!content) {
+          assistant.body.innerHTML = renderMarkdown("*(no response)*");
+        }
+        state.chat.messages.push({
+          role: "assistant",
+          content: content || "(no response)",
+        });
         state.chat.errorNotice = false;
         state.chat.unread = !chatDrawerOpen();
       }
+      saveChat();
     }
   } catch (error) {
     if (state.chat.stopping || error.name === "AbortError") {
@@ -6952,12 +7271,20 @@ async function sendChat() {
     } else if (state.chat.active === active) {
       state.chat.active = null;
       hadError = true;
+      errorText = String(error.message || "The assistant failed.");
       state.chat.unread = false;
       state.chat.errorNotice = true;
-      assistant.body.innerHTML = renderMarkdown(`**${state.chat.name} error:** ` + error.message);
-      state.chat.messages.push({ role: "assistant", content: "Error: " + error.message });
+      assistant.wrap.classList.add("error");
+      assistant.tools.innerHTML = "";
+      assistant.tools.classList.add("hidden");
+      assistant.body.textContent = errorText;
+      state.chat.messages.push({
+        role: "assistant",
+        content: errorText,
+        error: true,
+      });
       saveChat();
-      toast(`${state.chat.name} error: ` + error.message, "error");
+      toast(`${state.chat.name} error: ` + errorText, "error");
     }
   } finally {
     if (state.chat.active === active) state.chat.active = null;
@@ -6979,23 +7306,6 @@ function clearChat() {
 }
 
 let chatReturnFocus = null;
-let chatInertElements = [];
-
-function setChatBackgroundInert(active) {
-  if (active) {
-    chatInertElements = [];
-    for (const element of Array.from(document.body.children)) {
-      if (element.id === "chat-drawer" || element.id === "chat-scrim") continue;
-      if (!element.inert) {
-        element.inert = true;
-        chatInertElements.push(element);
-      }
-    }
-    return;
-  }
-  for (const element of chatInertElements) element.inert = false;
-  chatInertElements = [];
-}
 
 function chatFocusableElements() {
   const drawer = $("#chat-drawer");
@@ -7046,7 +7356,6 @@ function openChat() {
   $("#chat-scrim").classList.remove("hidden");
   $("#btn-chat").classList.add("active");
   $("#btn-chat").setAttribute("aria-expanded", "true");
-  setChatBackgroundInert(true);
   state.chat.unread = false;
   state.chat.errorNotice = false;
   updateChatIndicator();
@@ -7063,7 +7372,6 @@ function closeChat({ restoreFocus = true } = {}) {
   $("#chat-scrim").classList.add("hidden");
   $("#btn-chat").classList.remove("active");
   $("#btn-chat").setAttribute("aria-expanded", "false");
-  setChatBackgroundInert(false);
   updateChatIndicator();
   updateUrl({ chat: null });
   const returnTarget = chatReturnFocus && chatReturnFocus.isConnected
@@ -7080,9 +7388,6 @@ function bind() {
     event.preventDefault();
     goHome();
   });
-  $("#mode-local").addEventListener("click", () => setMode("local"));
-  $("#mode-paid").addEventListener("click", () => setMode("paid"));
-  $("#btn-mode-setup").addEventListener("click", () => openSettings("paid"));
   $("#backend").addEventListener("change", updateComposerHint);
   $("#btn-generate").addEventListener("click", generate);
   $("#btn-enhance").addEventListener("click", enhancePrompt);
@@ -7128,6 +7433,12 @@ function bind() {
   $("#btn-refresh").addEventListener("click", loadHistory);
   $("#btn-history-prev").addEventListener("click", () => loadHistory(state.historyPage - 1));
   $("#btn-history-next").addEventListener("click", () => loadHistory(state.historyPage + 1));
+  $("#history-page-size").addEventListener("change", (event) => {
+    const size = Number(event.target.value);
+    state.historyPageSize = HISTORY_PAGE_SIZES.includes(size) ? size : HISTORY_PAGE_SIZE;
+    localStorage.setItem(HISTORY_PAGE_STORAGE, String(state.historyPageSize));
+    loadHistory(0);
+  });
   for (const tab of $$("[data-create-tab]")) {
     tab.addEventListener("click", () => setCreateTab(tab.dataset.createTab));
     tab.addEventListener("keydown", handleCreateTabKeydown);
@@ -7138,12 +7449,15 @@ function bind() {
   $("#btn-stop-loom").addEventListener("click", stopLoom);
   $("#comfy-svc").addEventListener("click", () => toggleService("comfy"));
   $("#llm-svc").addEventListener("click", () => toggleService("llm"));
-  $("#profile").addEventListener("change", () => {
+  $("#profile").addEventListener("change", async () => {
+    localStorage.setItem(PROFILE_STORAGE, $("#profile").value);
+    const changed = updateProfileMode(selectedProfile());
     if (state.activeRecipeId && activeRecipe()?.profile !== $("#profile").value) {
       state.activeRecipeId = null;
     }
     renderProfileFields();
     renderRecipes();
+    if (changed) await refreshScopeData();
   });
   document.addEventListener("click", (event) => {
     for (const menu of $$(".recipe-menu[open]")) {
@@ -7183,11 +7497,42 @@ function bind() {
   dropzone.addEventListener("drop", (event) => uploadFiles(event.dataTransfer.files));
 
   $("#btn-settings").addEventListener("click", () => openSettings());
+  $("#btn-theme").addEventListener("click", (event) => {
+    event.stopPropagation();
+    setThemeMenuOpen($("#theme-menu-pop").classList.contains("hidden"));
+  });
+  document.addEventListener("click", (event) => {
+    const menu = $("#theme-menu");
+    if (menu && !menu.contains(event.target)) setThemeMenuOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") setThemeMenuOpen(false);
+  });
   $("#theme-preference").addEventListener("change", (event) => {
     setThemePreference(event.target);
+    setThemeMenuOpen(false);
   });
   window.addEventListener("kiyora:themechange", syncThemePreference);
   syncThemePreference();
+  for (const tab of $$("[data-settings-tab]")) {
+    tab.addEventListener("click", () => {
+      const target = setSettingsTab(tab.dataset.settingsTab, { focus: true });
+      updateUrl({ panel: "settings", tab: target });
+    });
+    tab.addEventListener("keydown", (event) => {
+      const tabs = $$("[data-settings-tab]");
+      const index = tabs.indexOf(tab);
+      let next = null;
+      if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+      else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      if (next === null) return;
+      event.preventDefault();
+      const target = setSettingsTab(tabs[next].dataset.settingsTab, { focus: true });
+      updateUrl({ panel: "settings", tab: target });
+    });
+  }
   $("#paid-backend-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-probe]");
     if (button) probePaidBackend(button.dataset.probe);
@@ -7231,6 +7576,16 @@ function bind() {
   $("#btn-cancel-recipe-form").addEventListener("click", closeRecipeForm);
   $("#recipe-form-modal").addEventListener("click", (event) => {
     if (event.target === $("#recipe-form-modal")) closeRecipeForm();
+  });
+  $("#btn-close-recipe-view").addEventListener("click", closeRecipeView);
+  $("#btn-cancel-recipe-view").addEventListener("click", closeRecipeView);
+  $("#btn-edit-recipe-view").addEventListener("click", () => {
+    const recipe = state.recipes.find((item) => item.id === recipeViewRecipeId);
+    closeRecipeView();
+    if (recipe) editRecipe(recipe);
+  });
+  $("#recipe-view-modal").addEventListener("click", (event) => {
+    if (event.target === $("#recipe-view-modal")) closeRecipeView();
   });
   $("#recipes-tray").addEventListener("toggle", () => {
     if ($("#recipes-tray").open) loadRecipes();
@@ -7303,6 +7658,13 @@ function bind() {
     if ($("#chat-drawer").classList.contains("hidden")) openChat();
     else closeChat();
   });
+  document.addEventListener("click", (event) => {
+    if (!chatDrawerOpen()) return;
+    const drawer = $("#chat-drawer");
+    if (drawer.contains(event.target)) return;
+    if (event.target.closest?.("#btn-chat")) return;
+    closeChat({ restoreFocus: false });
+  }, true);
   $("#chat-scrim").addEventListener("click", closeChat);
   $("#btn-chat-close").addEventListener("click", closeChat);
   document.addEventListener("keydown", handleChatKeyboard);
@@ -7311,13 +7673,21 @@ function bind() {
   $("#btn-chat-stop").addEventListener("click", stopChat);
   $("#btn-chat-compact").addEventListener("click", compactChat);
   $("#btn-chat-clear").addEventListener("click", clearChat);
-  $("#chat-model").addEventListener("change", () => {
+  $("#chat-model").addEventListener("change", async () => {
     state.chat.model = $("#chat-model").value;
     localStorage.setItem(CHAT_MODEL_STORAGE, state.chat.model);
     applySelectedModelCapabilities();
     updateChatCapabilities();
     updateChatMode();
     refreshChatContext();
+    try {
+      await api("/api/chat/model", {
+        method: "POST",
+        json: { model: state.chat.model },
+      });
+    } catch (error) {
+      console.warn("chat model default save failed", error);
+    }
   });
   $("#btn-chat-screen").addEventListener("click", shareLoomView);
   $("#btn-chat-attach-remove").addEventListener("click", clearAttachment);
@@ -7415,6 +7785,12 @@ function bind() {
 async function init() {
   initToken();
   initMode();
+  const savedHistorySize = Number(localStorage.getItem(HISTORY_PAGE_STORAGE));
+  if (HISTORY_PAGE_SIZES.includes(savedHistorySize)) {
+    state.historyPageSize = savedHistorySize;
+  }
+  const historySize = $("#history-page-size");
+  if (historySize) historySize.value = String(state.historyPageSize);
   bind();
   setCreateTab(state.createTab);
   loadChat();
@@ -7435,6 +7811,7 @@ async function init() {
   setInterval(checkHealth, 6000);
   setInterval(loadMetrics, 15000);
   setInterval(refreshResources, 5000);
+  setInterval(loadChatStatus, 30000);
   setInterval(() => {
     if (!state.currentJob || isTerminal(state.currentJob.status)) loadHistory();
   }, 20000);

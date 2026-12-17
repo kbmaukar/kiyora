@@ -188,8 +188,8 @@ const { openChat, closeChat, handleChatKeyboard } = load(
 );
 
 openChat();
-if (!header.inert || !view.inert || !stopped.inert || !toast.inert) {
-  throw new Error("background is not inert");
+if (header.inert || view.inert || stopped.inert || toast.inert) {
+  throw new Error("assistant open should not inert background controls");
 }
 if (document.activeElement !== input) throw new Error("drawer did not focus its input");
 if (drawer.classList.contains("hidden")) throw new Error("drawer did not open");
@@ -220,7 +220,7 @@ if (!escapePrevented) throw new Error("Escape was not prevented");
 if (!drawer.classList.contains("hidden")) throw new Error("Escape did not close drawer");
 if (document.activeElement !== opener) throw new Error("focus did not return to opener");
 if (header.inert || view.inert || stopped.inert || toast.inert) {
-  throw new Error("background remained inert");
+  throw new Error("background should stay clickable");
 }
 
 openChat();

@@ -1,0 +1,218 @@
+{
+  "id": "qwen_image_paid",
+  "name": "Qwen Image",
+  "category": "Image",
+  "description": "Qwen-Image 2.1 Omni · 8-step Turbo · up to 1664 px",
+  "kind": "image",
+  "order": 116,
+  "enabled": true,
+  "notes": "Remote host; set filenames under Advanced → Weights → Custom. No Filter encoder; needs ComfyUI 0.37+.",
+  "params": {
+    "prompt": {
+      "node": "30",
+      "input": "prompt"
+    },
+    "negative": {
+      "node": "30",
+      "input": "negative_prompt"
+    },
+    "resolution": {
+      "node": "30",
+      "input": "resolution"
+    },
+    "width": {
+      "node": "40",
+      "input": "width"
+    },
+    "height": {
+      "node": "40",
+      "input": "height"
+    },
+    "seed": {
+      "node": "57",
+      "input": "noise_seed"
+    },
+    "filename_prefix": {
+      "node": "70",
+      "input": "filename_prefix"
+    },
+    "unet_name": {
+      "node": "10",
+      "input": "unet_name"
+    },
+    "clip_name": {
+      "node": "20",
+      "input": "clip_name"
+    },
+    "vae_name": {
+      "node": "25",
+      "input": "vae_name"
+    },
+    "lora_name": {
+      "node": "12",
+      "input": "lora_name"
+    },
+    "lora_strength": {
+      "node": "12",
+      "input": "strength_model"
+    }
+  },
+  "defaults": {
+    "cfg": 1.0,
+    "resolution": 1216,
+    "unet_name": "qwen-image-2.1-omni-int8-convrot.safetensors",
+    "clip_name": "qwen3vl_8b_int8_convrot_heretic.safetensors",
+    "vae_name": "qwen_image_2.1_vae_bf16.safetensors",
+    "lora_name": "chatrlabs-omni-turbo-8step-fp32.safetensors",
+    "lora_strength": 1.0
+  },
+  "fields": [
+    {
+      "key": "width",
+      "label": "Width",
+      "type": "int",
+      "default": 1216,
+      "min": 512,
+      "max": 1664,
+      "step": 64
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "type": "int",
+      "default": 1216,
+      "min": 512,
+      "max": 1664,
+      "step": 64
+    },
+    {
+      "key": "unet_name",
+      "label": "Diffusion weights",
+      "type": "text",
+      "default": "qwen-image-2.1-omni-int8-convrot.safetensors",
+      "help": "Filename in the paid host's diffusion_models folder.",
+      "allow_empty": false
+    },
+    {
+      "key": "clip_name",
+      "label": "Text encoder",
+      "type": "text",
+      "default": "qwen3vl_8b_int8_convrot_heretic.safetensors",
+      "help": "The No Filter Qwen3-VL 8B encoder on the paid host (pottokao Heretic INT8), or the official encoder.",
+      "allow_empty": false
+    },
+    {
+      "key": "vae_name",
+      "label": "VAE",
+      "type": "text",
+      "default": "qwen_image_2.1_vae_bf16.safetensors",
+      "help": "Filename in the paid host's vae folder.",
+      "allow_empty": false
+    },
+    {
+      "key": "lora_name",
+      "label": "Turbo LoRA",
+      "type": "text",
+      "default": "chatrlabs-omni-turbo-8step-fp32.safetensors",
+      "help": "The 8-step Omni Turbo LoRA on the paid host.",
+      "allow_empty": false
+    },
+    {
+      "key": "lora_strength",
+      "label": "LoRA strength",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.05,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    }
+  ],
+  "lora_base": {
+    "node": "10",
+    "model_out": 0
+  },
+  "presets": {
+    "quality": {
+      "label": "Quality",
+      "default": "high",
+      "options": {
+        "draft": {
+          "label": "Draft \u00b7 768\u00b2",
+          "size": 768
+        },
+        "standard": {
+          "label": "Standard \u00b7 1024\u00b2",
+          "size": 1024
+        },
+        "high": {
+          "label": "High \u00b7 1216\u00b2",
+          "size": 1216
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    },
+    "aspect": {
+      "label": "Aspect",
+      "default": "2:3",
+      "options": {
+        "1:1": {
+          "label": "Square 1:1",
+          "ratio": [
+            1,
+            1
+          ]
+        },
+        "3:2": {
+          "label": "Landscape 3:2",
+          "ratio": [
+            3,
+            2
+          ]
+        },
+        "2:3": {
+          "label": "Portrait 2:3",
+          "ratio": [
+            2,
+            3
+          ]
+        },
+        "16:9": {
+          "label": "Wide 16:9",
+          "ratio": [
+            16,
+            9
+          ]
+        },
+        "9:16": {
+          "label": "Tall 9:16",
+          "ratio": [
+            9,
+            16
+          ]
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    }
+  },
+  "estimate_usd": 0.35,
+  "max_usd": 1.0,
+  "tier": "paid",
+  "default_backend": "paid-gpu",
+  "nsfw_allowed": true
+}

@@ -405,6 +405,10 @@ const text = (node) => [
   node?.textContent || "",
   ...((node?.children || []).map(text)),
 ].join(" ");
+const tooltips = (node) => [
+  ...(node?.dataset?.tooltip ? [node.dataset.tooltip] : []),
+  ...((node?.children || []).flatMap(tooltips)),
+].join(" | ");
 const jobBase = () => ({
   id: "job-preview",
   status: "running",
@@ -433,8 +437,9 @@ async function main() {
     ram: {},
     sampled_at: Date.now() / 1000,
   });
-  assert.match(text(bySelector("#metrics-resources")), /Unavailable/);
-  assert.match(text(bySelector("#progress-resources")), /VRAM unavailable/);
+  assert.match(tooltips(bySelector("#metrics-resources")), /Unavailable/);
+  assert.match(tooltips(bySelector("#progress-resources")), /VRAM unavailable/);
+  assert.doesNotMatch(text(bySelector("#metrics-resources")), /Unavailable/);
   assert.doesNotMatch(text(bySelector("#metrics-resources")), /0\.0 GB/);
 
   harness.renderResources({
@@ -467,8 +472,9 @@ async function main() {
     ram: { used_mb: 4096, total_mb: 16384, used_pct: 25 },
     sampled_at: Date.now() / 1000 - 30,
   });
-  assert.match(text(bySelector("#metrics-resources")), /stale · sampled 30s ago/);
-  assert.match(text(bySelector("#progress-resources")), /stale 30s/);
+  assert.match(tooltips(bySelector("#metrics-resources")), /stale · sampled 30s ago/);
+  assert.match(tooltips(bySelector("#progress-resources")), /stale · sampled 30s ago/);
+  assert.doesNotMatch(text(bySelector("#metrics-resources")), /stale/i);
 
   bySelector("#result-media");
   bySelector("#result-empty");

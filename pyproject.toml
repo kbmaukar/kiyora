@@ -1,6 +1,6 @@
 [project]
 name = "kiyora"
-version = "0.1.0"
+version = "1.0.0"
 description = "Kiyora — a local prompt-to-media studio for ComfyUI"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -149,6 +149,8 @@ _ASSISTANT_ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 ASSISTANT_PROBE_TIMEOUT_S = 5.0
 _assistant_binding_revision = 0
 _assistant_binding_lock = asyncio.Lock()
+_ASSISTANT_TESTED_MODELS_SETTING = "assistant_tested_models_v1"
+_ASSISTANT_DEFAULT_MODEL_SETTING = "assistant_default_model"
 
 
 @dataclass
@@ -328,6 +330,110 @@ def _assistant_scope(
     return f"assistant-{digest}"
 
 
+def _assistant_tested_models(configured: dict | None = None) -> list[dict]:
+    try:
+        selected = configured or _assistant_provider_config()
+        scope = _assistant_scope(selected)
+    except AssistantProviderUnavailable:
+        return []
+    try:
+        payload = json.loads(
+            db.get_setting(_ASSISTANT_TESTED_MODELS_SETTING, "{}") or "{}"
+        )
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(payload, dict):
+        return []
+    entries = payload.get(scope)
+    if not isinstance(entries, list):
+        return []
+    models: list[dict] = []
+    seen: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        models.append(item)
+    return models
+
+
+def _remember_assistant_tested_model(configured: dict, model: dict) -> None:
+    model_id = str((model or {}).get("id") or "").strip()
+    if not model_id:
+        return
+    try:
+        scope = _assistant_scope(configured)
+    except AssistantProviderUnavailable:
+        return
+    try:
+        payload = json.loads(
+            db.get_setting(_ASSISTANT_TESTED_MODELS_SETTING, "{}") or "{}"
+        )
+    except (json.JSONDecodeError, TypeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    entries = payload.get(scope)
+    if not isinstance(entries, list):
+        entries = []
+    provider_id = str(
+        configured.get("provider_id")
+        or configured.get("provider")
+        or DEFAULT_PROVIDER_ID
+    )
+    context = model.get("context")
+    if not isinstance(context, int) or context <= 0:
+        context = 32_768
+    compact = model.get("compact_at")
+    if not isinstance(compact, int) or compact <= 0 or compact > context:
+        compact = min(24_576, context)
+    record = {
+        "id": model_id,
+        "name": str(model.get("name") or model_id)[:200],
+        "provider": str(model.get("provider") or provider_id),
+        "context": context,
+        "compact_at": compact,
+        "tested_at": db.now_iso(),
+    }
+    updated = [
+        item for item in entries
+        if isinstance(item, dict) and str(item.get("id") or "") != model_id
+    ]
+    updated.append(record)
+    payload[scope] = updated[-24:]
+    db.set_setting(
+        _ASSISTANT_TESTED_MODELS_SETTING,
+        json.dumps(payload, separators=(",", ":")),
+    )
+
+
+def _assistant_record_model(
+    provider_id: str,
+    record: dict,
+    capabilities: ProviderCapabilities,
+) -> ProviderModel:
+    model_id = str(record.get("id") or "").strip()
+    if not model_id:
+        raise ValueError("assistant model id is required")
+    context = record.get("context")
+    if not isinstance(context, int) or context <= 0:
+        context = 32_768
+    compact = record.get("compact_at")
+    if not isinstance(compact, int) or compact <= 0 or compact > context:
+        compact = min(24_576, context)
+    return ProviderModel(
+        id=model_id,
+        name=str(record.get("name") or model_id)[:200],
+        provider=provider_id,
+        context_limit=context,
+        compact_at=compact,
+        capabilities=capabilities,
+    )
+
+
 def _provider_model_public(
     provider: AssistantProvider,
     model: ProviderModel,
@@ -344,10 +450,36 @@ def _provider_catalog(
     provider: AssistantProvider,
     *,
     pinned_model: str | None,
+    configured: dict | None = None,
 ) -> list[dict]:
-    models = list(provider.models)
+    provider_models = list(provider.models)
+    tested = _assistant_tested_models(configured) if configured is not None else []
+    tested_ids = {
+        str(item.get("id") or "").strip()
+        for item in tested
+        if str(item.get("id") or "").strip()
+    }
     if pinned_model:
-        models = [model for model in models if model.id == pinned_model]
+        allowed = {pinned_model, *tested_ids}
+        models = [model for model in provider_models if model.id in allowed]
+    else:
+        models = provider_models
+    known = {model.id for model in models}
+    if provider.provider_id != DEFAULT_PROVIDER_ID:
+        for record in tested:
+            model_id = str(record.get("id") or "").strip()
+            if not model_id or model_id in known:
+                continue
+            try:
+                model = _assistant_record_model(
+                    provider.provider_id,
+                    record,
+                    provider.capabilities,
+                )
+            except (ValueError, TypeError):
+                continue
+            models.append(model)
+            known.add(model_id)
     return [
         _provider_model_public(provider, model)
         for model in models
@@ -358,6 +490,16 @@ def _assistant_defaults(
     configured: dict,
     models: list[dict],
 ) -> dict[str, str | None]:
+    selected = str(
+        db.get_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, "") or ""
+    ).strip()
+    available_ids = {
+        str(item.get("id") or "")
+        for item in models
+        if isinstance(item, dict)
+    }
+    if selected and selected in available_ids:
+        return {"guide": selected, "admin": selected}
     pinned = configured.get("model")
     if pinned:
         return {"guide": pinned, "admin": pinned}
@@ -604,18 +746,35 @@ def _openai_provider(selection: ProviderSelection) -> OpenAICompatibleProvider:
         session_context=False,
         local_lifecycle=False,
     )
+    records = _assistant_tested_models({
+        "provider": OpenAICompatibleProvider.provider_id,
+        "provider_id": OpenAICompatibleProvider.provider_id,
+        "endpoint": endpoint,
+    })
+    records_by_id = {
+        str(record.get("id") or "").strip(): record
+        for record in records
+        if str(record.get("id") or "").strip()
+    }
+    model_ids = [model_id, *[
+        rid for rid in records_by_id if rid != model_id
+    ]]
+    models = []
+    for rid in model_ids:
+        record = records_by_id.get(rid, {"id": rid, "name": rid})
+        try:
+            models.append(_assistant_record_model(
+                OpenAICompatibleProvider.provider_id,
+                record,
+                capabilities,
+            ))
+        except (ValueError, TypeError):
+            continue
+    if not models:
+        raise AssistantProviderUnavailable("assistant model is not configured")
     return OpenAICompatibleProvider(
         base_url=endpoint,
-        models=(
-            ProviderModel(
-                id=model_id,
-                name=model_id,
-                provider=OpenAICompatibleProvider.provider_id,
-                context_limit=32_768,
-                compact_at=24_576,
-                capabilities=capabilities,
-            ),
-        ),
+        models=models,
         api_key=api_key or None,
         capabilities=capabilities,
         timeout=float(config.CHAT_TIMEOUT_S),
@@ -647,7 +806,10 @@ def _assistant_selection(
     provider = configured["provider"]
     configured_model = configured["model"]
     effective_provider = configured["provider_id"]
-    selected_model = model or configured_model
+    stored_default = str(
+        db.get_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, "") or ""
+    ).strip()
+    selected_model = model or stored_default or configured_model
     if effective_provider == DEFAULT_PROVIDER_ID and not selected_model:
         selected_model = "qwen3"
     elif effective_provider == "opencode" and not selected_model:
@@ -761,6 +923,7 @@ async def _assistant_probe(use: str) -> dict:
                 models = _provider_catalog(
                     opencode,
                     pinned_model=configured["model"],
+                    configured=configured_snapshot or configured,
                 )
                 model = next(
                     (
@@ -785,6 +948,19 @@ async def _assistant_probe(use: str) -> dict:
                 "capabilities": effective_capabilities.as_dict(),
             }
             models = [model]
+        for record in _assistant_tested_models(configured_snapshot or configured):
+            rid = str(record.get("id") or "").strip()
+            if not rid or any(item.get("id") == rid for item in models):
+                continue
+            try:
+                entry = _assistant_record_model(
+                    configured["provider_id"],
+                    record,
+                    effective_capabilities,
+                ).as_dict()
+            except (ValueError, TypeError):
+                continue
+            models.append(entry)
         defaults = _assistant_defaults(configured, models)
         return {
             "available": False,
@@ -806,6 +982,7 @@ async def _assistant_probe(use: str) -> dict:
     models = _provider_catalog(
         provider,
         pinned_model=configured_snapshot["model"],
+        configured=configured_snapshot,
     )
     defaults = _assistant_defaults(configured_snapshot, models)
     with suppress(Exception):
@@ -2451,7 +2628,50 @@ async def chat_provider_probe(payload: dict | None = None):
     use = str((payload or {}).get("use") or "chat").strip().lower()
     if use not in {"chat", "enhance"}:
         raise HTTPException(422, "use must be 'chat' or 'enhance'")
-    return await _assistant_probe(use)
+    result = await _assistant_probe(use)
+    if result.get("available"):
+        try:
+            configured = _assistant_provider_config()
+        except AssistantProviderUnavailable:
+            configured = None
+        model = result.get("model")
+        if configured is not None and isinstance(model, dict):
+            _remember_assistant_tested_model(configured, model)
+    return result
+
+
+@app.post("/api/chat/model")
+async def chat_model(payload: dict | None = None):
+    """Persist the model picked in the Kira pane as the default."""
+    model = str((payload or {}).get("model") or "").strip()
+    if not model or len(model) > 200:
+        raise HTTPException(422, "model is required")
+    try:
+        configured = _assistant_provider_config()
+    except AssistantProviderUnavailable as exc:
+        raise HTTPException(422, str(exc)) from None
+    provider_id = str(
+        configured.get("provider_id") or DEFAULT_PROVIDER_ID
+    )
+    known: set[str] = set()
+    if configured.get("model"):
+        known.add(str(configured["model"]).strip())
+    if provider_id == DEFAULT_PROVIDER_ID:
+        known.add(str(configured.get("model") or "qwen3").strip())
+    elif provider_id == "opencode":
+        known.update(str(item["id"]) for item in chat.list_models())
+    known.update(
+        str(item.get("id") or "").strip()
+        for item in _assistant_tested_models(configured)
+    )
+    if model not in known:
+        raise HTTPException(
+            409,
+            "model is not available for the selected assistant provider",
+        )
+    db.set_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, model)
+    event("chat_model_selected", model=model, provider=provider_id)
+    return {"model": model}
 
 
 def _studio_project_brief(project: dict) -> dict:
@@ -4232,6 +4452,10 @@ async def update_settings(data: SettingsUpdate):
     assistant_updates: dict[str, str] = {}
     if assistant_keys.intersection(updates):
         candidate = db.all_settings()
+        previous_assistant = {
+            key: str(candidate.get(key, "") or "").strip()
+            for key in assistant_keys
+        }
         for key in assistant_keys:
             if key not in updates:
                 continue
@@ -4245,6 +4469,11 @@ async def update_settings(data: SettingsUpdate):
         except AssistantProviderUnavailable as exc:
             raise HTTPException(422, str(exc)) from None
         db.set_settings(assistant_updates)
+        if any(
+            previous_assistant.get(key) != value
+            for key, value in assistant_updates.items()
+        ):
+            db.set_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, "")
     booleans = {"default_notify_discord", "default_notify_telegram", "prompt_enhance_default", "chat_workspace", "paid_confirm"}
     numbers = {"paid_monthly_usd", "paid_job_cap_usd"}
     for key, value in updates.items():

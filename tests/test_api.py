@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -13,10 +14,12 @@ def test_app_boots_and_profiles(temp_db_for_api, monkeypatch):
         response = client.get("/")
         assert response.status_code == 200
         assert "Kiyora" in response.text
+        assert 'V1.0.0' in response.text
         assert '/static/app.js?v=' in response.text
-        assert 'id="mode-switch"' in response.text
-        assert 'id="mode-local"' in response.text
-        assert 'id="mode-paid"' in response.text
+        assert 'id="view-switch"' in response.text
+        assert 'id="mode-switch"' not in response.text
+        assert 'id="mode-local"' not in response.text
+        assert 'id="mode-paid"' not in response.text
         assert 'id="paid-backend-list"' in response.text
         assert 'id="paid-confirm"' in response.text
         assert 'id="paid-ledger"' in response.text
@@ -428,16 +431,24 @@ def test_panes_use_decoupled_columns(temp_db_for_api):
 
     with TestClient(app) as client:
         html = client.get("/").text
-    assert html.count('class="layout-column"') == 2
+    assert html.count('class="layout-column') == 2
     for element_id in (
         "profile",
         "result-media",
-        "create-workbench-tabs",
         "create-panel-history",
         "metrics-panel",
         "create-panel-recipes",
     ):
         assert f'id="{element_id}"' in html
+    assert 'id="history-page-size"' in html
+    assert 'id="create-workbench-tabs"' not in html
+    assert html.index('id="profile"') < html.index('id="create-panel-recipes"')
+    assert html.index('id="create-panel-recipes"') < html.index('id="prompt"')
+    assert html.index('id="create-panel-recipes"') < html.index('id="create-panel-history"')
+    assert html.index('id="create-panel-history"') < html.index('class="panel result"')
+    assert html.index('class="panel result"') < html.index('id="metrics-panel"')
+    from app import config
+    assert " · Paid" in (config.STATIC_DIR / "app.js").read_text()
 
 
 def test_result_and_metrics_controls_are_compact(temp_db_for_api):
@@ -885,9 +896,11 @@ def test_enhance_and_result_controls_are_present(temp_db_for_api):
     ):
         assert f'id="{element_id}"' in html
     assert (
-        html.index('id="create-workbench-tabs"')
-        < html.index('id="create-panel-recipes"')
+        html.index('id="create-panel-recipes"')
         < html.index('id="recipes-tray"')
+        < html.index('id="prompt"')
+        < html.index('id="create-panel-history"')
+        < html.index('id="metrics-panel"')
     )
 
 
@@ -948,8 +961,17 @@ def test_settings_markup_has_policy_and_no_paths(temp_db_for_api):
     assert 'id="btn-reveal-outputs"' in html
     assert 'id="path-list"' not in html
     assert '<h3>Policy</h3>' in html
-    assert html.index("<h3>Notifications</h3>") < html.index("<h3>Policy</h3>")
-    assert html.index("<h3>Policy</h3>") > html.index("<h3>Paid</h3>")
+    assert html.index("<h3>Notifications</h3>") < html.index("<h3>Workflows</h3>")
+    assert html.index("<h3>Workflows</h3>") < html.index("<h3>Policy</h3>")
+    assert 'id="settings-tab-workflows"' not in html
+    assert 'id="settings-tab-policy"' not in html
+    services_panel = html[
+        html.index('id="settings-panel-services"'):
+        html.index('id="settings-panel-models"')
+    ]
+    assert '<h3>Workflows</h3>' in services_panel
+    assert '<h3>Policy</h3>' in services_panel
+    assert 'id="settings-panel-paid"' in html
 
 
 def test_docs_route_serves_readme_and_paths(temp_db_for_api):
