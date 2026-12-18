@@ -1960,3 +1960,130 @@ def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_
         FakeProfile(max_inputs=0),
     )
     assert "region" not in resolved["params"]
+
+
+def _real_png_upload(upload_id: str, size=(400, 300)) -> dict:
+    from PIL import Image
+
+    path = config.INPUT_DIR / f"{upload_id}_real.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, (20, 90, 160)).save(path)
+    return db.create_upload({
+        "id": upload_id,
+        "original_name": "real.png",
+        "stored_name": path.name,
+        "path": str(path),
+        "mime": "image/png",
+        "size": path.stat().st_size,
+        "kind": "image",
+        "created_at": db.now_iso(),
+    })
+
+
+def test_region_edit_crops_then_composites_only_inside_the_area(tmp_path):
+    import io
+
+    from PIL import Image
+
+    from app import region_edit
+
+    source = tmp_path / "src.png"
+    Image.new("RGB", (400, 300), (20, 90, 160)).save(source)
+    region = {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}
+    prepared = region_edit.prepare(source, region)
+    crop = Image.open(io.BytesIO(prepared.crop_png))
+    assert max(crop.size) >= 768 and all(side % 16 == 0 for side in crop.size)
+    assert prepared.plan["inner"] == [100, 75, 300, 225]
+
+    generated = io.BytesIO()
+    Image.new("RGB", crop.size, (250, 10, 10)).save(generated, "PNG")
+    out = Image.open(io.BytesIO(region_edit.composite(source, prepared.plan, generated.getvalue())))
+    assert out.size == (400, 300)
+    assert out.getpixel((200, 150)) == (250, 10, 10)
+    assert out.getpixel((5, 5)) == (20, 90, 160)
+    assert out.getpixel((395, 295)) == (20, 90, 160)
+
+
+def test_studio_job_with_area_sends_crop_and_full_image_and_needs_an_edit_profile(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _real_png_upload("area-src")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Retouch", "template": "edit",
+        }).json()
+        base = f"/api/studio/projects/{project['id']}"
+        item = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["area-src"], "prompt": "make the sky violet",
+        }).json()["items"][0]
+        region = {"x": 0.1, "y": 0.1, "w": 0.4, "h": 0.3, "source": "upload:area-src"}
+        client.post(f"{base}/items/{item['id']}", json={"params": {"region": region}})
+
+        made = client.post(f"{base}/items/{item['id']}/generate", json={})
+        assert made.status_code == 200, made.text
+        job = db.get_job(made.json()["id"])
+        crop_id, full_id = job["inputs"]
+        assert full_id == "area-src" and crop_id != full_id
+        assert job["params"]["region_edit"]["inner"] == [40, 30, 200, 120]
+        assert job["params"]["region_edit"]["source_upload_id"] == full_id
+        assert "second image" in job["prompt"]
+        assert "region" not in job["params"]
+
+        text_only = client.post(f"{base}/items/{item['id']}/generate", json={"profile": "sdxl_fast"})
+        assert text_only.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_save_outputs_pastes_area_edit_back_into_the_source(temp_db_for_api):
+    import io
+
+    from PIL import Image
+
+    import app.main as main
+    from app.jobs import JobManager
+
+    record = _real_png_upload("paste-src")
+    from app import region_edit
+
+    plan = {
+        "source_upload_id": record["id"],
+        **region_edit.prepare(record["path"], {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}).plan,
+    }
+    job = db.create_job({
+        "id": "area-job", "profile": "flux3_edit", "prompt": "x", "status": "running",
+        "policy_rating": "public", "policy_origin": "core", "backend": "local",
+        "mode": "local", "params": {"region_edit": plan},
+    })
+    generated = io.BytesIO()
+    Image.new("RGB", tuple(plan["crop_size"]), (250, 10, 10)).save(generated, "PNG")
+
+    class Client:
+        async def view(self, filename, subfolder="", type_="output"):
+            return generated.getvalue()
+
+    class Backend:
+        id = "local"
+        is_local = True
+
+        def client(self):
+            return Client()
+
+    worker = JobManager(main.registry, main.backends, main.lora_registry)
+    worker._owned_outputs[job["id"]] = set()
+    entry = {"outputs": {"9": {"images": [
+        {"filename": "gen.jpg", "subfolder": "", "type": "output"}
+    ]}}}
+    outputs = await worker._save_outputs(job["id"], entry, Backend())
+
+    assert outputs[0].endswith(".png")
+    with Image.open(config.OUTPUT_DIR / outputs[0]) as out:
+        assert out.size == (400, 300)
+        assert out.getpixel((200, 150)) == (250, 10, 10)
+        assert out.getpixel((2, 2)) == (20, 90, 160)

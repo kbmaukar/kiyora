@@ -26,6 +26,7 @@ from . import (
     paid,
     postprocess,
     rating_policy,
+    region_edit,
     webhooks,
 )
 from .backends import Backend, BackendRegistry
@@ -1498,6 +1499,26 @@ class JobManager:
                     raise ComfyError(
                         f"Inpaint output could not be composited: {exc}"
                     ) from exc
+                if self._job_cancelled(job_id):
+                    cleanup_error = self._cleanup_outputs(created)
+                    if cleanup_error:
+                        raise cleanup_error
+                    return []
+            plan = (job.get("params") or {}).get("region_edit")
+            if plan:
+                source = db.get_upload(str(plan.get("source_upload_id") or ""))
+                if source is None:
+                    raise ComfyError("Area edit source upload disappeared during execution")
+                try:
+                    payload = await asyncio.to_thread(
+                        region_edit.composite,
+                        source["path"],
+                        plan,
+                        payload,
+                    )
+                except region_edit.RegionEditError as exc:
+                    raise ComfyError(f"Area edit could not be composited: {exc}") from exc
+                filename = f"{Path(filename).stem}.png"
                 if self._job_cancelled(job_id):
                     cleanup_error = self._cleanup_outputs(created)
                     if cleanup_error:

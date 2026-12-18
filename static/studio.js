@@ -1525,7 +1525,7 @@ function renderStudioInspector({ preserveEditor = false } = {}) {
     castSlot.innerHTML = "";
     if (castBox) castSlot.appendChild(castBox);
   }
-  body.append(paramsBox, refsBox, renderStudioRegion(item));
+  body.append(paramsBox, refsBox, renderStudioRegion(item, selectedProfile));
   if (candidates.length) body.appendChild(actions);
   body.appendChild(takes);
 }
@@ -1564,7 +1564,7 @@ async function saveStudioRegion(item, region) {
   }
 }
 
-function renderStudioRegion(item) {
+function renderStudioRegion(item, profile = null) {
   const box = document.createElement("details");
   box.className = "studio-params studio-region";
   box.open = Boolean(item.params?.region);
@@ -1578,7 +1578,7 @@ function renderStudioRegion(item) {
   const note = document.createElement("p");
   note.className = "tiny muted";
   note.textContent = source
-    ? "Mark a rectangle so the prompt applies to that part only. The full image stays attached as context."
+    ? "Mark a rectangle so the prompt changes that part only. The crop goes to an image-edit model with the whole image as context, then is pasted back so everything outside the box stays untouched."
     : "Generate a take or add a reference image to mark an area on it.";
   box.appendChild(note);
   if (!source) return box;
@@ -1598,6 +1598,13 @@ function renderStudioRegion(item) {
     preview.appendChild(mark);
   }
   box.appendChild(preview);
+  const canEdit = profile && profile.max_inputs > 0 && profile.requires_input === "image";
+  if (region && profile && !canEdit) {
+    const warn = document.createElement("p");
+    warn.className = "tiny studio-region-warn";
+    warn.textContent = "This profile cannot take an image. Choose an image-edit profile, or clear the area.";
+    box.appendChild(warn);
+  }
   if (stale) {
     const warn = document.createElement("p");
     warn.className = "tiny studio-region-warn";
@@ -2091,6 +2098,7 @@ function renderStudioTake(job, item) {
     job.status === "running" && job.progress_pct != null ? `${job.progress_pct}%` : null,
     job.profile,
     clip ? "clip" : null,
+    job.params?.region_edit ? "area" : null,
     job.params?.seed !== undefined && job.params?.seed !== null
       ? `seed ${job.params.seed}`
       : null,

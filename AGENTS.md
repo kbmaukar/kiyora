@@ -247,8 +247,15 @@ workflow projects that move through **draft → lock → produce**:
   section opens a modal where a rectangle is drawn on the item's source image
   (chosen take, edit source, anchor, else newest take). It is stored as
   `item.params.region` (`x, y, w, h` as 0–1 fractions plus a `source` key) and
-  validated by `studio.normalize_region()`. `resolve_generation()` drops it, so
-  it is saved but not yet applied to a workflow.
+  validated by `studio.normalize_region()`. `_studio_job()` applies it as
+  **crop → edit → composite** (`app/region_edit.py`): the area plus ~15 % context
+  is cropped and scaled to a model-friendly size and registered as Ref 1, the
+  whole source image is Ref 2 (context), and the prompt gains a short hint. The
+  job keeps the plan in `params.region_edit`; `JobManager._save_outputs()` pastes
+  the edited crop back with a feathered edge so pixels outside the box stay
+  identical, and stores the full-size PNG. It needs an image-edit profile (a
+  text-only or inpaint-candidate profile gets a 400, never a silent drop), and
+  `resolve_generation()` drops the raw `region` param.
 - **Exports** (`POST /api/studio/projects/{id}/export`) build a contact sheet,
   a zip of the accepted takes, or a slideshow mp4 from the accepted stills under
   `data/outputs/exports/`. They are artefacts, not jobs: no queue, no premium.

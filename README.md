@@ -937,7 +937,10 @@ The rail groups projects under **Image** and **Video**. Both start collapsed,
 open on their own when they gain a project or hold the open one, and can be
 folded by hand; the choice is remembered. In the inspector, **Area** opens a
 rectangle selector on the item's source image. The area is saved with the item
-and shown on its preview; it is not yet applied to generation.
+and shown on its preview. Generating with an image-edit profile crops the area
+(plus some surrounding context), sends it with the whole image as context, then
+pastes the result back, so everything outside the box stays pixel-identical.
+Text-only profiles refuse an item that has an area.
 
 The inspector leads with the item **Label**, then folds its controls into
 collapsible **Draft**, **Cast**, **Parameters**, **References** and **Takes**

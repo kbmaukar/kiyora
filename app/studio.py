@@ -452,7 +452,7 @@ def resolve_generation(
     settings = project.get("settings") or {}
     item_params = dict(item.get("params") or {})
     explicit_seed = item_params.get("seed") if "seed" in item_params else None
-    # The marked area is saved on the item but not sent to a workflow yet.
+    # The marked area is applied by the caller (crop, edit, composite), not by a workflow param.
     item_params.pop("region", None)
 
     presets = item_params.pop("presets", None)
