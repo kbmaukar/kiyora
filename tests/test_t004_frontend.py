@@ -96,7 +96,7 @@ def test_create_responsive_layout_and_status_are_wired():
     css = (ROOT / "static/app.css").read_text()
     js = (ROOT / "static/app.js").read_text()
 
-    assert "grid-template-columns: 288px minmax(0, 1fr) 320px" in css
+    assert "grid-template-columns: var(--pane-a, 288px) minmax(0, 1fr) var(--pane-c, 320px)" in css
     assert "@media (max-width: 1060px)" in css
     assert "@media (max-width: 700px)" in css
     assert ".tabbar {" in css

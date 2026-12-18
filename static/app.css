@@ -782,7 +782,7 @@ html.theme-shift, html.theme-shift *, html.theme-shift *::before, html.theme-shi
 
 .create {
   display: grid;
-  grid-template-columns: 288px minmax(0, 1fr) 320px;
+  grid-template-columns: var(--pane-a, 288px) minmax(0, 1fr) var(--pane-c, 320px);
   align-items: stretch;
   min-height: calc(100vh - 44px);
 }
@@ -1395,6 +1395,39 @@ html.theme-shift, html.theme-shift *, html.theme-shift *::before, html.theme-shi
 
 .tabbar { display: none; }
 
+/* ---------- pane resizers ---------- */
+.create, .studio-grid { position: relative; }
+.pane-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 6;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+.pane-resizer[data-edge="start"] { left: calc(var(--pane-a, 288px) - 3px); }
+.pane-resizer[data-edge="end"] { right: calc(var(--pane-c, 320px) - 3px); }
+.studio-grid > .pane-resizer[data-edge="start"] { left: calc(var(--pane-a, 240px) - 3px); }
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+  transition: background-color .12s ease, box-shadow .12s ease;
+}
+.pane-resizer:hover::after,
+.pane-resizer:focus-visible::after,
+.pane-resizer.dragging::after { background: var(--signal); box-shadow: 0 0 0 1px var(--signal); }
+.pane-resizer:focus-visible { outline: none; }
+body.pane-dragging { cursor: col-resize; user-select: none; }
+body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
+@media (max-width: 1060px) { .pane-resizer { display: none; } }
+
 /* ---------- responsive: Create and shell ---------- */
 
 @media (max-width: 1060px) {
@@ -1480,7 +1513,7 @@ html.theme-shift, html.theme-shift *, html.theme-shift *::before, html.theme-shi
 .studio-anchor .ghost { align-self: flex-start; }
 .studio-grid {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 320px;
+  grid-template-columns: var(--pane-a, 240px) minmax(0, 1fr) var(--pane-c, 320px);
   align-items: start;
   gap: 0;
   min-height: calc(100vh - 44px);

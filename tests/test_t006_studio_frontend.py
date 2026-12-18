@@ -96,7 +96,7 @@ def test_studio_layout_uses_two_stage_responsive_breakpoints():
 
     assert "@media (max-width: 1060px)" in css
     assert "@media (max-width: 700px)" in css
-    assert ".studio-grid {\n  display: grid;\n  grid-template-columns: 240px minmax(0, 1fr) 320px" in css
+    assert ".studio-grid {\n  display: grid;\n  grid-template-columns: var(--pane-a, 240px) minmax(0, 1fr) var(--pane-c, 320px)" in css
     assert ".studio-grid { grid-template-columns: 216px minmax(0, 1fr); }" in css
     assert ".studio-inspector {" in css
     assert ".studio-inspector.sheet-open" in css
