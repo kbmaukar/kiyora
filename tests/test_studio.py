@@ -408,7 +408,7 @@ def test_sample_free_starters_preserve_project_behavior(temp_db):
 def test_new_project_templates_are_flat_with_none():
     source = (config.STATIC_DIR / "studio.js").read_text(encoding="utf-8")
     assert 'createElement("optgroup")' not in source
-    assert 'ids: ["character", "free"]' in source
+    assert 'ids: ["character", "edit", "free"]' in source
     assert 'ids: ["animation", "video_free"]' in source
     assert "template.rail_name || template.name" in source
     assert "template?.samples || []" in source

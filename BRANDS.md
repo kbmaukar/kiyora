@@ -71,6 +71,10 @@ command header. Studio keeps rail │ board │ inspector, with a tree rail, sce
 numbered items with state flags, and a property-list inspector with a sticky
 "Generate next take". Kira opens as a header-toggled overlay. Below ~700 px the
 panes collapse to one column; Studio's inspector becomes a bottom sheet.
+Above 1060 px the outer panes are draggable (Create 240–520 / 260–560 px, Studio
+200–420 / 280–560 px, never leaving 360 px for the centre), also by arrow keys,
+reset by double-click, and remembered per view. The theme control is a single
+Tide ↔ Mist toggle (sun/moon swap, no system option or menu).
 
 **Mark and wordmark.** A monolithic K (vertical stem plus one diagonal aperture)
 on a navy tile, K in `#E7EEF7`; the aperture dot is the mint→cyan gradient. The

@@ -234,6 +234,15 @@ workflow projects that move through **draft → lock → produce**:
 - **Batch** (`POST /api/studio/projects/{id}/batch`) turns one prompt per line
   into board items and optionally queues a take for each; it is the same
   `_studio_job()` path, so the queue stays serial.
+- **Batch Edit** (`edit` template, `settings.workflow = "edit"`) skips draft and
+  lock: `POST /api/studio/projects/{id}/batch-edit` makes one board item per
+  uploaded source image (its `reference_ids`) with one shared edit instruction,
+  and `POST .../run-pending` queues every item with no take in flight or
+  accepted. The produce profile runs without an anchor in this workflow.
+- **Asset transfer** (`app/studio_transfer.py`): `POST .../import` copies cast,
+  pins and optionally the look (negative, suffix, presets, params, LoRAs) from
+  another project by reference to the same uploads; `GET .../bundle` and
+  `POST .../import-bundle` move the same material as a zip with a manifest.
 - **Exports** (`POST /api/studio/projects/{id}/export`) build a contact sheet,
   a zip of the accepted takes, or a slideshow mp4 from the accepted stills under
   `data/outputs/exports/`. They are artefacts, not jobs: no queue, no premium.

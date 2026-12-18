@@ -21,11 +21,14 @@ const STUDIO = {
   batchJobs: new Map(),
   batchRequests: new Map(),
   projectRequest: 0,
+  editSources: [],
+  editProjectId: null,
+  transfer: { source: null, detail: null },
 };
 window.STUDIO = STUDIO;
 
 const STUDIO_TEMPLATE_GROUPS = [
-  { label: "Image", ids: ["character", "free"] },
+  { label: "Image", ids: ["character", "edit", "free"] },
   { label: "Video", ids: ["animation", "video_free"] },
 ];
 
@@ -156,7 +159,11 @@ function studioItemCover(item) {
   const jobs = (item.jobs || []).filter((job) => job.status === "succeeded" && job.outputs?.length);
   const chosen = jobs.find((job) => job.id === item.chosen_job_id);
   const job = chosen || jobs[0];
-  return job ? studioJobThumb(job) : "";
+  if (job) return studioJobThumb(job);
+  // An edit item shows its source image until a take replaces it.
+  const source = item.kind === "edit" && studioTargetMedia() === "image"
+    ? (item.reference_ids || [])[0] : null;
+  return source ? withToken("/media/inputs/" + source) : "";
 }
 
 function studioStartPolling() {
@@ -761,6 +768,7 @@ function handleStudioNestedDialogKeyboard(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (dialog.id === "studio-cast-modal") closeStudioCastModal();
+    else if (dialog.id === "studio-transfer-modal") closeStudioTransfer();
     else if (dialog.id === "compare-modal" && typeof closeCompare === "function") closeCompare();
     else dialog.classList.add("hidden");
     return;
@@ -804,8 +812,18 @@ function renderStudio({ preserveEditor = false } = {}) {
     !project || !project.anchor?.upload_id,
   );
   $("#studio-inspector-open").classList.toggle("hidden", !project);
-  $("#studio-batch").classList.toggle("hidden", !project);
+  const edit = studioIsEdit(project);
+  $("#studio-batch").classList.toggle("hidden", !project || edit);
+  $("#studio-edit-batch").classList.toggle("hidden", !project || !edit);
   $("#studio-batch-toggle").classList.toggle("hidden", !project);
+  $("#studio-transfer-open").classList.toggle("hidden", !project);
+  $("#studio-batch-toggle-label").textContent = edit ? "Add images" : "Batch add";
+  if (edit && STUDIO.editProjectId !== project.id) {
+    STUDIO.editProjectId = project.id;
+    STUDIO.editSources = [];
+    $("#studio-edit-batch").open = !(project.items || []).length;
+  }
+  renderStudioEditPanel();
   syncStudioBatchToggle();
 
   renderStudioAnchor();
@@ -1087,7 +1105,7 @@ function studioGenerateLabel(item, profile) {
 function renderStudioDraft({ preserveEditor = false } = {}) {
   const box = $("#studio-draft");
   const project = STUDIO.project;
-  const show = Boolean(project && !project.anchor?.upload_id);
+  const show = Boolean(project && !project.anchor?.upload_id && !studioIsEdit(project));
   box.classList.toggle("hidden", !show);
   if (project && STUDIO.draftProjectId !== project.id) {
     STUDIO.draftProjectId = project.id;
@@ -1142,6 +1160,17 @@ function renderStudioContinueMode(project) {
 }
 
 const STUDIO_STEPS = ["Draft", "Lock", "Produce"];
+const STUDIO_EDIT_STEPS = ["Sources", "Edit", "Review"];
+
+function studioIsEdit(project = STUDIO.project) {
+  return project?.settings?.workflow === "edit";
+}
+
+function studioPendingItems(project = STUDIO.project) {
+  return (project?.items || []).filter((item) =>
+    !item.chosen_job_id && ["empty", "failed", "cancelled", "interrupted"].includes(item.state),
+  );
+}
 
 function renderStudioSteps(project) {
   const steps = $("#studio-steps");
@@ -1150,10 +1179,14 @@ function renderStudioSteps(project) {
   steps.innerHTML = "";
   if (!project) return;
   const anchored = Boolean(project.anchor?.upload_id);
-  const current = !anchored ? 0
-    : project.stage === "producing" ? 2
-      : project.stage === "done" ? 3 : 1;
-  for (const [index, name] of STUDIO_STEPS.entries()) {
+  const edit = studioIsEdit(project);
+  const items = project.items || [];
+  const current = edit
+    ? (!items.length ? 0 : items.every((item) => item.chosen_job_id) ? 3 : 1)
+    : !anchored ? 0
+      : project.stage === "producing" ? 2
+        : project.stage === "done" ? 3 : 1;
+  for (const [index, name] of (edit ? STUDIO_EDIT_STEPS : STUDIO_STEPS).entries()) {
     const step = document.createElement("li");
     const state = index < current ? "done" : index === current ? "current" : "next";
     step.className = "studio-step " + state;
@@ -1180,6 +1213,14 @@ function renderStudioStage() {
   stage.classList.remove("hidden");
   const target = studioTargetMedia(project);
   const noun = target === "video" ? "clip" : "image";
+  if (studioIsEdit(project)) {
+    const items = project.items || [];
+    const accepted = items.filter((item) => item.chosen_job_id).length;
+    stage.textContent = items.length
+      ? `${accepted} of ${items.length} accepted · ${studioPendingItems(project).length} waiting. Accept one take per image to finish.`
+      : "Add the images you want to edit, then describe the change once for all of them.";
+    return;
+  }
   if (project.anchor?.upload_id) {
     const anchorMedia = studioAnchorMedia(project);
     if (target === "video" && anchorMedia === "image") {
@@ -1272,18 +1313,19 @@ function renderStudioBoard() {
     }));
     board.appendChild(card);
   }
-  const canAdd = project.stage !== "draft" || Boolean(project.anchor?.upload_id);
+  const edit = studioIsEdit(project);
+  const canAdd = edit || project.stage !== "draft" || Boolean(project.anchor?.upload_id);
   const add = document.createElement("button");
   add.type = "button";
   add.id = "studio-add-item";
   add.className = "studio-card studio-card-add";
   add.disabled = !canAdd;
-  add.title = canAdd ? "Add a board item" : "Lock a direction first";
+  add.title = canAdd ? (edit ? "Add source images" : "Add a board item") : "Lock a direction first";
   add.innerHTML =
     '<span class="studio-card-add-icon" aria-hidden="true">+</span>' +
-    '<span class="studio-card-label">Add item</span>' +
-    `<span class="studio-card-meta tiny muted">${canAdd ? "New board item" : "Lock a direction first"}</span>`;
-  add.addEventListener("click", addStudioItem);
+    `<span class="studio-card-label">${edit ? "Add images" : "Add item"}</span>` +
+    `<span class="studio-card-meta tiny muted">${canAdd ? (edit ? "Each becomes an item" : "New board item") : "Lock a direction first"}</span>`;
+  add.addEventListener("click", edit ? openStudioEditPanel : addStudioItem);
   board.appendChild(add);
 }
 
@@ -2554,18 +2596,368 @@ async function cancelStudioJob(job) {
   }
 }
 
+function studioBatchPanel() {
+  return studioIsEdit() ? $("#studio-edit-batch") : $("#studio-batch");
+}
+
 function syncStudioBatchToggle() {
   const toggle = $("#studio-batch-toggle");
-  const batch = $("#studio-batch");
+  const batch = studioBatchPanel();
   if (!toggle || !batch) return;
   toggle.setAttribute("aria-expanded", String(batch.open));
+  toggle.setAttribute("aria-controls", batch.id);
+}
+
+function openStudioEditPanel() {
+  const panel = $("#studio-edit-batch");
+  panel.open = true;
+  syncStudioBatchToggle();
+  $("#studio-edit-file").click();
+}
+
+function renderStudioEditPanel() {
+  const project = STUDIO.project;
+  const edit = studioIsEdit(project);
+  const list = $("#studio-edit-sources");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!edit) return;
+  for (const source of STUDIO.editSources) {
+    const chip = document.createElement("div");
+    chip.className = "studio-pin";
+    const img = document.createElement("img");
+    img.src = withToken(source.url);
+    img.alt = "";
+    const name = document.createElement("span");
+    name.className = "studio-pin-name";
+    name.textContent = source.name;
+    chip.append(img, name, studioIconButton("delete", "Remove source image", () => {
+      STUDIO.editSources = STUDIO.editSources.filter((entry) => entry.id !== source.id);
+      renderStudioEditPanel();
+    }));
+    list.appendChild(chip);
+  }
+  const busy = STUDIO.batchRequests.has(project.id);
+  const ready = STUDIO.editSources.length > 0 && !busy;
+  $("#btn-studio-edit-add").disabled = !ready;
+  $("#btn-studio-edit-run").disabled = !ready;
+  const pending = studioPendingItems(project).length;
+  const run = $("#btn-studio-run-pending");
+  run.classList.toggle("hidden", !pending);
+  run.disabled = busy;
+  run.textContent = `Run pending (${pending})`;
+}
+
+async function stageStudioEditFiles(fileList) {
+  const project = STUDIO.project;
+  if (!project) return;
+  const files = Array.from(fileList || []).filter((file) =>
+    file && (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name)),
+  );
+  if (!files.length) {
+    toast("Choose image files to edit.", "error");
+    return;
+  }
+  for (const file of files) {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const upload = await api("/api/uploads", { method: "POST", body: form });
+      if (STUDIO.project?.id !== project.id) return;
+      STUDIO.editSources.push({
+        id: upload.id,
+        name: upload.original_name || file.name,
+        url: `/media/inputs/${upload.id}`,
+      });
+      renderStudioEditPanel();
+    } catch (error) {
+      toast(error.message, "error");
+      return;
+    }
+  }
+}
+
+async function submitStudioBatchEdit(generate) {
+  const project = STUDIO.project;
+  if (!project || !STUDIO.editSources.length) return;
+  const projectId = project.id;
+  const prompt = $("#studio-edit-prompt").value.trim();
+  if (generate && !prompt) {
+    toast("Describe the edit first.", "error");
+    $("#studio-edit-prompt").focus();
+    return;
+  }
+  if (STUDIO.batchRequests.has(projectId)) return;
+  STUDIO.batchRequests.set(projectId, { token: Symbol("studio-edit") });
+  renderStudioEditPanel();
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(projectId) + "/batch-edit",
+      {
+        method: "POST",
+        json: {
+          upload_ids: STUDIO.editSources.map((source) => source.id),
+          prompt,
+          generate: Boolean(generate),
+        },
+      },
+    );
+    STUDIO.editSources = [];
+    if (generate) {
+      STUDIO.batchJobs.set(
+        projectId,
+        new Map((result.jobs || []).map((job) => [job.id, job])),
+      );
+    }
+    toast(
+      generate
+        ? `Added ${result.items.length} images and queued ${result.jobs.length} edits`
+        : `Added ${result.items.length} images to the board`,
+      "ok",
+    );
+    if (STUDIO.project?.id === projectId) await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    STUDIO.batchRequests.delete(projectId);
+    if (STUDIO.project?.id === projectId) renderStudioEditPanel();
+  }
+}
+
+async function runStudioPending() {
+  const project = STUDIO.project;
+  if (!project || STUDIO.batchRequests.has(project.id)) return;
+  STUDIO.batchRequests.set(project.id, { token: Symbol("studio-run") });
+  renderStudioEditPanel();
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/run-pending",
+      { method: "POST", json: {} },
+    );
+    STUDIO.batchJobs.set(
+      project.id,
+      new Map((result.jobs || []).map((job) => [job.id, job])),
+    );
+    toast(`Queued ${result.jobs.length} edits`, "ok");
+    if (STUDIO.project?.id === project.id) await refreshStudioProject();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    STUDIO.batchRequests.delete(project.id);
+    if (STUDIO.project?.id === project.id) renderStudioEditPanel();
+  }
+}
+
+function studioTransferError(message) {
+  const box = $("#studio-transfer-error");
+  box.textContent = message || "";
+  box.classList.toggle("hidden", !message);
+}
+
+function openStudioTransfer() {
+  if (!STUDIO.project) return;
+  const dialog = $("#studio-transfer-modal");
+  const select = $("#studio-transfer-source");
+  select.innerHTML = "";
+  const others = STUDIO.projects.filter((entry) => entry.id !== STUDIO.project.id);
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = others.length ? "Choose a project…" : "No other projects yet";
+  select.appendChild(placeholder);
+  for (const entry of others) {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    option.textContent = entry.name;
+    select.appendChild(option);
+  }
+  select.disabled = !others.length;
+  STUDIO.transfer = { source: null, detail: null };
+  $("#studio-transfer-pick").innerHTML = "";
+  $("#btn-studio-transfer-import").disabled = true;
+  studioTransferError("");
+  $("#studio-transfer-export").href = withToken(
+    `/api/studio/projects/${encodeURIComponent(STUDIO.project.id)}/bundle`,
+  );
+  dialog.classList.remove("hidden");
+  openStudioNestedDialog(dialog);
+  setTimeout(() => select.focus(), 0);
+}
+
+function closeStudioTransfer() {
+  const dialog = $("#studio-transfer-modal");
+  dialog.classList.add("hidden");
+  closeStudioNestedDialog(dialog);
+}
+
+function studioTransferRow(id, text, note, checked = true) {
+  const row = document.createElement("label");
+  row.className = "check studio-transfer-row";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = checked;
+  box.dataset.transferId = id;
+  const label = document.createElement("span");
+  label.textContent = text;
+  const meta = document.createElement("span");
+  meta.className = "tiny muted";
+  meta.textContent = note;
+  row.append(box, label, meta);
+  return row;
+}
+
+async function loadStudioTransferSource(projectId) {
+  const pick = $("#studio-transfer-pick");
+  pick.innerHTML = "";
+  $("#btn-studio-transfer-import").disabled = true;
+  studioTransferError("");
+  STUDIO.transfer = { source: projectId || null, detail: null };
+  if (!projectId) return;
+  try {
+    const detail = await api("/api/studio/projects/" + encodeURIComponent(projectId));
+    if (STUDIO.transfer.source !== projectId) return;
+    STUDIO.transfer.detail = detail;
+    const assets = detail.assets || [];
+    const pins = detail.pins || [];
+    const settings = detail.settings || {};
+    const hasLook = ["negative", "prompt_suffix", "lora_mode"].some((key) => settings[key])
+      || (settings.loras || []).length > 0;
+    if (!assets.length && !pins.length && !hasLook) {
+      const empty = document.createElement("p");
+      empty.className = "tiny muted";
+      empty.textContent = "That project has no cast, pinned references or look to import.";
+      pick.appendChild(empty);
+      return;
+    }
+    for (const asset of assets) {
+      pick.appendChild(studioTransferRow(`asset:${asset.id}`, asset.name, asset.role));
+    }
+    if (pins.length) {
+      pick.appendChild(studioTransferRow(
+        "pins", `Pinned references (${pins.length})`, "reference images",
+      ));
+    }
+    if (hasLook) {
+      pick.appendChild(studioTransferRow(
+        "look", "Look", "negative, suffix, LoRAs, presets", false,
+      ));
+    }
+    $("#btn-studio-transfer-import").disabled = false;
+  } catch (error) {
+    studioTransferError(error.message);
+  }
+}
+
+async function importStudioAssets() {
+  const project = STUDIO.project;
+  const detail = STUDIO.transfer.detail;
+  if (!project || !detail) return;
+  const picked = [...$("#studio-transfer-pick").querySelectorAll("input[data-transfer-id]")]
+    .filter((box) => box.checked)
+    .map((box) => box.dataset.transferId);
+  if (!picked.length) {
+    studioTransferError("Tick at least one thing to import.");
+    return;
+  }
+  const button = $("#btn-studio-transfer-import");
+  button.disabled = true;
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/import",
+      {
+        method: "POST",
+        json: {
+          source_project_id: detail.id,
+          asset_ids: picked.filter((id) => id.startsWith("asset:")).map((id) => id.slice(6)),
+          pins: picked.includes("pins"),
+          look: picked.includes("look"),
+        },
+      },
+    );
+    announceStudioTransfer(result.counts);
+    closeStudioTransfer();
+    STUDIO.project = result.project;
+    renderStudio();
+  } catch (error) {
+    studioTransferError(error.message);
+    button.disabled = false;
+  }
+}
+
+async function importStudioBundle(file) {
+  const project = STUDIO.project;
+  if (!project || !file) return;
+  const form = new FormData();
+  form.append("file", file);
+  form.append("look", $("#studio-transfer-bundle-look").checked ? "true" : "false");
+  studioTransferError("");
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/import-bundle",
+      { method: "POST", body: form },
+    );
+    announceStudioTransfer(result.counts);
+    closeStudioTransfer();
+    STUDIO.project = result.project;
+    renderStudio();
+  } catch (error) {
+    studioTransferError(error.message);
+  }
+}
+
+function announceStudioTransfer(counts) {
+  const parts = [
+    counts.assets ? `${counts.assets} cast` : null,
+    counts.pins ? `${counts.pins} reference${counts.pins === 1 ? "" : "s"}` : null,
+    counts.look ? "look" : null,
+  ].filter(Boolean);
+  toast(
+    parts.length
+      ? `Imported ${parts.join(", ")}${counts.skipped ? ` · ${counts.skipped} already here` : ""}`
+      : "Nothing new to import",
+    parts.length ? "ok" : "warn",
+  );
 }
 
 function bindStudio() {
   $("#studio-batch-toggle").addEventListener("click", () => {
-    const batch = $("#studio-batch");
+    const batch = studioBatchPanel();
     batch.open = !batch.open;
     syncStudioBatchToggle();
+  });
+  $("#studio-edit-batch").addEventListener("toggle", syncStudioBatchToggle);
+  $("#studio-batch").addEventListener("toggle", syncStudioBatchToggle);
+  $("#studio-edit-pick").addEventListener("click", () => $("#studio-edit-file").click());
+  $("#studio-edit-file").addEventListener("change", () => {
+    stageStudioEditFiles($("#studio-edit-file").files);
+    $("#studio-edit-file").value = "";
+  });
+  const editDrop = $("#studio-edit-batch");
+  editDrop.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    editDrop.classList.add("dragover");
+  });
+  editDrop.addEventListener("dragleave", () => editDrop.classList.remove("dragover"));
+  editDrop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    editDrop.classList.remove("dragover");
+    stageStudioEditFiles(event.dataTransfer?.files);
+  });
+  $("#btn-studio-edit-add").addEventListener("click", () => submitStudioBatchEdit(false));
+  $("#btn-studio-edit-run").addEventListener("click", () => submitStudioBatchEdit(true));
+  $("#btn-studio-run-pending").addEventListener("click", runStudioPending);
+  $("#studio-transfer-open").addEventListener("click", openStudioTransfer);
+  $("#btn-close-studio-transfer").addEventListener("click", closeStudioTransfer);
+  $("#studio-transfer-modal").addEventListener("click", (event) => {
+    if (event.target === $("#studio-transfer-modal")) closeStudioTransfer();
+  });
+  $("#studio-transfer-source").addEventListener("change", (event) => {
+    loadStudioTransferSource(event.target.value);
+  });
+  $("#btn-studio-transfer-import").addEventListener("click", importStudioAssets);
+  $("#studio-transfer-bundle-pick").addEventListener("click", () => $("#studio-transfer-bundle").click());
+  $("#studio-transfer-bundle").addEventListener("change", () => {
+    importStudioBundle($("#studio-transfer-bundle").files[0]);
+    $("#studio-transfer-bundle").value = "";
   });
   $("#studio-new-project").addEventListener("click", () => openStudioProjectModal());
   $("#studio-project-description").addEventListener("blur", saveStudioDescription);

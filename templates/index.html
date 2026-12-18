@@ -468,6 +468,11 @@
             <span class="tiny muted" id="studio-project-meta"></span>
           </div>
           <div class="row wrap" id="studio-stage-actions">
+            <button class="ghost small hidden" id="studio-transfer-open" type="button"
+                    title="Import or export cast and references">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-download"></use></svg>
+              Assets
+            </button>
             <button class="ghost small hidden" id="studio-batch-toggle" type="button"
                     aria-expanded="false" aria-controls="studio-batch">
               <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-plus"></use></svg>
@@ -524,6 +529,26 @@
                role="status" aria-live="polite">
             <div class="progress"><div class="progress-bar" id="studio-batch-progress-bar"></div></div>
             <span class="tiny muted" id="studio-batch-progress-label"></span>
+          </div>
+        </details>
+
+        <details class="studio-batch studio-edit-batch hidden" id="studio-edit-batch">
+          <summary class="sr-only">Batch edit images</summary>
+          <div class="studio-edit-drop" id="studio-edit-drop">
+            <input type="file" id="studio-edit-file" accept="image/*" multiple hidden>
+            <button class="ghost small" id="studio-edit-pick" type="button">+ Choose source images</button>
+            <span class="tiny muted">or drop images here. Each becomes its own board item.</span>
+          </div>
+          <div class="studio-edit-sources" id="studio-edit-sources" aria-live="polite"></div>
+          <label class="field">
+            <span>Edit instruction <span class="tiny muted">applied to every source; adjust per item later</span></span>
+            <textarea id="studio-edit-prompt" rows="3"
+                      placeholder="Warm golden-hour light, keep the composition"></textarea>
+          </label>
+          <div class="row wrap studio-batch-actions">
+            <button class="ghost small" id="btn-studio-edit-add" type="button" disabled>Add to board</button>
+            <button class="primary small" id="btn-studio-edit-run" type="button" disabled>Add &amp; edit all</button>
+            <button class="ghost small hidden" id="btn-studio-run-pending" type="button">Run pending</button>
           </div>
         </details>
 
@@ -642,6 +667,42 @@
         <button class="primary" id="btn-submit-studio-project" type="submit">Create project</button>
       </div>
     </form>
+  </div>
+
+  <div class="modal hidden" id="studio-transfer-modal" role="dialog" aria-modal="true"
+       aria-labelledby="studio-transfer-title">
+    <div class="modal-card studio-transfer-card">
+      <div class="modal-head">
+        <h2 id="studio-transfer-title">Project assets</h2>
+        <button class="icon-btn" id="btn-close-studio-transfer" type="button" aria-label="Close assets dialog">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <section class="studio-transfer-section">
+          <h3 class="studio-subhead">Import from another project</h3>
+          <label class="field">
+            <span>Source project</span>
+            <select id="studio-transfer-source"></select>
+          </label>
+          <div class="studio-transfer-pick" id="studio-transfer-pick"></div>
+          <button class="primary small" id="btn-studio-transfer-import" type="button" disabled>Import selected</button>
+        </section>
+        <section class="studio-transfer-section">
+          <h3 class="studio-subhead">Bundle</h3>
+          <p class="tiny muted">
+            A zip with cast, pinned references and the look. Use it to carry assets to another Kiyora install or archive a set.
+          </p>
+          <div class="row wrap">
+            <a class="ghost small" id="studio-transfer-export" href="#" download>Export this project's assets</a>
+            <button class="ghost small" id="studio-transfer-bundle-pick" type="button">Import bundle…</button>
+            <input type="file" id="studio-transfer-bundle" accept=".zip,application/zip" hidden>
+          </div>
+          <label class="check tiny"><input type="checkbox" id="studio-transfer-bundle-look"> Also apply the bundled look</label>
+        </section>
+        <div class="field-error hidden" id="studio-transfer-error"></div>
+      </div>
+    </div>
   </div>
 
   <div class="modal hidden" id="studio-cast-modal" role="dialog" aria-modal="true"

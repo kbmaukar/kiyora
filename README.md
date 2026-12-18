@@ -922,6 +922,12 @@ result downloads from the board footer.
 an option to queue a take for each. Drafting, batch and item takes all share the
 normal job queue, so the GPU still runs one job at a time.
 
+**Batch Edit** projects bring in existing images: **Add images** stages the
+sources, one instruction applies to all, and each image becomes a board item.
+**Add & edit all** queues them; **Run pending** retries anything without a take.
+**Assets** moves cast, pinned references and the look between projects, or
+through an exported zip bundle.
+
 The inspector leads with the item **Label**, then folds its controls into
 collapsible **Draft**, **Cast**, **Parameters**, **References** and **Takes**
 sections. Every finished take carries **Accept**, **To cast**, **Compare**,

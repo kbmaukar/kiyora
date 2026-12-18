@@ -37,6 +37,7 @@ fast index.
 | `app/kira_cli.py` | `loom kira list` / `loom kira land` workspace landing |
 | `app/paid.py` | paid GPU budget ledger and NSFW gate |
 | `app/studio.py` | Studio projects, items, cast, templates, anchor resolution |
+| `app/studio_transfer.py` | Cross-project cast/pin/look import and zip bundles |
 | `app/exports.py` | Studio exports: contact sheet, zip, slideshow |
 | `app/config.py` | env-driven paths and settings (`LOOM_*`) |
 | `static/app.js` | core frontend logic (vanilla JS, no framework) |
