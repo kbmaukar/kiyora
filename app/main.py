@@ -1785,7 +1785,7 @@ def _allowed_recipes() -> list[dict]:
 
 
 def _studio_project_allowed(project: dict) -> bool:
-    template_id = str(project.get("template") or "free")
+    template_id = str(project.get("template") or studio.DEFAULT_TEMPLATE)
     if studio.get_template(template_id) is None:
         return False
     settings = project.get("settings") or {}
@@ -5125,7 +5125,7 @@ def _studio_item_view(item: dict) -> dict:
 def _studio_detail(project_id: str) -> dict:
     project = _require_studio_project(project_id)
     items = [_studio_item_view(item) for item in db.list_project_items(project_id)]
-    template = studio.get_template(project.get("template") or "free") or {}
+    template = studio.get_template(project.get("template") or studio.DEFAULT_TEMPLATE) or {}
     active = db.count_active_project_jobs(project_id)
     clips = 0
     for item in items:

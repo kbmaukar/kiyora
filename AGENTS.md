@@ -84,7 +84,7 @@ app/
 workflows/<id>/
   manifest.json       profile metadata, fields, param -> node mapping
   workflow.json       ComfyUI API-format graph
-studio/templates/*.json  Studio project templates (free, hero, …)
+studio/templates/*.json  Studio project templates (single, character_sheet, …)
 studio/samples/<id>/  Template preview takes (cheap render, committed)
 templates/index.html  single page
 static/app.css        styles
@@ -288,26 +288,24 @@ workflow projects that move through **draft → lock → produce**:
   item, and the modal gains **Accept A** / **Accept B** buttons for studio
   takes, so the winner can branch the item without leaving the comparison.
 - **Rail and board** group projects and starters under Image and Video:
-  Character Sprites and Create Your Own for stills; Sprite Animation and
-  Create Your Own for clips. Rename, refresh and delete live on each project
+  Single Image, Character Sheet, Environment Set, Storyboard and Batch Edit for
+  stills; Single Clip, Shot Sequence and Motion Cycle for clips. Rename, refresh and delete live on each project
   tile as icons, and the board ends with a dashed add-item tile. New Project
   asks Image or Video, then lists the templates for that media in a flat
-  dropdown (no category headings); the empty-board template shows as **None**
-  there, while its `rail_name` keeps **Create Your Own** on the rail card.
-  Each template carries a `draft_prompt` that fills the draft field. The two
-  sample starters show a take from `studio/samples/<id>/` on the rail card and
-  in the modal. The legacy-session tray is gone from Studio, but
+  dropdown (no category headings). Each template carries a `draft_prompt` that
+  fills the draft field; starters ship no sample media. The legacy-session tray is gone from Studio, but
   `POST /api/studio/import-sessions` remains for old tags.
 
 Projects and items live in `loom.db` (`projects`, `project_items`,
 `project_assets`); a take is a job with `project_id` + `item_id`, so SSE,
 retry/revise, upscale, metrics and the premium ledger keep working. One helper
 builds every studio job and calls `_make_job()`, so validation/LoRA/premium rules
-never fork. Templates are `studio/templates/*.json` (`free`, `hero`, `comic`,
-`character`, `video`, `animation`, `video_free`); a template's `items` become
-labeled board items at creation and its `layout` (`grid`, `strip`, `sheet`,
-`shots`) sets the board columns. `hero` stays for existing projects but is not
-in the grouped starter picker. Recipes moved to a tray inside **Create**.
+never fork. Templates are `studio/templates/*.json` (`single`, `character_sheet`,
+`environment`, `storyboard`, `edit`, `clip`, `shot_sequence`, `motion_cycle`); a
+template's `items` become labeled board items at creation and its `layout`
+(`grid`, `strip`, `sheet`, `shots`) sets the board columns. The earlier ids
+(`free`, `hero`, `character`, `comic`, `video`, `video_free`, `animation`)
+resolve through `studio.LEGACY_TEMPLATE_IDS`. Recipes moved to a tray inside **Create**.
 
 ## Kira (assistant)
 

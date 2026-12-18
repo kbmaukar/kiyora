@@ -146,8 +146,7 @@ fast index.
   `#studio-new-project` (New Project), `#studio-template-list` (Image / Video
   starter groups with sample thumbnails), `#studio-project-modal` with
   `#studio-project-media` (Image/Video), the filtered flat
-  `#studio-project-template` (Character Sprites/None or Sprite
-  Animation/None) and its `#studio-template-samples` strip,
+  `#studio-project-template` (the generic Image and Video starters) and its `#studio-template-samples` strip,
   `#studio-brief` (project `Description` and `Pinned references` with
   `#studio-add-pin` and `#studio-pin-list`), `#studio-anchor`, `#studio-stage`,
   `#studio-board` (item cards plus the dashed `#studio-add-item` card),

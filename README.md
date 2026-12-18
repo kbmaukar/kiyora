@@ -900,7 +900,7 @@ seed, params, references and LoRA weights back onto the selected recipe.
 
 **Studio** is a dedicated view for a workflow project, opened from the header's
 **Create │ Studio** toggle. Projects and starters are grouped under **Image**
-(Character Sprites) and **Video** (Sprite Animation). It follows three phases:
+and **Video**, collapsed until they hold projects. It follows three phases:
 
 ![Studio board with accepted takes and a cast member](docs/screenshots/studio-board.png)
 
@@ -972,15 +972,18 @@ more stills. One export per format is kept, so exporting again replaces it, and
 deleting the project deletes its exports.
 
 **New Project** asks for **Image** or **Video** first, then offers a flat
-Template list: **Character Sprites** or **None** for stills, **Sprite
-Animation** or **None** for clips. The named starters open with a filled draft
-prompt and a fully configured board of labeled views or frames. The clean
+Template list. The starters are generic workflows, not subject-specific
+examples: **Single Image**, **Character Sheet**, **Environment Set**,
+**Storyboard** and **Batch Edit** for stills, and **Single Clip**, **Shot
+Sequence** and **Motion Cycle** for clips. **Single Image** and **Single Clip**
+start with an empty board; the others open with a filled draft prompt and a
+board of labeled views, shots or frames. Projects made from the earlier starters
+(`free`, `hero`, `character`, `comic`, `video`, `video_free`, `animation`) keep
+working through an alias table. The clean
 source and package ship no starter preview takes. An operator-configured assets
 root may supply core starter samples, and missing or outside-root files are
 omitted; overlay-origin templates intentionally do not publish preview samples.
-**None** starts with an empty
-board for your own direction and appears as **Create Your Own** on the Studio
-rail. The Studio rail no longer offers legacy session tags;
+The Studio rail no longer offers legacy session tags;
 `POST /api/studio/import-sessions` still imports them for older data. Studio
 jobs write to `data/outputs/<project-slug>-<job-id>/`, so a project's outputs
 stay together.
@@ -1691,7 +1694,7 @@ app/
 └── config.py           env-driven configuration
 
 workflows/<id>/         manifest.json + workflow.json per profile
-studio/templates/       project templates (free, hero, …)
+studio/templates/       project templates (single, character_sheet, …)
 templates/index.html    single-page UI
 static/app.js           core frontend logic (vanilla JS)
 static/studio.js        Studio view: projects, board, inspector

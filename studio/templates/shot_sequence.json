@@ -1,0 +1,44 @@
+{
+  "id": "shot_sequence",
+  "name": "Shot Sequence",
+  "kind": "video",
+  "layout": "shots",
+  "description": "Draft a scene, lock its look, then produce it shot by shot and stitch the accepted clips together.",
+  "settings": {
+    "draft_profile": "wan_t2v",
+    "produce_profile": "vace_edit",
+    "animate_profile": "wan_i2v",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "previous-first",
+    "output_media": "video"
+  },
+  "items": [
+    {
+      "kind": "shot",
+      "label": "Opening",
+      "prompt": "the same scene, slow wide opening shot that establishes the setting",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Action",
+      "prompt": "the same scene, the main subject moves through the frame, steady camera",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Close-up",
+      "prompt": "the same scene, close-up on a detail of the subject, gentle camera drift",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Closing",
+      "prompt": "the same scene, camera slowly pulls back as the motion settles",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    }
+  ],
+  "export": "video",
+  "draft_prompt": "slow cinematic pan across a misty valley at dawn, birds crossing the sky"
+}

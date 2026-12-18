@@ -900,7 +900,7 @@ def _decode_item(row: sqlite3.Row | None) -> dict[str, Any] | None:
 def create_project(project: dict[str, Any]) -> dict[str, Any]:
     payload = {
         "kind": "image",
-        "template": "free",
+        "template": "single",
         "stage": "draft",
         "anchor": {},
         "settings": {},

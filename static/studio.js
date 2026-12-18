@@ -28,8 +28,8 @@ const STUDIO = {
 window.STUDIO = STUDIO;
 
 const STUDIO_TEMPLATE_GROUPS = [
-  { label: "Image", ids: ["character", "edit", "free"] },
-  { label: "Video", ids: ["animation", "video_free"] },
+  { label: "Image", ids: ["single", "character_sheet", "environment", "storyboard", "edit"] },
+  { label: "Video", ids: ["clip", "shot_sequence", "motion_cycle"] },
 ];
 
 const STUDIO_ACTION_ICONS = {
@@ -2420,7 +2420,7 @@ async function submitStudioProject(event) {
     }
     const project = await api("/api/studio/projects", {
       method: "POST",
-      json: { name, template: $("#studio-project-template").value || "free" },
+      json: { name, template: $("#studio-project-template").value || "single" },
     });
     closeStudioProjectModal();
     await loadStudioProjects();

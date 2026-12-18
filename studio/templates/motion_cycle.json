@@ -1,0 +1,45 @@
+{
+  "id": "motion_cycle",
+  "name": "Motion Cycle",
+  "kind": "video",
+  "layout": "sheet",
+  "description": "Lock one subject, then animate it through a set of looping poses such as idle, walk and run.",
+  "settings": {
+    "draft_profile": "wan_t2v",
+    "produce_profile": "vace_edit",
+    "animate_profile": "wan_i2v",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "previous-first",
+    "output_media": "video",
+    "negative": "blurry, flicker, jitter, watermark, text"
+  },
+  "items": [
+    {
+      "kind": "frame",
+      "label": "Idle",
+      "prompt": "the same subject idling in place, side view, subtle breathing motion, plain background",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "frame",
+      "label": "Walk",
+      "prompt": "the same subject walking at an even pace, side view, plain background",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "frame",
+      "label": "Run",
+      "prompt": "the same subject running, side view, plain background",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "frame",
+      "label": "Jump",
+      "prompt": "the same subject jumping and landing, side view, plain background",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    }
+  ],
+  "export": "video",
+  "draft_prompt": "a small robot standing on a plain studio floor, side view, soft even light"
+}

@@ -1,0 +1,42 @@
+{
+  "id": "storyboard",
+  "name": "Storyboard",
+  "kind": "image",
+  "layout": "strip",
+  "description": "Lock the look of one frame, then lay out a sequence of shots that keep the same style and subject.",
+  "settings": {
+    "draft_profile": "sdxl_fast",
+    "produce_profile": "flux3_edit",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "previous-first"
+  },
+  "items": [
+    {
+      "kind": "shot",
+      "label": "Establishing",
+      "prompt": "the same scene, wide establishing shot that shows the setting",
+      "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Medium",
+      "prompt": "the same scene, medium shot of the main subject in action",
+      "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Close-up",
+      "prompt": "the same scene, close-up on the main subject, shallow depth of field",
+      "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Closing",
+      "prompt": "the same scene, closing shot pulling away from the subject",
+      "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
+    }
+  ],
+  "export": "image",
+  "draft_prompt": "a lone traveller walking along a mountain ridge at sunrise, cinematic frame"
+}

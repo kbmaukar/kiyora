@@ -47,6 +47,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
+DEFAULT_TEMPLATE = "single"
+
+# Ids of the earlier, subject-specific starters, so existing projects keep resolving.
+LEGACY_TEMPLATE_IDS = {
+    "free": "single",
+    "hero": "single",
+    "character": "character_sheet",
+    "comic": "environment",
+    "video_free": "clip",
+    "video": "shot_sequence",
+    "animation": "motion_cycle",
+}
+
+
 class StudioError(ValueError):
     """A studio request that cannot be honoured."""
 
@@ -143,6 +157,7 @@ def get_template(
     *,
     policy: rating_policy.RatingPolicy | None = None,
 ) -> dict[str, Any] | None:
+    template_id = LEGACY_TEMPLATE_IDS.get(template_id, template_id)
     return next(
         (item for item in load_templates(policy=policy) if item["id"] == template_id),
         None,
@@ -189,7 +204,7 @@ def _locked_media(job: dict[str, Any], upload: dict[str, Any]) -> str:
 
 def create_project(
     name: str,
-    template_id: str = "free",
+    template_id: str = DEFAULT_TEMPLATE,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     template = get_template(template_id)
@@ -628,7 +643,7 @@ def import_sessions() -> dict[str, Any]:
         jobs = session.get("items") or []
         project = create_project(
             name,
-            template_id="free",
+            template_id=DEFAULT_TEMPLATE,
             settings={"legacy_session": name},
         )
         db.update_project(project["id"], kind=project_kind(jobs))

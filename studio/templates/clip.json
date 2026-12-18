@@ -1,9 +1,9 @@
 {
-  "id": "video",
-  "name": "Scene Animation",
+  "id": "clip",
+  "name": "Single Clip",
   "kind": "video",
-  "layout": "shots",
-  "description": "Draft the scene, lock the motion, then restyle or extend it shot by shot.",
+  "layout": "grid",
+  "description": "Draft a short clip, lock the motion you like, then restyle or extend it.",
   "settings": {
     "draft_profile": "wan_t2v",
     "produce_profile": "vace_edit",
@@ -15,5 +15,5 @@
   },
   "items": [],
   "export": "video",
-  "draft_prompt": "slow cinematic pan across a stormy sea at dusk, a lighthouse beam sweeping through rain"
+  "draft_prompt": "a paper boat drifting down a rain-filled gutter, macro, soft morning light"
 }

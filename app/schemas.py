@@ -33,7 +33,7 @@ class JobCreate(BaseModel):
 
 class StudioProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    template: str = "free"
+    template: str = "single"
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
