@@ -644,7 +644,8 @@ def test_studio_view_is_wired(temp_db_for_api):
         html = client.get("/").text
         assert 'id="view-studio"' in html
         assert 'id="view-create"' in html
-        assert 'id="recipes-tray"' in html
+        assert 'id="create-panel-recipes"' in html
+        assert 'id="recipes-tray"' not in html
         assert 'id="studio-modal"' not in html
         assert 'id="session"' not in html
         assert 'id="studio-project-list"' in html

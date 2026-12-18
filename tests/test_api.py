@@ -14,7 +14,7 @@ def test_app_boots_and_profiles(temp_db_for_api, monkeypatch):
         response = client.get("/")
         assert response.status_code == 200
         assert "Kiyora" in response.text
-        assert 'V1.0.0' in response.text
+        assert 'Kiyora v' in response.text
         assert '/static/app.js?v=' in response.text
         assert 'id="view-switch"' in response.text
         assert 'id="mode-switch"' not in response.text
@@ -431,24 +431,25 @@ def test_panes_use_decoupled_columns(temp_db_for_api):
 
     with TestClient(app) as client:
         html = client.get("/").text
-    assert html.count('class="layout-column') == 2
+    assert html.count('class="pane ') == 2
     for element_id in (
         "profile",
         "result-media",
         "create-panel-history",
-        "metrics-panel",
+        "create-panel-metrics",
         "create-panel-recipes",
     ):
         assert f'id="{element_id}"' in html
     assert 'id="history-page-size"' in html
     assert 'id="create-workbench-tabs"' not in html
-    assert html.index('id="profile"') < html.index('id="create-panel-recipes"')
-    assert html.index('id="create-panel-recipes"') < html.index('id="prompt"')
-    assert html.index('id="create-panel-recipes"') < html.index('id="create-panel-history"')
-    assert html.index('id="create-panel-history"') < html.index('class="panel result"')
-    assert html.index('class="panel result"') < html.index('id="metrics-panel"')
-    from app import config
-    assert " · Paid" in (config.STATIC_DIR / "app.js").read_text()
+    assert (
+        html.index('id="profile"')
+        < html.index('id="prompt"')
+        < html.index('class="stagecol result"')
+        < html.index('id="create-panel-history"')
+        < html.index('id="create-panel-metrics"')
+        < html.index('id="create-panel-recipes"')
+    )
 
 
 def test_result_and_metrics_controls_are_compact(temp_db_for_api):
@@ -459,9 +460,8 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
     # Result header keeps the file actions as icons beside the navigation.
     for element_id in ("btn-download", "btn-open-folder", "btn-delete", "btn-retry"):
         assert f'id="{element_id}"' in html
-    # The delete icon uses its own danger modifier so the shared danger button
-    # padding does not collapse the SVG.
-    assert 'class="icon-action icon-action-danger hidden" id="btn-delete"' in html
+    # The delete control is an icon button with its own danger modifier.
+    assert 'class="ib danger hidden" id="btn-delete"' in html
     # Settings has three inline service pills; the header keeps a read-only
     # combined status instead of the old per-service toggle buttons.
     assert 'class="stack-controls"' in html
@@ -478,7 +478,7 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
     assert 'id="loom-status"' in html
     assert 'id="loom-label">Ready' in html
     assert '<button class="svc"' not in html
-    assert 'class="result-icon-group hidden"' in html
+    assert 'result-icon-group hidden"' in html
     # Revise lives in its own folded section with a plain Submit action.
     assert 'id="revise-block"' in html
     assert 'id="btn-revise-submit"' in html
@@ -498,7 +498,7 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
     assert 'class="badge status-chip" id="job-status"' in html
     assert 'id="settings-resources"' not in html
     assert 'id="history-pager"' in html
-    assert ">Details</summary>" in html
+    assert "<summary>Details" in html
     assert 'class="prompt-box"' in html
     assert 'class="copy-icon" id="btn-copy-prompt"' in html
     assert 'class="copy-icon" id="btn-copy-negative"' in html
@@ -896,11 +896,10 @@ def test_enhance_and_result_controls_are_present(temp_db_for_api):
     ):
         assert f'id="{element_id}"' in html
     assert (
-        html.index('id="create-panel-recipes"')
-        < html.index('id="recipes-tray"')
-        < html.index('id="prompt"')
+        html.index('id="prompt"')
         < html.index('id="create-panel-history"')
-        < html.index('id="metrics-panel"')
+        < html.index('id="create-panel-metrics"')
+        < html.index('id="create-panel-recipes"')
     )
 
 

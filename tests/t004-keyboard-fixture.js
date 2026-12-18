@@ -87,6 +87,7 @@ const state = {
 };
 const $ = (selector) => nodes.get(selector);
 const updateChatIndicator = () => {};
+const syncPhoneTabs = () => {};
 const updateUrl = () => {};
 const scrollChat = () => {};
 const refreshChatContext = () => {};
@@ -126,7 +127,7 @@ const tabStart = source.indexOf("function setCreateTab");
 const tabEnd = source.indexOf("\n/* ---------- history / metrics / health ----------", tabStart);
 const tabPanels = {
   "create-panel-history": element("create-panel-history"),
-  "metrics-panel": element("metrics-panel"),
+  "create-panel-metrics": element("create-panel-metrics"),
   "create-panel-recipes": element("create-panel-recipes"),
 };
 const tabs = ["history", "metrics", "recipes"].map((name) => ({
@@ -137,7 +138,7 @@ const tabs = ["history", "metrics", "recipes"].map((name) => ({
   setAttribute(key, value) { this.attrs[key] = value; },
   getAttribute(key) {
     if (key !== "aria-controls") return null;
-    return name === "metrics" ? "metrics-panel" : `create-panel-${name}`;
+    return `create-panel-${name}`;
   },
   focus() { this.focused = true; },
 }));
@@ -155,7 +156,7 @@ const tabFunctions = loadTabFunctions(
   tabState, $$, tabQuery, tabDocument, () => {}, () => {},
 );
 tabFunctions.setCreateTab("history");
-for (const panel of [tabPanels["metrics-panel"], tabPanels["create-panel-recipes"]]) {
+for (const panel of [tabPanels["create-panel-metrics"], tabPanels["create-panel-recipes"]]) {
   if (!panel.hidden || !panel.classList.contains("hidden")) {
     throw new Error("inactive tab panel remains focusable");
   }
@@ -169,7 +170,7 @@ tabFunctions.handleCreateTabKeydown({
 if (!tabPrevented || tabState.createTab !== "metrics" || !tabs[1].focused) {
   throw new Error("ArrowRight did not activate and focus Metrics");
 }
-if (tabPanels["metrics-panel"].hidden || tabPanels["metrics-panel"].classList.contains("hidden")) {
+if (tabPanels["create-panel-metrics"].hidden || tabPanels["create-panel-metrics"].classList.contains("hidden")) {
   throw new Error("selected Metrics panel is not focusable");
 }
 if (!tabPanels["create-panel-history"].hidden) throw new Error("History remained active");
@@ -178,13 +179,13 @@ const start = source.indexOf("let chatReturnFocus");
 const end = source.indexOf("\n/* ---------- wiring ----------", start);
 const load = new Function(
   "state", "$", "document", "updateChatIndicator", "updateUrl", "scrollChat",
-  "refreshChatContext", "loadChatSuggestions",
+  "refreshChatContext", "loadChatSuggestions", "syncPhoneTabs",
   `${source.slice(start, end)}
    return { openChat, closeChat, handleChatKeyboard };`,
 );
 const { openChat, closeChat, handleChatKeyboard } = load(
   state, $, document, updateChatIndicator, updateUrl, scrollChat,
-  refreshChatContext, loadChatSuggestions,
+  refreshChatContext, loadChatSuggestions, syncPhoneTabs,
 );
 
 openChat();
