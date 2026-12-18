@@ -41,7 +41,9 @@ fast index.
 | `app/exports.py` | Studio exports: contact sheet, zip, slideshow |
 | `app/config.py` | env-driven paths and settings (`LOOM_*`) |
 | `static/app.js` | core frontend logic (vanilla JS, no framework) |
-| `static/studio.js` | Studio view: grouped rail, board, brief, inspector |
+| `static/studio.js` | Studio view: collapsible Image/Video rail, board, brief, inspector |
+| `static/studio-region.js` | Studio rectangular area selector (`#studio-region-modal`) |
+| `static/tab-icon.js` | Browser-tab icon glow while the queue is busy |
 | `static/app.css` | styles |
 | `templates/index.html` | the single page |
 | `workflows/<id>/` | `manifest.json` metadata/field mapping + `workflow.json` graph |
@@ -117,7 +119,9 @@ fast index.
   slots A and B, metadata diff; compare items can be results or references.
 - History: `#history-list` (12 per page), `#history-pager`, `#btn-history-prev`,
   `#btn-history-next`, `#history-page`, `#btn-refresh`, `#btn-see-all`
-  (opens `/outputs`).
+  (opens `/outputs`). `#btn-history-select` starts select mode
+  (`#history-select-bar`: `#btn-history-download`, `#btn-history-compare`,
+  `#btn-history-delete`, `#btn-history-select-done`).
 - Metrics pane (above Result): `#metrics-panel`, `#job-status` (clickable
   last-run chip: status + age/progress; failed opens the error log),
   `#metrics-cards` (today + success rate, avg, queue, then P95 in Local or the

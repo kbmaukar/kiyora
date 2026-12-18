@@ -408,6 +408,39 @@ def _portable_presets(presets: dict[str, Any], profile: Any) -> dict[str, Any]:
     return kept
 
 
+def normalize_region(raw: Any) -> dict[str, Any]:
+    """Validate a rectangular area stored as fractions of the source image."""
+    if not isinstance(raw, dict) or raw.get("shape", "rect") != "rect":
+        raise StudioError("region must be a rectangle")
+    try:
+        x, y, w, h = (float(raw[key]) for key in ("x", "y", "w", "h"))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StudioError("region needs numeric x, y, w and h") from exc
+    if not all(0.0 <= value <= 1.0 for value in (x, y, w, h)):
+        raise StudioError("region values must be between 0 and 1")
+    if w < 0.01 or h < 0.01 or x + w > 1.0001 or y + h > 1.0001:
+        raise StudioError("region must be at least 1% wide and tall and stay inside the image")
+    return {
+        "shape": "rect",
+        "x": round(x, 4),
+        "y": round(y, 4),
+        "w": round(min(w, 1.0 - x), 4),
+        "h": round(min(h, 1.0 - y), 4),
+        "source": str(raw.get("source") or "")[:120],
+    }
+
+
+def clean_item_params(params: dict[str, Any]) -> dict[str, Any]:
+    """Item params as stored: a `region` is validated, or dropped when empty."""
+    cleaned = dict(params)
+    if "region" in cleaned:
+        if cleaned["region"] in (None, {}):
+            del cleaned["region"]
+        else:
+            cleaned["region"] = normalize_region(cleaned["region"])
+    return cleaned
+
+
 def resolve_generation(
     project: dict[str, Any],
     item: dict[str, Any],
@@ -419,6 +452,8 @@ def resolve_generation(
     settings = project.get("settings") or {}
     item_params = dict(item.get("params") or {})
     explicit_seed = item_params.get("seed") if "seed" in item_params else None
+    # The marked area is saved on the item but not sent to a workflow yet.
+    item_params.pop("region", None)
 
     presets = item_params.pop("presets", None)
     if not isinstance(presets, dict):

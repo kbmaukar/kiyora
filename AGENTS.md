@@ -243,6 +243,12 @@ workflow projects that move through **draft → lock → produce**:
   pins and optionally the look (negative, suffix, presets, params, LoRAs) from
   another project by reference to the same uploads; `GET .../bundle` and
   `POST .../import-bundle` move the same material as a zip with a manifest.
+- **Area selection** (`static/studio-region.js`): the inspector's **Area**
+  section opens a modal where a rectangle is drawn on the item's source image
+  (chosen take, edit source, anchor, else newest take). It is stored as
+  `item.params.region` (`x, y, w, h` as 0–1 fractions plus a `source` key) and
+  validated by `studio.normalize_region()`. `resolve_generation()` drops it, so
+  it is saved but not yet applied to a workflow.
 - **Exports** (`POST /api/studio/projects/{id}/export`) build a contact sheet,
   a zip of the accepted takes, or a slideshow mp4 from the accepted stills under
   `data/outputs/exports/`. They are artefacts, not jobs: no queue, no premium.

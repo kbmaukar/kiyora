@@ -1927,3 +1927,36 @@ def test_bundle_round_trips_assets_into_another_project(temp_db_for_api):
             files={"file": ("nope.zip", b"not a zip", "application/zip")},
         )
         assert bad.status_code == 400
+
+
+def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_api):
+    from app import main
+
+    with TestClient(main.app) as client:
+        project = client.post(
+            "/api/studio/projects", json={"name": "Area", "template": "character"}
+        ).json()
+        item = client.get(f"/api/studio/projects/{project['id']}").json()["items"][0]
+        url = f"/api/studio/projects/{project['id']}/items/{item['id']}"
+
+        region = {"shape": "rect", "x": 0.1, "y": 0.2, "w": 0.5, "h": 0.4, "source": "job:abc"}
+        saved = client.post(url, json={"params": {"region": region}})
+        assert saved.status_code == 200
+        assert saved.json()["params"]["region"]["w"] == 0.5
+
+        for bad in (
+            {"x": 0.8, "y": 0, "w": 0.5, "h": 0.5},
+            {"x": 0, "y": 0, "w": 0.001, "h": 0.5},
+            {"x": "a", "y": 0, "w": 0.5, "h": 0.5},
+        ):
+            assert client.post(url, json={"params": {"region": bad}}).status_code == 400
+
+        cleared = client.post(url, json={"params": {"region": None}})
+        assert "region" not in cleared.json()["params"]
+
+    resolved = studio.resolve_generation(
+        {"id": "p", "settings": {}, "anchor": {}},
+        {"params": {"region": region}, "prompt": "x", "asset_ids": []},
+        FakeProfile(max_inputs=0),
+    )
+    assert "region" not in resolved["params"]

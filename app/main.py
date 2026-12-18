@@ -43,6 +43,7 @@ from fastapi.templating import Jinja2Templates
 
 from . import (
     actions,
+    archive,
     chat,
     config,
     db,
@@ -1379,7 +1380,7 @@ def _mask(value: str) -> str:
 def _asset_version() -> str:
     """A cache-busting stamp that changes when a static asset changes."""
     latest = 0
-    for name in ("app.js", "chat-scope.js", "app.css", "compare.js", "studio.js", "palette.js", "panes.js", "outputs.js", "outputs.css", "metrics.css"):
+    for name in ("app.js", "chat-scope.js", "app.css", "compare.js", "studio.js", "studio-region.js", "palette.js", "panes.js", "tab-icon.js", "outputs.js", "outputs.css", "metrics.css"):
         with suppress(OSError):
             latest = max(latest, (config.STATIC_DIR / name).stat().st_mtime_ns)
     return str(latest)
@@ -3914,6 +3915,38 @@ async def bulk_gallery(
     return JSONResponse(result, status_code=207 if failed else 200)
 
 
+@app.post("/api/jobs/archive")
+async def archive_jobs(payload: dict):
+    """Zip the outputs of selected History jobs under their download names."""
+    ids = payload.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "ids must be a non-empty list")
+    if len(ids) > archive.MAX_JOBS:
+        raise HTTPException(400, f"Select at most {archive.MAX_JOBS} results")
+    jobs = []
+    for value in dict.fromkeys(str(item).strip() for item in ids):
+        job = db.get_job(value)
+        if job and _job_allowed(job) and job.get("outputs"):
+            jobs.append(job)
+    if not jobs:
+        raise HTTPException(404, "None of the selected results have files to download")
+    data, count = await asyncio.to_thread(archive.build_outputs_zip, jobs)
+    if not count:
+        raise HTTPException(404, "The selected output files are missing")
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    event("jobs_archived", jobs=len(jobs), files=count)
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="kiyora_{naming.name_version()}_selection_{stamp}.zip"'
+            ),
+            "X-Kiyora-Files": str(count),
+        },
+    )
+
+
 @app.get("/api/jobs/{job_id}")
 async def get_job(job_id: str):
     job = _require_job(job_id)
@@ -5762,6 +5795,11 @@ async def studio_update_item(project_id: str, item_id: str, payload: dict):
         raise HTTPException(400, "Nothing to update")
     if "params" in fields and not isinstance(fields["params"], dict):
         raise HTTPException(400, "params must be an object")
+    if "params" in fields:
+        try:
+            fields["params"] = studio.clean_item_params(fields["params"])
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if "reference_ids" in fields and not isinstance(fields["reference_ids"], list):
         raise HTTPException(400, "reference_ids must be a list")
     if "reference_ids" in fields:

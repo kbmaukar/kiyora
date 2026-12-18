@@ -358,6 +358,38 @@
 
       <section class="tab-panel history" id="create-panel-history" role="tabpanel"
                aria-labelledby="create-tab-history">
+        <div class="history-bar" id="history-bar">
+          <button class="btn sm quiet" id="btn-history-select" type="button"
+                  aria-pressed="false" title="Select results for batch actions">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-check"></use></svg>
+            Select
+          </button>
+        </div>
+        <div class="history-bar selecting hidden" id="history-select-bar"
+             role="toolbar" aria-label="Actions for selected results">
+          <label class="history-check-all">
+            <input type="checkbox" id="history-select-all" aria-label="Select every result on this page">
+            <span id="history-selected-count" aria-live="polite">0 selected</span>
+          </label>
+          <span class="history-select-actions">
+            <button class="btn sm" id="btn-history-download" type="button" disabled
+                    title="Download the selected results as a zip">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-download"></use></svg>
+              Download
+            </button>
+            <button class="btn sm" id="btn-history-compare" type="button" disabled
+                    title="Pick exactly two images to compare">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-compare"></use></svg>
+              Compare
+            </button>
+            <button class="btn sm danger" id="btn-history-delete" type="button" disabled
+                    title="Delete the selected results and their files">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-trash"></use></svg>
+              Delete
+            </button>
+          </span>
+          <button class="btn sm quiet" id="btn-history-select-done" type="button">Done</button>
+        </div>
         <div class="history-list" id="history-list">
           <p class="muted tiny history-empty">No jobs yet.</p>
         </div>
@@ -701,6 +733,37 @@
           <label class="check tiny"><input type="checkbox" id="studio-transfer-bundle-look"> Also apply the bundled look</label>
         </section>
         <div class="field-error hidden" id="studio-transfer-error"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="studio-region-modal" role="dialog" aria-modal="true"
+       aria-labelledby="studio-region-title">
+    <div class="modal-card wide studio-region-card">
+      <div class="modal-head">
+        <h2 id="studio-region-title">Select an area</h2>
+        <button class="icon-btn" id="btn-close-studio-region" type="button" aria-label="Close area selection">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="tiny muted">
+          Drag on the image to mark the part this prompt should change. Arrow keys move the box,
+          Alt + arrows resize it. The whole image still goes along as context.
+        </p>
+        <div class="region-frame" id="region-frame" tabindex="0"
+             aria-label="Image: drag to select a rectangular area">
+          <img id="region-image" alt="Source image for area selection" draggable="false">
+          <div class="region-box hidden" id="region-box"></div>
+        </div>
+        <div class="row wrap region-readout-row">
+          <span class="mono tiny" id="region-readout" aria-live="polite">Whole image</span>
+          <button class="ghost small" id="btn-region-clear" type="button">Clear</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost" id="btn-region-cancel" type="button">Cancel</button>
+        <button class="primary" id="btn-region-apply" type="button">Use whole image</button>
       </div>
     </div>
   </div>
@@ -1439,8 +1502,10 @@
   <script src="/static/chat-scope.js?v={{ asset_version }}"></script>
   <script src="/static/app.js?v={{ asset_version }}"></script>
   <script src="/static/studio.js?v={{ asset_version }}"></script>
+  <script src="/static/studio-region.js?v={{ asset_version }}"></script>
   <script src="/static/compare.js?v={{ asset_version }}"></script>
   <script src="/static/palette.js?v={{ asset_version }}"></script>
   <script src="/static/panes.js?v={{ asset_version }}"></script>
+  <script src="/static/tab-icon.js?v={{ asset_version }}"></script>
 </body>
 </html>

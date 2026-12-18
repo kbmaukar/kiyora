@@ -40,6 +40,30 @@ const STUDIO_ACTION_ICONS = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6Z"/><path d="M12 12v9"/></svg>',
 };
 
+const STUDIO_RAIL_STORAGE = "kiyora_studio_rail";
+
+function studioRailState() {
+  if (!STUDIO.rail) {
+    try {
+      STUDIO.rail = JSON.parse(localStorage.getItem(STUDIO_RAIL_STORAGE) || "{}") || {};
+    } catch {
+      STUDIO.rail = {};
+    }
+  }
+  return STUDIO.rail;
+}
+
+function studioRailOpen(key) {
+  return studioRailState()[key] === true;
+}
+
+function studioRailSet(key, open) {
+  studioRailState()[key] = open;
+  try {
+    localStorage.setItem(STUDIO_RAIL_STORAGE, JSON.stringify(STUDIO.rail));
+  } catch { /* storage unavailable: the choice lasts for this page only */ }
+}
+
 function studioTemplateGroups(media = null) {
   const byId = Object.fromEntries((STUDIO.templates || []).map((item) => [item.id, item]));
   return STUDIO_TEMPLATE_GROUPS
@@ -300,27 +324,53 @@ function renderStudioProjects() {
   if (!list) return;
   const focusKey = studioNavigationFocusKey(list);
   list.innerHTML = "";
-  if (!STUDIO.projects.length) {
-    const empty = document.createElement("div");
-    empty.className = "studio-empty";
-    empty.textContent = "No projects yet. Start from a template.";
-    list.appendChild(empty);
-    return;
-  }
   const groups = [
-    { label: "Image", projects: [] },
-    { label: "Video", projects: [] },
+    { key: "image", label: "Image", projects: [] },
+    { key: "video", label: "Video", projects: [] },
   ];
   for (const project of STUDIO.projects) {
     const video = project.output_media === "video" || project.kind === "video";
     groups[video ? 1 : 0].projects.push(project);
   }
+  const activeKey = STUDIO.project
+    ? (studioTargetMedia(STUDIO.project) === "video" ? "video" : "image")
+    : null;
   for (const group of groups) {
-    if (!group.projects.length) continue;
-    const head = document.createElement("h4");
-    head.className = "studio-subhead studio-project-group";
-    head.textContent = group.label;
+    // A group opens by itself when it gains a project or holds the open one.
+    const before = STUDIO.railCounts?.[group.key];
+    if (before !== undefined && group.projects.length > before) studioRailSet(group.key, true);
+    if (STUDIO.project && group.key === activeKey && STUDIO.railAutoOpen !== STUDIO.project.id) {
+      studioRailSet(group.key, true);
+    }
+    (STUDIO.railCounts ||= {})[group.key] = group.projects.length;
+    const open = studioRailOpen(group.key);
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "studio-subhead studio-project-group" + (open ? " open" : "");
+    head.setAttribute("aria-expanded", String(open));
+    const caret = document.createElement("span");
+    caret.className = "studio-group-caret";
+    caret.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.className = "studio-group-label";
+    label.textContent = group.label;
+    const count = document.createElement("span");
+    count.className = "studio-group-count";
+    count.textContent = String(group.projects.length);
+    head.append(caret, label, count);
+    head.addEventListener("click", () => {
+      studioRailSet(group.key, !studioRailOpen(group.key));
+      renderStudioProjects();
+    });
     list.appendChild(head);
+    if (!open) continue;
+    if (!group.projects.length) {
+      const empty = document.createElement("div");
+      empty.className = "studio-empty";
+      empty.textContent = `No ${group.label.toLowerCase()} projects yet.`;
+      list.appendChild(empty);
+      continue;
+    }
     for (const project of group.projects) {
       const tile = document.createElement("div");
       tile.className = "studio-project" +
@@ -413,6 +463,7 @@ function renderStudioProjects() {
       list.appendChild(tile);
     }
   }
+  STUDIO.railAutoOpen = STUDIO.project?.id || null;
   restoreStudioNavigationFocus(list, focusKey);
 }
 
@@ -1474,9 +1525,109 @@ function renderStudioInspector({ preserveEditor = false } = {}) {
     castSlot.innerHTML = "";
     if (castBox) castSlot.appendChild(castBox);
   }
-  body.append(paramsBox, refsBox);
+  body.append(paramsBox, refsBox, renderStudioRegion(item));
   if (candidates.length) body.appendChild(actions);
   body.appendChild(takes);
+}
+
+function studioRegionSource(item) {
+  const project = STUDIO.project;
+  const succeeded = (item.jobs || []).filter(
+    (job) => job.status === "succeeded" && job.outputs?.[0]?.kind === "image",
+  );
+  const chosen = succeeded.find((job) => job.id === item.chosen_job_id);
+  if (chosen) return { key: "job:" + chosen.id, url: chosen.outputs[0].url };
+  const own = item.kind === "edit" ? (item.reference_ids || [])[0] : null;
+  if (own) return { key: "upload:" + own, url: "/media/inputs/" + own };
+  if (project?.anchor?.upload_id && studioAnchorMedia(project) === "image") {
+    return { key: "upload:" + project.anchor.upload_id, url: "/media/inputs/" + project.anchor.upload_id };
+  }
+  if (succeeded[0]) return { key: "job:" + succeeded[0].id, url: succeeded[0].outputs[0].url };
+  return null;
+}
+
+async function saveStudioRegion(item, region) {
+  const params = { ...(item.params || {}) };
+  if (region) params.region = region;
+  else delete params.region;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(item.id),
+      { method: "POST", json: { params } },
+    );
+    toast(region ? "Area saved" : "Area cleared", "ok");
+    item.params = params;
+    await refreshStudioProject({ quiet: false });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderStudioRegion(item) {
+  const box = document.createElement("details");
+  box.className = "studio-params studio-region";
+  box.open = Boolean(item.params?.region);
+  const summary = document.createElement("summary");
+  const region = item.params?.region || null;
+  const source = studioRegionSource(item);
+  summary.textContent = region
+    ? `Area · ${StudioRegion.describe(region)}`
+    : "Area · whole image";
+  box.appendChild(summary);
+  const note = document.createElement("p");
+  note.className = "tiny muted";
+  note.textContent = source
+    ? "Mark a rectangle so the prompt applies to that part only. The full image stays attached as context."
+    : "Generate a take or add a reference image to mark an area on it.";
+  box.appendChild(note);
+  if (!source) return box;
+
+  const preview = document.createElement("div");
+  preview.className = "region-preview";
+  const image = document.createElement("img");
+  image.src = withToken(source.url);
+  image.alt = "";
+  image.loading = "lazy";
+  preview.appendChild(image);
+  const stale = region && region.source && region.source !== source.key;
+  if (region) {
+    const mark = document.createElement("span");
+    mark.className = "region-mark" + (stale ? " stale" : "");
+    StudioRegion.place(mark, region);
+    preview.appendChild(mark);
+  }
+  box.appendChild(preview);
+  if (stale) {
+    const warn = document.createElement("p");
+    warn.className = "tiny studio-region-warn";
+    warn.textContent = "This area was marked on a different image. Re-select it on the current one.";
+    box.appendChild(warn);
+  }
+  const row = document.createElement("div");
+  row.className = "row wrap";
+  const pick = document.createElement("button");
+  pick.type = "button";
+  pick.className = "ghost small";
+  pick.dataset.studioRegion = "select";
+  pick.textContent = region ? "Edit area…" : "Select area…";
+  pick.addEventListener("click", () => StudioRegion.open({
+    url: withToken(source.url),
+    source: source.key,
+    region,
+    onApply: (next) => saveStudioRegion(item, next),
+  }));
+  row.appendChild(pick);
+  if (region) {
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "ghost small";
+    clear.textContent = "Clear";
+    clear.addEventListener("click", () => saveStudioRegion(item, null));
+    row.appendChild(clear);
+  }
+  box.appendChild(row);
+  return box;
 }
 
 function renderStudioParams(item, profile) {
@@ -1596,7 +1747,7 @@ function collectStudioParams(item, profile) {
   if (profile) {
     const allowed = new Set((profile.fields || []).map((field) => field.key));
     for (const key of Object.keys(base)) {
-      if (key !== "seed" && !allowed.has(key)) delete base[key];
+      if (key !== "seed" && key !== "region" && !allowed.has(key)) delete base[key];
     }
   }
   if (Object.keys(presets).length) base.presets = presets;

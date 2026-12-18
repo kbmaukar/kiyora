@@ -41,7 +41,7 @@ MODEL_SHORT = {
 
 def name_version() -> str:
     """`v1.0`: major.minor of the app version."""
-    parts = (config.VERSION.split(".") + ["0", "0"])[:2]
+    parts = [*config.VERSION.split("."), "0", "0"][:2]
     return "v" + ".".join(re.sub(r"\D", "", part) or "0" for part in parts)
 
 

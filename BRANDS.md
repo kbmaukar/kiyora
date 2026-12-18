@@ -225,6 +225,7 @@ something verified in the specimens, it says so.
 | Kira mark | `static/brand/kira-mark.svg` (`#8b8cf8`), `kira-mark-on-light.svg` (`#5b5bd6`); in the UI an inline spark filled with `--kira` |
 | Wordmark | Live text, condensed grotesk 700, +0.32 em, uppercase. No SVG file and no web font |
 | Favicon / app icon | `static/favicon.svg` (primary, mark on a `#0a0e14` tile), `favicon-32.png`, `apple-touch-icon-180.png`, `icon-512.png`; the last two export from `static/brand/app-icon-fullbleed.svg` (full-bleed square, mark at 78 %) |
+| Tab icon (busy) | `static/tab-icon.js` swaps the favicon for eight pre-rendered mint → cyan spark frames with a pulsing halo while the queue is active (favicons cannot run CSS or SMIL animation); it restores the stock icons when idle and holds one mid-glow frame under `prefers-reduced-motion` |
 | Source files | [docs/brand/](docs/brand/README.md) holds the master SVGs and the usage spec |
 | Social preview | `docs/brand/social-preview-1280x640.png` (**not yet made**) |
 | Screenshots | `docs/screenshots/<view>-<theme>.png`, e.g. `create-tide.png`, `studio-mist.png`; 1440 × 900, 1×, PNG |

@@ -256,7 +256,11 @@ The folded **Revise** section has two paths:
 
 Leave the change empty to re-run the exact same prompt.
 
-**History** — a taller list of 12 jobs per page with thumbnails and a short
+**History** — **Select** turns each row into a checkbox for batch work:
+**Download** zips the selected outputs under their download names
+(`POST /api/jobs/archive`), **Compare** opens two selected images in the A/B
+view, and **Delete** removes the selection (running jobs are skipped). A taller
+list of 12 jobs per page with thumbnails and a short
 AI-generated title (hover for the full prompt). **Newer** / **Older** move
 between pages. Re-runs and revisions are marked in the title: **Rerun · …**,
 **Revised · …**, **Revised image · …** or **Revised video · …**. Click a job to
@@ -928,6 +932,12 @@ sources, one instruction applies to all, and each image becomes a board item.
 **Add & edit all** queues them; **Run pending** retries anything without a take.
 **Assets** moves cast, pinned references and the look between projects, or
 through an exported zip bundle.
+
+The rail groups projects under **Image** and **Video**. Both start collapsed,
+open on their own when they gain a project or hold the open one, and can be
+folded by hand; the choice is remembered. In the inspector, **Area** opens a
+rectangle selector on the item's source image. The area is saved with the item
+and shown on its preview; it is not yet applied to generation.
 
 The inspector leads with the item **Label**, then folds its controls into
 collapsible **Draft**, **Cast**, **Parameters**, **References** and **Takes**

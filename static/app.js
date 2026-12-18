@@ -1,5 +1,7 @@
 /* Kiyora frontend — vanilla JS, no build step. */
 const state = {
+  historySelecting: false,
+  historySelected: new Map(),
   mode: "local",
   explicitMode: false,
   modes: { local: true, paid: false, paid_backends: [] },
@@ -2808,6 +2810,13 @@ async function loadHistory(page = state.historyPage) {
       const item = document.createElement("div");
       item.className = "history-item" + (state.currentJob?.id === job.id ? " sel" : "");
       item.dataset.jobId = job.id;
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.className = "history-check";
+      check.checked = state.historySelected.has(job.id);
+      check.setAttribute("aria-label", "Select " + jobTitle(job));
+      check.addEventListener("change", () => toggleHistorySelected(job, check.checked));
+      item.appendChild(check);
       const open = document.createElement("button");
       open.type = "button";
       open.className = "history-open";
@@ -2886,8 +2895,10 @@ async function loadHistory(page = state.historyPage) {
       item.appendChild(tail);
 
       list.appendChild(item);
+      if (state.historySelected.has(job.id)) state.historySelected.set(job.id, job);
     }
     renderHistoryPager();
+    renderHistorySelection();
     updateResultNav();
   } catch (error) {
     console.warn("history failed", error);
@@ -2906,6 +2917,142 @@ function renderHistoryPager() {
   label.textContent = `${first}–${last} of ${state.historyTotal}`;
   $("#btn-history-prev").disabled = state.historyPage <= 0;
   $("#btn-history-next").disabled = state.historyPage >= pages - 1;
+}
+
+/* ---------- history: select + batch actions ---------- */
+
+function historySelectedJobs() {
+  return [...state.historySelected.values()];
+}
+
+function setHistorySelecting(on) {
+  state.historySelecting = Boolean(on);
+  if (!on) state.historySelected.clear();
+  renderHistorySelection();
+}
+
+function toggleHistorySelected(job, on) {
+  if (on) state.historySelected.set(job.id, job);
+  else state.historySelected.delete(job.id);
+  renderHistorySelection();
+}
+
+function historyCompareItems() {
+  const picked = historySelectedJobs().filter(
+    (job) => job.status === "succeeded" && job.outputs?.[0]?.kind === "image",
+  );
+  return picked.length === 2 && state.historySelected.size === 2 ? picked : null;
+}
+
+function renderHistorySelection() {
+  const selecting = state.historySelecting;
+  const list = $("#history-list");
+  if (!list) return;
+  list.classList.toggle("selecting", selecting);
+  $("#history-bar").classList.toggle("hidden", selecting);
+  $("#history-select-bar").classList.toggle("hidden", !selecting);
+  $("#btn-history-select").setAttribute("aria-pressed", String(selecting));
+  const count = state.historySelected.size;
+  $("#history-selected-count").textContent = count ? `${count} selected` : "Select results";
+  const rows = $$("#history-list .history-item");
+  for (const row of rows) {
+    const on = state.historySelected.has(row.dataset.jobId);
+    row.classList.toggle("picked", on);
+    const box = row.querySelector(".history-check");
+    if (box) box.checked = on;
+  }
+  const all = $("#history-select-all");
+  const onPage = rows.filter((row) => state.historySelected.has(row.dataset.jobId)).length;
+  all.checked = rows.length > 0 && onPage === rows.length;
+  all.indeterminate = onPage > 0 && onPage < rows.length;
+  const withFiles = historySelectedJobs().some((job) => job.outputs?.length);
+  $("#btn-history-download").disabled = !withFiles;
+  $("#btn-history-compare").disabled = !historyCompareItems();
+  $("#btn-history-delete").disabled = count === 0;
+}
+
+function toggleHistoryPage(on) {
+  for (const job of state.historyJobs || []) {
+    if (on) state.historySelected.set(job.id, job);
+    else state.historySelected.delete(job.id);
+  }
+  renderHistorySelection();
+}
+
+async function downloadHistorySelection() {
+  const jobs = historySelectedJobs().filter((job) => job.outputs?.length);
+  if (!jobs.length) return;
+  const button = $("#btn-history-download");
+  button.disabled = true;
+  try {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (state.token) headers.set("X-API-Token", state.token);
+    const response = await fetch("/api/jobs/archive", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ids: jobs.map((job) => job.id) }),
+    });
+    if (!response.ok) {
+      let detail = response.statusText;
+      try { detail = (await response.json()).detail || detail; } catch { /* not json */ }
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+    const match = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") || "");
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = match ? match[1] : "kiyora_selection.zip";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`Downloaded ${response.headers.get("x-kiyora-files") || jobs.length} file(s)`, "ok");
+  } catch (error) {
+    toast("Download failed: " + error.message, "error");
+  } finally {
+    renderHistorySelection();
+  }
+}
+
+function compareHistorySelection() {
+  const pair = historyCompareItems();
+  if (!pair) return;
+  state.compare.a = compareItemFromJob(pair[0], pair[0].outputs[0], 0);
+  state.compare.b = compareItemFromJob(pair[1], pair[1].outputs[0], 0);
+  renderCompareTray();
+  openCompare();
+}
+
+async function deleteHistorySelection() {
+  const jobs = historySelectedJobs();
+  const running = jobs.filter((job) => job.status === "running");
+  const doomed = jobs.filter((job) => job.status !== "running");
+  if (!doomed.length) {
+    toast("Running jobs must be stopped before they can be deleted.", "error");
+    return;
+  }
+  const skipped = running.length ? ` ${running.length} running job(s) will be skipped.` : "";
+  if (!confirm(`Delete ${doomed.length} result(s) and their output files?${skipped}`)) return;
+  const currentId = state.currentJob?.id;
+  const failed = [];
+  for (const job of doomed) {
+    try {
+      await api("/api/jobs/" + job.id, { method: "DELETE" });
+      state.historySelected.delete(job.id);
+    } catch (error) {
+      failed.push(job.id);
+    }
+  }
+  const removed = doomed.length - failed.length;
+  toast(
+    failed.length ? `Deleted ${removed}; ${failed.length} could not be deleted` : `Deleted ${removed}`,
+    failed.length ? "error" : "ok",
+  );
+  await Promise.all([loadHistory(), loadMetrics()]);
+  if (currentId && !doomed.some((job) => job.id === currentId && !failed.includes(job.id))) return;
+  const next = (state.historyJobs || [])[0] || null;
+  if (next) openHistoryJob(next);
+  else resetResult();
 }
 
 function markHistorySelection() {
@@ -3270,6 +3417,7 @@ function renderLoomStatus() {
   );
   const dot = $("#loom-dot");
   const text = $("#loom-label");
+  if (window.KiyoraTabIcon) window.KiyoraTabIcon.setBusy(active > 0);
   if (active > 0) {
     pill.classList.add("generating");
     if (dot) setStatusIcon(dot, "generating");
@@ -7611,6 +7759,22 @@ function bind() {
   $("#btn-use-input").addEventListener("click", useAsInput);
   $("#btn-upscale-2").addEventListener("click", () => upscale(2));
   $("#btn-refresh").addEventListener("click", loadHistory);
+  // In select mode a row click toggles the row instead of opening it.
+  $("#history-list").addEventListener("click", (event) => {
+    if (!state.historySelecting || event.target.closest(".history-check")) return;
+    const row = event.target.closest(".history-item");
+    if (!row) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const job = (state.historyJobs || []).find((entry) => entry.id === row.dataset.jobId);
+    if (job) toggleHistorySelected(job, !state.historySelected.has(job.id));
+  }, true);
+  $("#btn-history-select").addEventListener("click", () => setHistorySelecting(true));
+  $("#btn-history-select-done").addEventListener("click", () => setHistorySelecting(false));
+  $("#history-select-all").addEventListener("change", (event) => toggleHistoryPage(event.target.checked));
+  $("#btn-history-download").addEventListener("click", downloadHistorySelection);
+  $("#btn-history-compare").addEventListener("click", compareHistorySelection);
+  $("#btn-history-delete").addEventListener("click", deleteHistorySelection);
   $("#btn-history-prev").addEventListener("click", () => loadHistory(state.historyPage - 1));
   $("#btn-history-next").addEventListener("click", () => loadHistory(state.historyPage + 1));
   $("#history-page-size").addEventListener("change", (event) => {
