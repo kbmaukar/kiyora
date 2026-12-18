@@ -1377,7 +1377,7 @@ def _mask(value: str) -> str:
 def _asset_version() -> str:
     """A cache-busting stamp that changes when a static asset changes."""
     latest = 0
-    for name in ("app.js", "chat-scope.js", "app.css", "compare.js", "studio.js", "outputs.js", "outputs.css", "metrics.css"):
+    for name in ("app.js", "chat-scope.js", "app.css", "compare.js", "studio.js", "palette.js", "outputs.js", "outputs.css", "metrics.css"):
         with suppress(OSError):
             latest = max(latest, (config.STATIC_DIR / name).stat().st_mtime_ns)
     return str(latest)

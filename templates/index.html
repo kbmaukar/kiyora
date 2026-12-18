@@ -14,42 +14,51 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" id="brand-home" href="/" title="Kiyora home">
-      <img class="logo" src="/static/brand/kiyora-mark.svg" alt="">
-      <span class="brand-name">Kiyora</span>
-      <span class="version">V{{ version }}</span>
-    </a>
-    <div class="mode-switch view-switch" id="view-switch" role="group" aria-label="Create or Studio view">
-      <button class="mode-option active" id="view-create-btn" type="button"
-              aria-pressed="true" title="Write a prompt and generate">Create</button>
-      <button class="mode-option" id="view-studio-btn" type="button"
-              aria-pressed="false" title="Open projects and the board">Studio</button>
-    </div>
-    <div class="top-resources" id="top-resources" aria-label="Local resources">
-      <div class="resource-grid" id="metrics-resources"></div>
-    </div>
-    <div class="status" id="status">
-      <span class="loom-status" id="loom-status" role="status" aria-live="polite"
-            title="ComfyUI and LLM status">
-        <svg class="status-icon" id="loom-dot" aria-hidden="true">
-          <use href="/static/icons.svg#status-ready"></use>
-        </svg>
-        <span id="loom-label">Ready</span>
-      </span>
-    </div>
-    <div class="top-actions">
-      <button class="icon-btn top-icon" id="btn-chat" type="button"
-              title="Open Kira, the Kiyora assistant" aria-label="Open Kira, the Kiyora assistant"
-              aria-controls="chat-drawer" aria-expanded="false">
-        <svg class="kira-mark" viewBox="0 0 24 24" aria-hidden="true">
+    <div class="hd-l">
+      <a class="brand" id="brand-home" href="/" title="Kiyora home" aria-label="Kiyora home">
+        <svg class="mk" viewBox="0 0 64 64" aria-hidden="true">
           <defs>
-            <linearGradient id="kira-header-dot" x1="0" y1="0" x2="1" y2="1">
+            <linearGradient id="kiyora-spark" x1="0" y1="0" x2="1" y2="1">
               <stop offset="0" stop-color="#6ee7b7"/>
               <stop offset="1" stop-color="#67e8f9"/>
             </linearGradient>
           </defs>
-          <circle class="kira-ring" cx="12" cy="12" r="11.25"/>
-          <circle class="kira-dot" cx="12" cy="12" r="5" fill="url(#kira-header-dot)"/>
+          <path class="mk-frame" d="M8 22V8h14M42 8h14v14M56 42v14H42M22 56H8V42"/>
+          <path class="mk-spark" d="M32 15c1.3 9.6 7.4 15.7 17 17-9.6 1.3-15.7 7.4-17 17-1.3-9.6-7.4-15.7-17-17 9.6-1.3 15.7-7.4 17-17z"/>
+        </svg>
+        <span class="brand-name">Kiyora</span>
+      </a>
+    </div>
+    <button class="cmd" id="btn-cmdk" type="button" aria-haspopup="dialog"
+            aria-controls="cmdk" aria-keyshortcuts="Control+K Meta+K"
+            title="Search, run a command or ask Kira">
+      <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-search"></use></svg>
+      <span class="cmd-label">Search, run, or ask Kira…</span>
+      <kbd class="kbd" id="cmdk-hint">⌘K</kbd>
+    </button>
+    <div class="hd-r">
+      <div class="mode-switch seg view-switch" id="view-switch" role="group" aria-label="Create or Studio view">
+        <button class="mode-option active" id="view-create-btn" type="button"
+                aria-pressed="true" title="Write a prompt and generate">Create</button>
+        <button class="mode-option" id="view-studio-btn" type="button"
+                aria-pressed="false" title="Open projects and the board">Studio</button>
+      </div>
+      <div class="status" id="status">
+        <span class="loom-status" id="loom-status" role="status" aria-live="polite"
+              title="ComfyUI and LLM status">
+          <svg class="status-icon" id="loom-dot" aria-hidden="true">
+            <use href="/static/icons.svg#status-ready"></use>
+          </svg>
+          <span id="loom-label">Ready</span>
+        </span>
+      </div>
+      <span class="sep" aria-hidden="true"></span>
+      <div class="top-actions">
+      <button class="icon-btn top-icon" id="btn-chat" type="button"
+              title="Open Kira, the Kiyora assistant" aria-label="Open Kira, the Kiyora assistant"
+              aria-controls="chat-drawer" aria-expanded="false">
+        <svg class="kira-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <path class="kira-spark" d="M12 1.5c.9 6.4 4.1 9.6 10.5 10.5-6.4.9-9.6 4.1-10.5 10.5C11.1 16.1 7.9 12.9 1.5 12 7.9 11.1 11.1 7.9 12 1.5z"/>
         </svg>
         <span class="chat-state-label" id="chat-state-label" aria-live="polite"></span>
       </button>
@@ -90,345 +99,349 @@
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
       </button>
+      </div>
     </div>
   </header>
 
   <h1 class="sr-only">Kiyora media studio</h1>
-  <main class="layout create-workspace" id="view-create">
-    <div class="layout-column create-left">
-      <section class="panel composer">
-        <div class="panel-head">
-          <h2>Create</h2>
-          <span class="hint" id="profile-hint"></span>
-        </div>
-
+  <main class="create" id="view-create">
+    <aside class="pane l" aria-label="Composer">
+      <div class="pane-h">
+        <span class="micro">Composer</span>
+        <span class="hint" id="profile-hint"></span>
+      </div>
+      <section class="composer" id="composer">
         <label class="field">
-          <span>Profile</span>
+          <span class="lbl">Profile</span>
           <select id="profile"></select>
         </label>
         <p class="note hidden" id="profile-notes"></p>
 
-        <div class="recipes-dropdown" id="create-panel-recipes" aria-label="Recipes">
-          <details class="recipes-tray" id="recipes-tray">
-            <summary>Recipes <span class="tiny muted">saved setups</span></summary>
-            <div class="recipes-body">
-              <p class="tiny muted">
-                A recipe saves the profile, presets, advanced values, LoRAs and
-                negative prompt. Prompts stay separate so one recipe serves many ideas.
-              </p>
-              <div class="recipe-toolbar">
-                <button class="icon-action" id="btn-save-recipe" type="button"
-                        title="Save current as recipe" aria-label="Save current as recipe">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 5v14M5 12h14"/>
-                  </svg>
-                </button>
-                <button class="icon-action" id="btn-import-recipe" type="button"
-                        title="Import recipe" aria-label="Import recipe">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 16V4m0 0-4 4m4-4 4 4M5 20h14"/>
-                  </svg>
-                </button>
-                <button class="icon-action" id="btn-refresh-recipes" type="button"
-                        title="Refresh recipes" aria-label="Refresh recipes">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
-                    <path d="M20 4v5h-5"/>
-                  </svg>
-                </button>
-              </div>
-              <div class="studio-list" id="recipe-list"></div>
-            </div>
-          </details>
+        <div class="field recipe-line" id="recipe-line">
+          <span class="lbl">Recipe</span>
           <div class="recipe-active hidden" id="recipe-active"></div>
+          <button class="chip neutral recipe-pick" id="btn-recipes-tab" type="button"
+                  title="Browse saved recipes">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-bookmark"></use></svg>
+            <span id="recipe-pick-label">Browse recipes</span>
+          </button>
         </div>
 
         <label class="field">
-          <span>Prompt</span>
+          <span class="lbl">Prompt</span>
           <textarea id="prompt" rows="6" placeholder="Describe the image or video you want…"></textarea>
+          <span class="prompt-tools">
+            <button class="btn sm" id="btn-enhance" type="button">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-wand"></use></svg>
+              <span>Enhance prompt</span>
+            </button>
+            <span class="faint mono" id="prompt-count" aria-live="off">0</span>
+          </span>
         </label>
 
         <label class="field hidden" id="backend-field">
-          <span>Run on</span>
+          <span class="lbl">Run on</span>
           <select id="backend"></select>
         </label>
 
-        <div class="row wrap">
-          <button class="ghost" id="btn-enhance" type="button">
-            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-spark"></use></svg>
-            <span>Enhance prompt</span>
-          </button>
-          <label class="check"><input type="checkbox" id="notify-discord"> Discord</label>
-          <label class="check"><input type="checkbox" id="notify-telegram"> Telegram</label>
-        </div>
-
-        <div class="dropzone" id="dropzone" tabindex="0">
-          <input type="file" id="file-input" accept="image/*,video/*,.pdf,.txt" hidden>
-          <div class="drop-inner" id="drop-inner">
-            <span class="drop-icon">⇪</span>
-            <p><strong id="drop-title">Drop an image or video</strong> <span class="muted">or click to browse</span></p>
-            <p class="tiny muted" id="drop-help">Used by Edit and Animate profiles. Max 500 MB.</p>
+        <div class="field">
+          <span class="lbl">Reference</span>
+          <div class="dropzone" id="dropzone" tabindex="0">
+            <input type="file" id="file-input" accept="image/*,video/*,.pdf,.txt" hidden>
+            <div class="drop-inner" id="drop-inner">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-export"></use></svg>
+              <span class="drop-text"><strong id="drop-title">Drop an image or video</strong>
+                <span class="muted">or click to browse</span></span>
+            </div>
+            <p class="tiny faint drop-help" id="drop-help">Used by Edit and Animate profiles. Max 500 MB.</p>
+            <div class="preview hidden" id="input-preview"></div>
           </div>
-          <div class="preview hidden" id="input-preview"></div>
         </div>
 
         <div class="presets-row" id="presets-row"></div>
 
-        <details class="advanced" id="advanced">
-          <summary>Advanced settings</summary>
-          <div class="grid-fields" id="advanced-fields"></div>
-          <label class="field">
-            <span>Negative prompt</span>
-            <textarea id="negative" rows="2" placeholder="Things to avoid…"></textarea>
-          </label>
-          <label class="field" id="lora-field">
-            <span>LoRA</span>
-            <select id="lora-mode">
-              <option value="off">Off</option>
-              <option value="auto">Auto (best match)</option>
-              <option value="suggest">Suggest (review)</option>
-              <option value="manual">Manual</option>
-            </select>
-            <span class="tiny muted">Style/detail adapters from your reviewed catalogue. Speed LoRAs are built in.</span>
-          </label>
-          <div class="lora-panel hidden" id="lora-panel"></div>
+        <details class="advanced adv" id="advanced">
+          <summary>Advanced settings
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-chev"></use></svg>
+          </summary>
+          <div class="adv-body">
+            <div class="grid-fields" id="advanced-fields"></div>
+            <label class="field">
+              <span class="lbl">Negative prompt</span>
+              <textarea id="negative" rows="2" placeholder="Things to avoid…"></textarea>
+            </label>
+            <label class="field" id="lora-field">
+              <span class="lbl">LoRA</span>
+              <select id="lora-mode">
+                <option value="off">Off</option>
+                <option value="auto">Auto (best match)</option>
+                <option value="suggest">Suggest (review)</option>
+                <option value="manual">Manual</option>
+              </select>
+              <span class="tiny muted">Style/detail adapters from your reviewed catalogue. Speed LoRAs are built in.</span>
+            </label>
+            <div class="lora-panel hidden" id="lora-panel"></div>
+            <div class="field">
+              <span class="lbl">Notify when done</span>
+              <div class="row wrap">
+                <label class="check"><input type="checkbox" id="notify-discord"> Discord</label>
+                <label class="check"><input type="checkbox" id="notify-telegram"> Telegram</label>
+              </div>
+            </div>
+          </div>
         </details>
 
         <button class="primary big" id="btn-generate" type="button">Generate</button>
         <p class="tiny muted" id="composer-hint"></p>
       </section>
+    </aside>
 
-      <section class="panel history" id="create-panel-history"
-               aria-label="History">
-        <div class="panel-head">
-          <h2>History</h2>
-          <div class="result-head-actions">
-            <label class="history-size">
-              <span class="tiny muted">Show</span>
-              <select id="history-page-size" aria-label="Results per page">
-                <option value="5" selected>5</option>
-                <option value="10">10</option>
-                <option value="15">15</option>
-              </select>
-            </label>
-            <a class="ghost small" id="btn-see-all" data-token-link="/outputs"
-               href="/outputs" target="_blank" rel="noopener"
-               title="Browse every result in a new tab">See all</a>
-            <button class="ghost small" id="btn-refresh" type="button">Refresh</button>
-          </div>
-        </div>
-        <div class="history-list" id="history-list">
-          <p class="muted tiny">No jobs yet.</p>
-        </div>
-        <div class="history-pager hidden" id="history-pager">
-          <button class="ghost small" id="btn-history-prev" type="button"
-                  title="Newer jobs" disabled>
-            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-prev"></use></svg>
-            <span>Newer</span>
+    <section class="stagecol result" aria-label="Result">
+      <div class="monitor" id="monitor">
+        <div class="mon-tl">
+          <button class="badge status-chip" id="monitor-job-status" type="button" disabled>
+            <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-idle"></use></svg>
+            <span>Idle</span>
           </button>
-          <span class="tiny muted" id="history-page">Page 1 of 1</span>
-          <button class="ghost small" id="btn-history-next" type="button"
-                  title="Older jobs" disabled>
-            <span>Older</span>
-            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-next"></use></svg>
-          </button>
+          <span class="recipe-badge hidden" id="result-recipe-badge"></span>
         </div>
-      </section>
-
-    </div>
-
-    <div class="layout-column">
-      <section class="panel result">
-        <div class="panel-head">
-          <div class="panel-head-title">
-            <h2>Monitor</h2>
-            <span class="recipe-badge hidden" id="result-recipe-badge"></span>
-          </div>
-          <div class="result-head-actions">
-            <button class="badge status-chip" id="monitor-job-status" type="button" disabled>
-              <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-idle"></use></svg>
-              <span>Idle</span>
-            </button>
-            <button class="icon-action" id="btn-result-prev" type="button"
-                    title="Previous result (older)" aria-label="Previous result" disabled>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M15 5l-7 7 7 7"/>
-              </svg>
-            </button>
-            <button class="icon-action" id="btn-result-next" type="button"
-                    title="Next result (newer)" aria-label="Next result" disabled>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 5l7 7-7 7"/>
-              </svg>
-            </button>
-            <span class="result-icon-group hidden" id="result-icon-group">
-              <a class="icon-action hidden" id="btn-download" download
-                 title="Download" aria-label="Download">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/>
-                </svg>
-              </a>
-              <button class="icon-action hidden" id="btn-open-folder" type="button"
-                      title="Open in folder" aria-label="Open output folder">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>
-                </svg>
-              </button>
-              <button class="icon-action icon-action-danger hidden" id="btn-delete" type="button"
-                      title="Delete result" aria-label="Delete result">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M5 7h14M9 7V5h6v2m-8 0 1 12h8l1-12M10 11v5m4-5v5"/>
-                </svg>
-              </button>
-              <button class="icon-action hidden" id="btn-retry" type="button"
-                      title="Re-run" aria-label="Re-run">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
-                  <path d="M20 4v5h-5"/>
-                </svg>
-              </button>
-            </span>
-          </div>
-        </div>
-
-        <div class="progress-wrap hidden" id="progress-wrap">
-          <div class="progress"><div class="progress-bar" id="progress-bar"></div></div>
-          <div class="progress-meta">
-            <span id="progress-label">queued</span>
-            <span id="progress-eta"></span>
-          </div>
-          <div class="progress-warning hidden" id="progress-warning">
-            <span id="progress-warning-text"></span>
-            <button class="ghost small" id="btn-stop-decode" type="button">Stop job</button>
-          </div>
-          <div class="recovery-notice hidden" id="job-recovery-notice"
-               role="status" aria-live="polite">
-            <span id="job-recovery-text"></span>
-            <button class="ghost small hidden" id="btn-retry-runtime-recovery"
-                    type="button">Retry cleanup</button>
-          </div>
-          <div class="resource-line hidden" id="progress-resources"></div>
-        </div>
+        <div class="mon-tr"><span class="chip sq neutral hidden" id="monitor-profile"></span></div>
 
         <div class="empty" id="result-empty">
           <div class="empty-art"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-image"></use></svg></div>
           <p>Your output will appear here.</p>
+          <p class="tiny faint">Write a prompt and press Generate. <kbd class="kbd">⌘↵</kbd></p>
         </div>
-
         <div class="result-media hidden" id="result-media"></div>
         <div class="error hidden" id="result-error"></div>
 
-        <div class="result-actions hidden" id="result-actions">
-          <button class="ghost" id="btn-use-input" type="button">Use as input</button>
-          <button class="ghost hidden" id="btn-describe-prompt" type="button"
-                  title="Attach this result to Kira and ask for a reusable prompt">Describe as prompt</button>
-          <button class="ghost" id="btn-upscale-2" type="button">Upscale ×2</button>
-          <button class="ghost" id="btn-save-result-recipe" type="button">Save as recipe</button>
-          <button class="ghost hidden" id="btn-compare-parent" type="button">Compare with original</button>
-          <button class="ghost hidden" id="btn-compare-reference" type="button">Compare with reference</button>
-          <button class="danger hidden" id="btn-cancel" type="button">Cancel</button>
+        <div class="progress-wrap mon-prog hidden" id="progress-wrap">
+          <div class="progress-meta">
+            <span id="progress-label">queued</span>
+            <span id="progress-eta"></span>
+          </div>
+          <div class="progress"><div class="progress-bar" id="progress-bar"></div></div>
         </div>
+      </div>
 
-        <details class="result-details hidden" id="result-details" open>
-          <summary>Details</summary>
+      <div class="transport" role="toolbar" aria-label="Result controls">
+        <div class="grp">
+          <button class="ib" id="btn-result-prev" type="button"
+                  title="Previous result (older)" aria-label="Previous result" disabled>
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-prev"></use></svg>
+          </button>
+          <span class="count" id="result-count" aria-live="polite">0 / 0</span>
+          <button class="ib" id="btn-result-next" type="button"
+                  title="Next result (newer)" aria-label="Next result" disabled>
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-next"></use></svg>
+          </button>
+        </div>
+        <div class="tc" id="transport-meta">No result selected</div>
+        <div class="grp result-icon-group hidden" id="result-icon-group">
+          <a class="ib hidden" id="btn-download" download
+             title="Download" aria-label="Download">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-download"></use></svg>
+          </a>
+          <button class="ib hidden" id="btn-open-folder" type="button"
+                  title="Open in folder" aria-label="Open output folder">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-folder"></use></svg>
+          </button>
+          <button class="ib hidden" id="btn-retry" type="button"
+                  title="Re-run" aria-label="Re-run">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-rerun"></use></svg>
+          </button>
+          <button class="ib danger hidden" id="btn-delete" type="button"
+                  title="Delete result" aria-label="Delete result">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-trash"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="actions-row hidden" id="result-actions">
+        <button class="btn sm" id="btn-use-input" type="button">Use as input</button>
+        <button class="btn sm hidden" id="btn-describe-prompt" type="button"
+                title="Attach this result to Kira and ask for a reusable prompt">Describe as prompt</button>
+        <button class="btn sm" id="btn-upscale-2" type="button">Upscale ×2</button>
+        <button class="btn sm" id="btn-save-result-recipe" type="button">Save as recipe</button>
+        <button class="btn sm hidden" id="btn-compare-parent" type="button">Compare with original</button>
+        <button class="btn sm hidden" id="btn-compare-reference" type="button">Compare with reference</button>
+        <button class="btn sm danger hidden" id="btn-cancel" type="button">Cancel</button>
+      </div>
+
+      <div class="banner progress-warning hidden" id="progress-warning" role="alert">
+        <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#status-warn"></use></svg>
+        <span id="progress-warning-text"></span>
+        <button class="btn sm" id="btn-stop-decode" type="button">Stop job</button>
+      </div>
+      <div class="banner recovery-notice hidden" id="job-recovery-notice"
+           role="status" aria-live="polite">
+        <span id="job-recovery-text"></span>
+        <button class="btn sm hidden" id="btn-retry-runtime-recovery"
+                type="button">Retry cleanup</button>
+      </div>
+      <div class="resource-line hidden" id="progress-resources"></div>
+
+      <details class="fold result-details hidden" id="result-details">
+        <summary>Details
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-chev"></use></svg>
+        </summary>
+        <div class="fold-body">
           <div class="result-prompt-head">
-            <span class="tiny muted">Prompt used</span>
-            <button class="ghost small" id="btn-reuse" type="button"
+            <span class="lbl">Prompt used</span>
+            <button class="btn sm" id="btn-reuse" type="button"
                     title="Load this profile, prompt and settings into Create">Re-use</button>
           </div>
           <div class="prompt-box">
             <div class="result-prompt" id="result-prompt"></div>
             <button class="copy-icon" id="btn-copy-prompt" type="button"
                     title="Copy prompt" aria-label="Copy prompt">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2"/>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-              </svg>
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-file"></use></svg>
             </button>
           </div>
           <div class="result-negative hidden" id="result-negative">
             <div class="result-negative-text" id="result-negative-text"></div>
             <button class="copy-icon" id="btn-copy-negative" type="button"
                     title="Copy negative prompt" aria-label="Copy negative prompt">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
-                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2"/>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-              </svg>
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-file"></use></svg>
             </button>
           </div>
           <div class="result-settings" id="result-settings"></div>
-        </details>
+        </div>
+      </details>
 
-        <details class="revise hidden" id="revise-block">
-          <summary>Revise</summary>
-          <div class="revise-body">
-            <div class="revise-head">
-              <label class="field">
-                <span>Revise with</span>
-                <select id="revise-profile"></select>
-              </label>
-              <label class="check revise-compare-check">
-                <input type="checkbox" id="revise-compare" checked> Compare when done
-              </label>
-            </div>
+      <details class="fold revise hidden" id="revise-block">
+        <summary>Revise
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-chev"></use></svg>
+        </summary>
+        <div class="fold-body revise-body">
+          <div class="revise-head">
             <label class="field">
-              <span>Change <span class="muted tiny">optional</span></span>
-              <textarea id="revise-input" rows="2" maxlength="2000"
-                        placeholder="Leave empty to re-run exactly. Type a change and press Submit."></textarea>
+              <span class="lbl">Revise with</span>
+              <select id="revise-profile"></select>
             </label>
-            <div class="revise-refs" id="revise-refs"></div>
-            <div class="revise-foot">
-              <button class="ghost small" id="btn-add-revise-ref" type="button">Add reference</button>
-              <button class="primary small" id="btn-revise-submit" type="button">Submit</button>
-            </div>
-            <input type="file" id="revise-file-input" accept="image/*" hidden>
-            <p class="tiny muted revise-note">
-              <strong>Submit</strong> applies the change to this result; extra references
-              are combined with it, in order. <strong>Re-run</strong> in the header adds
-              the change to the prompt and generates fresh.
-            </p>
+            <label class="check revise-compare-check">
+              <input type="checkbox" id="revise-compare" checked> Compare when done
+            </label>
           </div>
-        </details>
+          <label class="field">
+            <span class="lbl">Change <span class="faint">optional</span></span>
+            <textarea id="revise-input" rows="2" maxlength="2000"
+                      placeholder="Leave empty to re-run exactly. Type a change and press Submit."></textarea>
+          </label>
+          <div class="revise-refs" id="revise-refs"></div>
+          <div class="revise-foot">
+            <button class="btn sm" id="btn-add-revise-ref" type="button">Add reference</button>
+            <button class="primary small" id="btn-revise-submit" type="button">Submit</button>
+          </div>
+          <input type="file" id="revise-file-input" accept="image/*" hidden>
+          <p class="tiny muted revise-note">
+            <strong>Submit</strong> applies the change to this result; extra references
+            are combined with it, in order. <strong>Re-run</strong> in the transport bar adds
+            the change to the prompt and generates fresh.
+          </p>
+        </div>
+      </details>
+
+      <footer class="statusbar" id="create-status-bar" aria-label="Resources and metrics">
+        <div class="sb-resources" id="metrics-resources"></div>
+        <span class="sb-stats" id="statusbar-stats"></span>
+        <button class="btn sm sb-free" id="btn-free-memory" type="button"
+                title="Unload ComfyUI's cached models and empty the CUDA cache">
+          Free memory
+        </button>
+      </footer>
+    </section>
+
+    <aside class="pane r" aria-label="History, metrics and recipes">
+      <div class="tabs" role="tablist" aria-label="History, metrics and recipes">
+        <button class="create-tab active" id="create-tab-history" type="button" role="tab"
+                data-create-tab="history" aria-selected="true"
+                aria-controls="create-panel-history">History</button>
+        <button class="create-tab" id="create-tab-metrics" type="button" role="tab"
+                data-create-tab="metrics" aria-selected="false" tabindex="-1"
+                aria-controls="create-panel-metrics">Metrics</button>
+        <button class="create-tab" id="create-tab-recipes" type="button" role="tab"
+                data-create-tab="recipes" aria-selected="false" tabindex="-1"
+                aria-controls="create-panel-recipes">Recipes</button>
+      </div>
+
+      <section class="tab-panel history" id="create-panel-history" role="tabpanel"
+               aria-labelledby="create-tab-history">
+        <div class="history-list" id="history-list">
+          <p class="muted tiny history-empty">No jobs yet.</p>
+        </div>
+        <div class="pager" id="history-pager">
+          <span class="mono" id="history-page">1–5 of 0</span>
+          <span class="pager-actions">
+            <label class="history-size">
+              <span class="sr-only">Results per page</span>
+              <select id="history-page-size" aria-label="Results per page">
+                <option value="5" selected>5</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+              </select>
+            </label>
+            <a class="btn sm ghost" id="btn-see-all" data-token-link="/outputs"
+               href="/outputs" target="_blank" rel="noopener"
+               title="Browse every result in a new tab">See all</a>
+            <button class="ib sm" id="btn-refresh" type="button"
+                    title="Refresh history" aria-label="Refresh history">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-rerun"></use></svg>
+            </button>
+            <button class="ib sm" id="btn-history-prev" type="button"
+                    title="Newer jobs" aria-label="Newer jobs" disabled>
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-prev"></use></svg>
+            </button>
+            <button class="ib sm" id="btn-history-next" type="button"
+                    title="Older jobs" aria-label="Older jobs" disabled>
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-next"></use></svg>
+            </button>
+          </span>
+        </div>
       </section>
 
-    </div>
-
-    <footer class="create-status-bar" id="create-status-bar">
-      <section class="panel metrics metrics-bar" id="metrics-panel" aria-label="Metrics">
-        <div class="metrics-bar-head">
-          <h2>
-            <a class="panel-title-link" id="btn-metrics-open" data-token-link="/metrics"
-               href="/metrics" title="Open detailed metrics">
-              Metrics
-              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-external"></use></svg>
-            </a>
-          </h2>
+      <section class="tab-panel metrics" id="create-panel-metrics" role="tabpanel"
+               aria-labelledby="create-tab-metrics" hidden>
+        <div class="metrics-head">
+          <a class="panel-title-link" id="btn-metrics-open" data-token-link="/metrics"
+             href="/metrics" title="Open detailed metrics">
+            Detailed metrics
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-external"></use></svg>
+          </a>
           <button class="badge status-chip" id="job-status" type="button" disabled>
             <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-idle"></use></svg>
             <span>Idle</span>
           </button>
         </div>
         <div class="metrics-cards" id="metrics-cards"></div>
-        <div class="metrics-free">
-          <button class="ghost small" id="btn-free-memory" type="button"
-                  title="Unload ComfyUI's cached models and empty the CUDA cache">
-            Free memory
-          </button>
-          <span class="tiny muted">Unloads cached models; the next job reloads them.</span>
-        </div>
+        <p class="tiny muted">“Free memory” unloads cached models; the next job reloads them.</p>
       </section>
-    </footer>
+
+      <section class="tab-panel recipes" id="create-panel-recipes" role="tabpanel"
+               aria-labelledby="create-tab-recipes" hidden>
+        <p class="tiny muted">
+          A recipe saves the profile, presets, advanced values, LoRAs and negative
+          prompt. Prompts stay separate so one recipe serves many ideas.
+        </p>
+        <div class="recipe-toolbar">
+          <button class="btn sm" id="btn-save-recipe" type="button"
+                  title="Save current as recipe">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-plus"></use></svg>
+            <span>Save current</span>
+          </button>
+          <button class="ib" id="btn-import-recipe" type="button"
+                  title="Import recipe" aria-label="Import recipe">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-export"></use></svg>
+          </button>
+          <button class="ib" id="btn-refresh-recipes" type="button"
+                  title="Refresh recipes" aria-label="Refresh recipes">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-rerun"></use></svg>
+          </button>
+        </div>
+        <div class="studio-list" id="recipe-list"></div>
+      </section>
+    </aside>
+
   </main>
 
   <main class="studio-view hidden" id="view-studio">
@@ -1168,6 +1181,45 @@
     </div>
   </div>
 
+  <nav class="tabbar" id="phone-tabs" aria-label="Primary">
+    <button type="button" data-phone-tab="create" aria-current="page">
+      <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-wand"></use></svg>
+      <span>Create</span>
+    </button>
+    <button type="button" data-phone-tab="studio">
+      <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-layers"></use></svg>
+      <span>Studio</span>
+    </button>
+    <button type="button" data-phone-tab="history">
+      <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-history"></use></svg>
+      <span>History</span>
+    </button>
+    <button type="button" data-phone-tab="kira">
+      <svg class="kira-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path class="kira-spark" d="M12 1.5c.9 6.4 4.1 9.6 10.5 10.5-6.4.9-9.6 4.1-10.5 10.5C11.1 16.1 7.9 12.9 1.5 12 7.9 11.1 11.1 7.9 12 1.5z"/>
+      </svg>
+      <span>Kira</span>
+    </button>
+  </nav>
+
+  <div class="cmdk hidden" id="cmdk" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="cmdk-card">
+      <div class="cmdk-q">
+        <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-search"></use></svg>
+        <input id="cmdk-input" type="text" role="combobox" aria-expanded="true"
+               aria-controls="cmdk-list" aria-autocomplete="list" aria-label="Search commands"
+               placeholder="Search, run, or ask Kira…" autocomplete="off" spellcheck="false">
+        <kbd class="kbd">Esc</kbd>
+      </div>
+      <ul class="cmdk-list" id="cmdk-list" role="listbox" aria-label="Commands"></ul>
+      <p class="cmdk-foot tiny faint">
+        <span><kbd class="kbd">↑</kbd> <kbd class="kbd">↓</kbd> move</span>
+        <span><kbd class="kbd">↵</kbd> run</span>
+        <span>Type a question and run “Ask Kira” to hand it over.</span>
+      </p>
+    </div>
+  </div>
+
   <div class="loom-stopped hidden" id="loom-stopped" role="alertdialog" aria-modal="true"
        aria-labelledby="loom-stopped-title" aria-describedby="loom-stopped-message" tabindex="-1">
     <div class="loom-stopped-card">
@@ -1189,7 +1241,9 @@
     <div class="chat-head">
       <div class="chat-head-main">
         <h2 class="chat-name-row">
-          <img class="kira-mark" src="/static/brand/kira-mark.svg" alt="">
+          <svg class="kira-mark" viewBox="0 0 24 24" aria-hidden="true">
+            <path class="kira-spark" d="M12 1.5c.9 6.4 4.1 9.6 10.5 10.5-6.4.9-9.6 4.1-10.5 10.5C11.1 16.1 7.9 12.9 1.5 12 7.9 11.1 11.1 7.9 12 1.5z"/>
+          </svg>
           <span id="chat-name">Kira</span>
           <span class="badge" id="chat-mode-badge">guide</span>
         </h2>
@@ -1319,5 +1373,6 @@
   <script src="/static/app.js?v={{ asset_version }}"></script>
   <script src="/static/studio.js?v={{ asset_version }}"></script>
   <script src="/static/compare.js?v={{ asset_version }}"></script>
+  <script src="/static/palette.js?v={{ asset_version }}"></script>
 </body>
 </html>

@@ -30,7 +30,7 @@ const state = {
   recipes: [],
   activeRecipeId: null,
   recipeFormSubmit: null,
-  createTab: "metrics",
+  createTab: "history",
   uploads: [],
   expectedRefs: [],
   currentJob: null,
@@ -1234,6 +1234,24 @@ async function loadProfiles() {
   populateTelegramProfiles();
 }
 
+function renderProfileHint(profile) {
+  const hint = $("#profile-hint");
+  if (!hint) return;
+  const kind = document.createElement("span");
+  kind.className = "chip sq neutral";
+  kind.textContent = String(profile.kind || "").replace(/_/g, " ");
+  const chips = [kind];
+  if (profile.tier === "paid") {
+    const paid = document.createElement("span");
+    paid.className = "chip sq paid";
+    paid.title = "Runs on a paid backend";
+    paid.append(uiIcon("coin"), document.createTextNode("Paid"));
+    chips.push(paid);
+  }
+  hint.replaceChildren(...chips);
+  hint.title = profile.description || "";
+}
+
 function renderProfileFields() {
   const profile = selectedProfile();
   const container = $("#advanced-fields");
@@ -1242,7 +1260,7 @@ function renderProfileFields() {
   state.expectedRefs = [];
   const weightWraps = [];
   if (!profile) {
-    $("#profile-hint").textContent = "";
+    $("#profile-hint").replaceChildren();
     const notes = $("#profile-notes");
     notes.textContent = "";
     notes.classList.add("hidden");
@@ -1253,7 +1271,7 @@ function renderProfileFields() {
     return;
   }
 
-  $("#profile-hint").textContent = profile.kind + " · " + profile.description;
+  renderProfileHint(profile);
   const notes = $("#profile-notes");
   const messages = [];
   if (!profile.available) messages.push("Missing models: " + (profile.missing_models || []).join(", "));
@@ -1486,8 +1504,15 @@ function renderGenerateLabel() {
   const profile = selectedProfile();
   const backend = currentBackend();
   const estimate = paidEstimate(profile, backend);
-  if (state.mode === "paid" && estimate > 0) {
-    setStatusButtonLabel(button, "paid", `Generate · ≈$${estimate.toFixed(2)}`);
+  const paidRun = profile?.tier === "paid" || backend?.tier === "paid";
+  if (paidRun && estimate > 0) {
+    const label = document.createElement("span");
+    label.textContent = "Generate";
+    const chip = document.createElement("span");
+    chip.className = "est-chip";
+    chip.title = "Estimated paid cost for this run";
+    chip.append(uiIcon("coin"), document.createTextNode(`≈$${estimate.toFixed(2)}`));
+    button.replaceChildren(label, chip);
   } else {
     setButtonLabel(button, "Generate");
   }
@@ -1496,6 +1521,8 @@ function renderGenerateLabel() {
 function updateComposerHint() {
   const profile = selectedProfile();
   const hint = $("#composer-hint");
+  const count = $("#prompt-count");
+  if (count) count.textContent = String($("#prompt").value.length);
   if (!hint) return;
   if (!profile) {
     hint.textContent = "";
@@ -1562,16 +1589,20 @@ function renderPresets(profile) {
   row.innerHTML = "";
   state.presetPicks = {};
   const axes = profile?.presets || {};
-  const order = ["aspect", "quality", "creativity"];
+  const order = ["quality", "aspect", "creativity"];
   for (const axis of order) {
     const spec = axes[axis];
     if (!spec) continue;
-    const wrap = document.createElement("label");
-    wrap.className = "field";
+    const wrap = document.createElement("div");
+    wrap.className = "field preset-field";
     const label = document.createElement("span");
+    label.className = "lbl";
+    label.id = "preset-label-" + axis;
     label.textContent = spec.label || axis;
     const select = document.createElement("select");
     select.id = "preset-" + axis;
+    select.className = "preset-native";
+    select.setAttribute("aria-labelledby", label.id);
     for (const option of spec.options) {
       const opt = document.createElement("option");
       opt.value = option.value;
@@ -1581,10 +1612,47 @@ function renderPresets(profile) {
     select.value = spec.default || spec.options[0]?.value;
     state.presetPicks[axis] = select.value;
     select.addEventListener("change", () => {
+      syncPresetSegment(axis);
       onPresetChange(axis, select.value);
     });
     wrap.append(label, select);
+    // Few options read best as a segmented control; the select stays the source of truth.
+    if (spec.options.length <= 5) {
+      const seg = document.createElement("div");
+      seg.className = "seg fill preset-seg";
+      seg.id = "preset-seg-" + axis;
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-labelledby", label.id);
+      for (const option of spec.options) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.value = option.value;
+        button.textContent = String(option.label).split(" · ")[0];
+        button.title = option.label;
+        button.addEventListener("click", () => {
+          if (select.value === option.value) return;
+          select.value = option.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        seg.appendChild(button);
+      }
+      wrap.appendChild(seg);
+    } else {
+      select.classList.remove("preset-native");
+    }
     row.appendChild(wrap);
+    syncPresetSegment(axis);
+  }
+}
+
+function syncPresetSegment(axis) {
+  const select = document.getElementById("preset-" + axis);
+  const seg = document.getElementById("preset-seg-" + axis);
+  if (!select || !seg) return;
+  for (const button of seg.querySelectorAll("button")) {
+    const on = button.dataset.value === select.value;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-pressed", String(on));
   }
 }
 
@@ -1648,6 +1716,7 @@ function onManualSize() {
     if (select && select.value !== custom.value) {
       select.value = custom.value;
       state.presetPicks[axis] = custom.value;
+      syncPresetSegment(axis);
     }
   }
 }
@@ -2351,7 +2420,8 @@ function renderJob(job) {
     $("#progress-resources").classList.remove("hidden");
     refreshResources();
   } else if (job.status === "succeeded") {
-    progressWrap.classList.remove("hidden");
+    // The transport bar carries the duration; the overlay is for live work only.
+    progressWrap.classList.add("hidden");
     bar.classList.remove("indeterminate");
     bar.style.width = "100%";
     $("#progress-label").textContent = "complete";
@@ -2443,17 +2513,6 @@ function renderJob(job) {
         media.appendChild(link);
       }
     }
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    meta.textContent = [
-      job.profile,
-      job.recipe_name ? "Recipe: " + job.recipe_name : null,
-      job.backend && job.backend !== "local" ? "on " + job.backend : null,
-      job.loras && job.loras.length ? "LoRA: " + job.loras.map((l) => l.id).join(", ") : null,
-      job.metrics?.total_ms ? formatMs(job.metrics.total_ms) : null,
-    ].filter(Boolean).join(" · ");
-    media.appendChild(meta);
-
     const first = job.outputs[0];
     const download = $("#btn-download");
     download.href = withToken(first.url + "?download=1");
@@ -2571,10 +2630,10 @@ function renderJob(job) {
   $("#revise-block").classList.toggle("hidden", !revisable);
   if (previousId !== job.id) {
     $("#revise-input").value = "";
-    $("#result-details").open = true;
   }
   $("#btn-retry").classList.toggle("hidden", !terminal);
   renderJobDetails(job);
+  renderTransportMeta(job);
   ensureRevise(job);
   if (state.pendingCompareA && state.pendingCompareJobId === job.id) {
     if (job.status === "succeeded" && job.outputs?.length) {
@@ -2607,6 +2666,57 @@ function updateResultNav() {
   next.disabled = !known || index <= 0;
   prev.title = prev.disabled ? "No older result in this view" : "Previous result (older)";
   next.title = next.disabled ? "No newer result in this view" : "Next result (newer)";
+  const count = $("#result-count");
+  if (count) {
+    const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
+      ? Number(state.historyPageSize)
+      : HISTORY_PAGE_SIZE;
+    const position = known ? state.historyPage * size + index + 1 : 0;
+    count.textContent = `${String(position).padStart(2, "0")} / ${state.historyTotal}`;
+  }
+  markHistorySelection();
+}
+
+function renderTransportMeta(job) {
+  const meta = $("#transport-meta");
+  const chip = $("#monitor-profile");
+  if (!meta) return;
+  if (!job) {
+    meta.textContent = "No result selected";
+    if (chip) chip.classList.add("hidden");
+    return;
+  }
+  const params = job.params || {};
+  const parts = [];
+  const add = (label, value) => {
+    if (value === null || value === undefined || value === "") return;
+    const key = document.createElement("b");
+    key.textContent = label;
+    parts.push(key, document.createTextNode(" " + value));
+  };
+  const seed = params.seed;
+  add("seed", seed === undefined ? "" : Number(seed) === -1 ? "random" : seed);
+  if (job.progress_max && !isTerminal(job.status)) {
+    add("steps", `${job.progress_value || 0}/${job.progress_max}`);
+  } else {
+    add("steps", params.steps);
+  }
+  if (params.width && params.height) add("size", `${params.width}×${params.height}`);
+  if (job.loras && job.loras.length) {
+    add("lora", job.loras.map((item) => `${item.id} ${item.weight ?? ""}`.trim()).join(", "));
+  }
+  if (job.metrics?.total_ms) add("time", formatMs(job.metrics.total_ms));
+  const nodes = [];
+  parts.forEach((node, index) => {
+    if (index > 0 && index % 2 === 0) nodes.push(document.createTextNode(" · "));
+    nodes.push(node);
+  });
+  meta.replaceChildren(...(nodes.length ? nodes : [document.createTextNode(job.profile || "")]));
+  if (chip) {
+    const profile = state.allProfiles.find((item) => item.id === job.profile);
+    chip.textContent = profile ? profile.name : job.profile || "";
+    chip.classList.toggle("hidden", !chip.textContent);
+  }
 }
 
 function openHistoryJob(job, { scroll = false } = {}) {
@@ -2688,7 +2798,7 @@ async function loadHistory(page = state.historyPage) {
     list.innerHTML = "";
     if (!data.jobs.length) {
       const p = document.createElement("p");
-      p.className = "muted tiny";
+      p.className = "muted tiny history-empty";
       p.textContent = "No jobs yet.";
       list.appendChild(p);
       renderHistoryPager();
@@ -2697,7 +2807,8 @@ async function loadHistory(page = state.historyPage) {
     }
     for (const job of data.jobs) {
       const item = document.createElement("div");
-      item.className = "history-item";
+      item.className = "history-item" + (state.currentJob?.id === job.id ? " sel" : "");
+      item.dataset.jobId = job.id;
       const open = document.createElement("button");
       open.type = "button";
       open.className = "history-open";
@@ -2742,6 +2853,8 @@ async function loadHistory(page = state.historyPage) {
 
       const tail = document.createElement("div");
       tail.className = "history-tail";
+      const actions = document.createElement("div");
+      actions.className = "history-actions";
       if (job.outputs?.length && job.outputs[0].kind === "image") {
         const compare = document.createElement("button");
         compare.type = "button";
@@ -2753,22 +2866,24 @@ async function loadHistory(page = state.historyPage) {
           event.stopPropagation();
           compareOffer(compareItemFromJob(job, job.outputs[0], 0));
         });
-        tail.appendChild(compare);
+        actions.appendChild(compare);
       }
       const action = document.createElement("button");
       action.type = "button";
       action.className = "history-action" + (job.status === "queued" ? "" : " danger");
-      action.textContent = job.status === "queued" ? "Remove" : job.status === "running" ? "Stop" : "Delete";
+      action.appendChild(uiIcon(job.status === "queued" ? "close" : job.status === "running" ? "stop" : "trash"));
       action.title = job.status === "queued"
         ? "Remove this job from the queue"
         : job.status === "running"
           ? "Stop this job"
           : "Delete this result and its output files";
+      action.setAttribute("aria-label", action.title);
       action.addEventListener("click", async (event) => {
         event.stopPropagation();
         await jobAction(job);
       });
-      tail.append(status, action);
+      actions.appendChild(action);
+      tail.append(status, actions);
       item.appendChild(tail);
 
       list.appendChild(item);
@@ -2781,16 +2896,24 @@ async function loadHistory(page = state.historyPage) {
 }
 
 function renderHistoryPager() {
-  const pager = $("#history-pager");
-  if (!pager) return;
+  const label = $("#history-page");
+  if (!label) return;
   const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
     ? Number(state.historyPageSize)
     : HISTORY_PAGE_SIZE;
   const pages = Math.max(1, Math.ceil(state.historyTotal / size));
-  $("#history-page").textContent = `Page ${state.historyPage + 1} of ${pages}`;
+  const first = state.historyTotal ? state.historyPage * size + 1 : 0;
+  const last = Math.min(state.historyTotal, (state.historyPage + 1) * size);
+  label.textContent = `${first}–${last} of ${state.historyTotal}`;
   $("#btn-history-prev").disabled = state.historyPage <= 0;
   $("#btn-history-next").disabled = state.historyPage >= pages - 1;
-  pager.classList.toggle("hidden", state.historyTotal <= size);
+}
+
+function markHistorySelection() {
+  const id = state.currentJob?.id;
+  for (const item of $$(".history-item")) {
+    item.classList.toggle("sel", Boolean(id) && item.dataset.jobId === id);
+  }
 }
 
 function placeholderThumb() {
@@ -2869,6 +2992,12 @@ async function loadMetrics() {
     for (const [label, value, title] of entries) {
       cards.appendChild(metricCard(label, value, title));
     }
+    state.metricsSummary = {
+      today,
+      avg: data.avg_duration_ms ? formatMs(data.avg_duration_ms) : "—",
+      success: todayRate === null || todayRate === undefined ? "—" : `${Math.round(todayRate)}%`,
+    };
+    renderCreateStatusBar();
     const latest = (data.recent || [])[0];
     state.latestJob = latest || null;
     state.latestJobId = latest ? latest.id : null;
@@ -3143,20 +3272,10 @@ function renderLoomStatus() {
   const dot = $("#loom-dot");
   const text = $("#loom-label");
   if (active > 0) {
-    const thisScope = modeActive(state.mode);
-    const otherScope = state.mode === "local" ? "paid" : "local";
-    const otherActive = modeActive(otherScope);
-    let label = "Generating";
-    if (otherActive > 0 && thisScope === 0) {
-      label = `Generating · ${otherActive} ${modeLabel(otherScope)} job${otherActive === 1 ? "" : "s"}`;
-    } else if (otherActive > 0 && thisScope > 0) {
-      label = "Generating · both scopes";
-    }
     pill.classList.add("generating");
     if (dot) setStatusIcon(dot, "generating");
-    if (text) text.textContent = label;
-    pill.title = `Queue busy · ${active} job${active === 1 ? "" : "s"}`
-      + ` (${modeActive("local")} local · ${modeActive("paid")} paid)`;
+    if (text) text.textContent = "Generating";
+    pill.title = `Queue busy · ${active} job${active === 1 ? "" : "s"}`;
     renderCreateStatusBar();
     return;
   }
@@ -3225,28 +3344,25 @@ function renderLatestStatus() {
 }
 
 function renderCreateStatusBar() {
-  const scope = $("#create-status-scope");
-  const services = $("#create-status-services");
-  const queue = $("#create-status-queue");
-  const job = $("#create-status-job");
-  if (!scope || !services || !queue || !job) return;
-  scope.textContent = modeLabel(state.mode) + " workspace";
-  const comfy = serviceState(state.services && state.services.comfy);
-  const llm = serviceState(state.services && state.services.llm);
-  services.textContent = `ComfyUI ${comfy} · LLM ${llm}`;
-  queue.textContent = `Queue ${modeActive(state.mode)}`;
-  const current = state.currentJob;
-  const latest = state.latestJob;
-  if (current) {
-    job.textContent = `${String(current.status || "idle")} · ${jobTitle(current)}`.replace(
-      /^./,
-      (char) => char.toUpperCase(),
-    );
-  } else if (latest) {
-    job.textContent = `Latest ${String(latest.status || state.latestStatus || "idle")} · ${jobTitle(latest)}`;
-  } else {
-    job.textContent = "No jobs yet";
-  }
+  const stats = $("#statusbar-stats");
+  if (!stats) return;
+  const summary = state.metricsSummary || {};
+  const queued = Number((state.queue && state.queue.queued) || 0)
+    + Number((state.queue && state.queue.running) || 0);
+  const entries = [
+    ["jobs today", summary.today ?? "—"],
+    ["avg", summary.avg ?? "—"],
+    ["queued", queued],
+    ["success", summary.success ?? "—"],
+  ];
+  stats.replaceChildren(...entries.map(([label, value]) => {
+    const item = document.createElement("span");
+    item.className = "sb";
+    const strong = document.createElement("b");
+    strong.textContent = String(value);
+    item.append(document.createTextNode(label + " "), strong);
+    return item;
+  }));
 }
 
 async function openLatestJob() {
@@ -4086,15 +4202,27 @@ function buildRecipeTile(recipe) {
 function renderRecipes() {
   const list = $("#recipe-list");
   if (!list) return;
-  const tray = $("#recipes-tray");
   const activeSlot = $("#recipe-active");
   const active = activeRecipe();
   if (activeSlot) {
-    activeSlot.innerHTML = "";
-    const showActive = Boolean(active) && !tray?.open;
-    activeSlot.classList.toggle("hidden", !showActive);
-    if (showActive) activeSlot.appendChild(buildRecipeTile(active));
+    activeSlot.replaceChildren();
+    activeSlot.classList.toggle("hidden", !active);
+    if (active) {
+      const chip = document.createElement("span");
+      chip.className = "chip studio recipe-chip";
+      chip.append(uiIcon("check"), document.createTextNode(active.name));
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "recipe-chip-clear";
+      clear.title = `Unselect recipe: ${active.name}`;
+      clear.setAttribute("aria-label", clear.title);
+      clear.appendChild(uiIcon("close", "status-icon"));
+      clear.addEventListener("click", () => deselectRecipe(active));
+      activeSlot.append(chip, clear);
+    }
   }
+  const pick = $("#recipe-pick-label");
+  if (pick) pick.textContent = active ? "Change" : "Browse recipes";
   list.innerHTML = "";
   if (!state.recipes.length) {
     const empty = document.createElement("div");
@@ -4177,7 +4305,7 @@ async function applyRecipe(recipe, { quiet = false } = {}) {
   }
   for (const [axis, value] of Object.entries(recipe.presets || {})) {
     const el = document.getElementById("preset-" + axis);
-    if (el) { el.value = value; state.presetPicks[axis] = value; }
+    if (el) { el.value = value; state.presetPicks[axis] = value; syncPresetSegment(axis); }
   }
   for (const [key, value] of Object.entries(recipe.params || {})) {
     const el = document.getElementById("param-" + key);
@@ -5392,6 +5520,7 @@ async function openResultFolder() {
 function syncViewSwitch() {
   const studio = !$("#view-studio").classList.contains("hidden");
   document.body.dataset.view = studio ? "studio" : "create";
+  syncPhoneTabs();
   const create = $("#view-create-btn");
   const studioButton = $("#view-studio-btn");
   if (!create || !studioButton) return;
@@ -5399,6 +5528,44 @@ function syncViewSwitch() {
   studioButton.classList.toggle("active", studio);
   create.setAttribute("aria-pressed", String(!studio));
   studioButton.setAttribute("aria-pressed", String(studio));
+}
+
+function syncPhoneTabs() {
+  const studio = document.body.dataset.view === "studio";
+  const chatOpen = chatDrawerOpen();
+  for (const tab of $$("[data-phone-tab]")) {
+    const name = tab.dataset.phoneTab;
+    const current = name === "kira"
+      ? chatOpen
+      : name === "studio" ? studio : !studio && name === "create" && !chatOpen;
+    if (current) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+}
+
+function bindPhoneTabs() {
+  for (const tab of $$("[data-phone-tab]")) {
+    tab.addEventListener("click", async () => {
+      const name = tab.dataset.phoneTab;
+      if (name === "kira") {
+        if (chatDrawerOpen()) closeChat(); else openChat();
+      } else {
+        closeChat({ restoreFocus: false });
+        if (name === "studio") {
+          await openStudio();
+        } else {
+          closeStudio();
+          if (name === "history") {
+            setCreateTab("history");
+            document.querySelector(".pane.r")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          } else {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        }
+      }
+      syncPhoneTabs();
+    });
+  }
 }
 
 async function openStudio(projectId = null) {
@@ -5498,6 +5665,7 @@ function resetResult() {
     $("#" + id).classList.add("hidden");
   }
   $("#result-icon-group").classList.add("hidden");
+  renderTransportMeta(null);
   updateReviseButton();
   updateResultNav();
   renderLatestStatus();
@@ -7359,6 +7527,7 @@ function openChat() {
   state.chat.unread = false;
   state.chat.errorNotice = false;
   updateChatIndicator();
+  syncPhoneTabs();
   updateUrl({ chat: "1" });
   $("#chat-input").focus();
   scrollChat(true);
@@ -7373,6 +7542,7 @@ function closeChat({ restoreFocus = true } = {}) {
   $("#btn-chat").classList.remove("active");
   $("#btn-chat").setAttribute("aria-expanded", "false");
   updateChatIndicator();
+  syncPhoneTabs();
   updateUrl({ chat: null });
   const returnTarget = chatReturnFocus && chatReturnFocus.isConnected
     ? chatReturnFocus
@@ -7443,6 +7613,17 @@ function bind() {
     tab.addEventListener("click", () => setCreateTab(tab.dataset.createTab));
     tab.addEventListener("keydown", handleCreateTabKeydown);
   }
+  $("#btn-recipes-tab").addEventListener("click", () => {
+    setCreateTab("recipes");
+    document.querySelector(".pane.r")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  const promptBox = $("#prompt");
+  const updatePromptCount = () => {
+    $("#prompt-count").textContent = String(promptBox.value.length);
+  };
+  promptBox.addEventListener("input", updatePromptCount);
+  updatePromptCount();
+  bindPhoneTabs();
   $("#stack-toggle").addEventListener("click", toggleStack);
   $("#btn-free-memory").addEventListener("click", freeMemory);
   $("#btn-restart-loom").addEventListener("click", restartLoom);
@@ -7586,10 +7767,6 @@ function bind() {
   });
   $("#recipe-view-modal").addEventListener("click", (event) => {
     if (event.target === $("#recipe-view-modal")) closeRecipeView();
-  });
-  $("#recipes-tray").addEventListener("toggle", () => {
-    if ($("#recipes-tray").open) loadRecipes();
-    else renderRecipes();
   });
   $("#btn-close-settings").addEventListener("click", closeSettings);
   $("#btn-cancel-settings").addEventListener("click", closeSettings);
