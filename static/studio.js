@@ -226,7 +226,11 @@ function renderStudioTemplates() {
       name.textContent = template.rail_name || template.name;
       const note = document.createElement("span");
       note.className = "tiny muted";
-      note.textContent = template.description || template.kind;
+      const count = (template.items || []).length;
+      note.textContent = [
+        template.kind === "video" ? "Video" : "Image",
+        count ? `${count} items` : "empty board",
+      ].join(" · ");
       button.append(name, note);
       button.addEventListener("click", () => openStudioProjectModal(template.id));
       grid.appendChild(button);
@@ -327,6 +331,9 @@ function renderStudioProjects() {
       const name = document.createElement("span");
       name.className = "studio-project-name";
       name.textContent = project.name;
+      heading.append(name);
+      const meta = document.createElement("span");
+      meta.className = "studio-project-meta";
       const stage = document.createElement("span");
       stage.className = "studio-project-stage " + (project.stage || "draft");
       setStatusLabel(
@@ -337,14 +344,13 @@ function renderStudioProjects() {
               : "idle",
         studioStageLabel(project.stage),
       );
-      heading.append(name, stage);
-      const meta = document.createElement("span");
-      meta.className = "studio-project-meta tiny muted";
-      meta.textContent = [
-        studioStageLabel(project.stage),
+      const counts = document.createElement("span");
+      counts.className = "tiny muted";
+      counts.textContent = [
         `${project.item_count || 0} item${project.item_count === 1 ? "" : "s"}`,
         project.job_count ? `${project.job_count} job${project.job_count === 1 ? "" : "s"}` : null,
       ].filter(Boolean).join(" · ");
+      meta.append(stage, counts);
       open.append(heading, meta);
       open.addEventListener("click", () => openStudioProject(project.id));
 
@@ -799,6 +805,8 @@ function renderStudio({ preserveEditor = false } = {}) {
   );
   $("#studio-inspector-open").classList.toggle("hidden", !project);
   $("#studio-batch").classList.toggle("hidden", !project);
+  $("#studio-batch-toggle").classList.toggle("hidden", !project);
+  syncStudioBatchToggle();
 
   renderStudioAnchor();
   renderStudioBrief();
@@ -956,6 +964,14 @@ function renderStudioBrief() {
   const list = $("#studio-pin-list");
   list.innerHTML = "";
   const pins = project.pins || [];
+  const summary = $("#studio-brief-summary");
+  if (summary) {
+    const text = (project.settings?.description || "").trim();
+    summary.textContent = [
+      text ? text.slice(0, 80) + (text.length > 80 ? "…" : "") : "No description",
+      `${pins.length} pinned`,
+    ].join(" · ");
+  }
   if (!pins.length) {
     const empty = document.createElement("p");
     empty.className = "tiny muted";
@@ -1125,9 +1141,38 @@ function renderStudioContinueMode(project) {
   }
 }
 
+const STUDIO_STEPS = ["Draft", "Lock", "Produce"];
+
+function renderStudioSteps(project) {
+  const steps = $("#studio-steps");
+  if (!steps) return;
+  steps.classList.toggle("hidden", !project);
+  steps.innerHTML = "";
+  if (!project) return;
+  const anchored = Boolean(project.anchor?.upload_id);
+  const current = !anchored ? 0
+    : project.stage === "producing" ? 2
+      : project.stage === "done" ? 3 : 1;
+  for (const [index, name] of STUDIO_STEPS.entries()) {
+    const step = document.createElement("li");
+    const state = index < current ? "done" : index === current ? "current" : "next";
+    step.className = "studio-step " + state;
+    if (state === "current") step.setAttribute("aria-current", "step");
+    const mark = document.createElement("span");
+    mark.className = "studio-step-mark";
+    mark.textContent = state === "done" ? "✓" : String(index + 1);
+    mark.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = name;
+    step.append(mark, label);
+    steps.appendChild(step);
+  }
+}
+
 function renderStudioStage() {
   const stage = $("#studio-stage");
   const project = STUDIO.project;
+  renderStudioSteps(project);
   if (!project) {
     stage.classList.add("hidden");
     return;
@@ -1219,12 +1264,7 @@ function renderStudioBoard() {
     const meta = document.createElement("span");
     meta.className = "studio-card-meta tiny muted";
     const takes = (item.jobs || []).length;
-    meta.textContent = [
-      item.kind,
-      item.state,
-      takes ? `${takes} take${takes === 1 ? "" : "s"}` : null,
-      item.chosen_job_id ? "accepted" : null,
-    ].filter(Boolean).join(" · ");
+    meta.textContent = takes ? `${takes} take${takes === 1 ? "" : "s"}` : "no takes";
     card.append(scene, label, meta);
     card.addEventListener("click", (event) => selectStudioItem(item.id, {
       openSheet: true,
@@ -2514,7 +2554,19 @@ async function cancelStudioJob(job) {
   }
 }
 
+function syncStudioBatchToggle() {
+  const toggle = $("#studio-batch-toggle");
+  const batch = $("#studio-batch");
+  if (!toggle || !batch) return;
+  toggle.setAttribute("aria-expanded", String(batch.open));
+}
+
 function bindStudio() {
+  $("#studio-batch-toggle").addEventListener("click", () => {
+    const batch = $("#studio-batch");
+    batch.open = !batch.open;
+    syncStudioBatchToggle();
+  });
   $("#studio-new-project").addEventListener("click", () => openStudioProjectModal());
   $("#studio-project-description").addEventListener("blur", saveStudioDescription);
   $("#studio-add-pin").addEventListener("click", () => $("#studio-pin-file").click());

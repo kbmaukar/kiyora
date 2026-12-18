@@ -463,40 +463,52 @@
 
       <section class="panel studio-main">
         <div class="panel-head studio-main-head">
-          <div>
+          <div class="studio-title">
             <h2 id="studio-project-name">No project selected</h2>
             <span class="tiny muted" id="studio-project-meta"></span>
           </div>
           <div class="row wrap" id="studio-stage-actions">
+            <button class="ghost small hidden" id="studio-batch-toggle" type="button"
+                    aria-expanded="false" aria-controls="studio-batch">
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-plus"></use></svg>
+              <span id="studio-batch-toggle-label">Batch add</span>
+            </button>
             <button class="ghost small hidden" id="studio-inspector-open" type="button"
                     title="Open project Draft and Cast settings">Project setup</button>
             <button class="primary small hidden" id="studio-unlock" type="button">Unlock</button>
           </div>
         </div>
+        <ol class="studio-steps hidden" id="studio-steps" aria-label="Project stage"></ol>
 
         <div class="studio-anchor hidden" id="studio-anchor"></div>
 
-        <section class="studio-brief hidden" id="studio-brief">
-          <label class="field">
-            <span>Description</span>
-            <textarea id="studio-project-description" rows="3"
-                      placeholder="What is this project about?"></textarea>
-          </label>
-          <div class="studio-pins">
-            <div class="studio-pins-head">
-              <span class="studio-subhead">Pinned references</span>
-              <button class="ghost small" id="studio-add-pin" type="button">+ Add reference</button>
-              <input type="file" id="studio-pin-file" accept="image/*,video/*" multiple hidden>
+        <details class="studio-brief hidden" id="studio-brief">
+          <summary>
+            <span class="studio-subhead">Project brief</span>
+            <span class="tiny muted" id="studio-brief-summary"></span>
+          </summary>
+          <div class="studio-brief-body">
+            <label class="field">
+              <span>Description</span>
+              <textarea id="studio-project-description" rows="3"
+                        placeholder="What is this project about?"></textarea>
+            </label>
+            <div class="studio-pins">
+              <div class="studio-pins-head">
+                <span class="studio-subhead">Pinned references</span>
+                <button class="ghost small" id="studio-add-pin" type="button">+ Add reference</button>
+                <input type="file" id="studio-pin-file" accept="image/*,video/*" multiple hidden>
+              </div>
+              <div class="studio-pin-list" id="studio-pin-list"></div>
+              <p class="tiny muted">
+                Pinned references fill free slots after the item's own continuity.
+              </p>
             </div>
-            <div class="studio-pin-list" id="studio-pin-list"></div>
-            <p class="tiny muted">
-              Pinned references fill free slots after the item's own continuity.
-            </p>
           </div>
-        </section>
+        </details>
 
         <details class="studio-batch hidden" id="studio-batch">
-          <summary>Batch add items</summary>
+          <summary class="sr-only">Batch add items</summary>
           <label class="field">
             <span>One prompt per line <span class="tiny muted">each line becomes a board item</span></span>
             <textarea id="studio-batch-prompts" rows="4"
