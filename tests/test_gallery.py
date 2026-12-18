@@ -83,7 +83,7 @@ def test_gallery_contract_fixture_matches_representative_list_response(
     assert response.status_code == 200
     actual = response.json()
     assert actual["items"][0]["outputs"][0]["label"].startswith(
-        "kiyora_v01_fixture-card_"
+        "kiyora_v1.0_sdxl_fixture-card_"
     )
     actual["items"][0]["outputs"][0]["label"] = "<download-name>"
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))

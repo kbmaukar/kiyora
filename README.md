@@ -238,10 +238,11 @@ duration. **Re-use** loads that profile, prompt and settings into the Create
 pane in one click. This works for any job opened from History, not just the
 latest one.
 
-Downloads use a readable name: `kiyora_v01_<title>_<YYYYMMDD-HHMMSS>.<ext>`
-(for example `kiyora_v01_lone-lighthouse-dusk_20261212-183500.png`). Multiple
+Downloads use a readable name: `kiyora_<vX.Y>_<model>_<title>_<YYYYMMDD>_<HHMMSS>.<ext>`
+(for example `kiyora_v1.0_flux3_lone-lighthouse-dusk_20261212_183500.png`; the
+model tag comes from the profile, see `MODEL_SHORT` in `app/naming.py`). Multiple
 outputs get `_01`, `_02`, … before the extension. Rerun/revised jobs carry that
-marker in the filename too (for example `kiyora_v01_rerun-…`).
+marker in the filename too (for example `kiyora_v1.0_flux3_rerun-…`).
 
 The folded **Revise** section has two paths:
 

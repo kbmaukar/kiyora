@@ -44,6 +44,6 @@ def test_attachment_name_matches_download_naming(tmp_path):
     path.write_bytes(b"png")
     job = {"title": "Lone Lighthouse", "created_at": "2026-01-02T03:04:05+00:00"}
     name = notifiers._attachment_name(job, path)
-    assert name.startswith("kiyora_v01_lone-lighthouse_")
+    assert name.startswith("kiyora_v1.0_media_lone-lighthouse_")
     assert name.endswith(".png")
     assert notifiers._read(path, name)[0] == name

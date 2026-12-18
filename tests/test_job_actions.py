@@ -162,7 +162,7 @@ def test_media_download_sets_friendly_content_disposition(temp_db_for_api):
         assert response.status_code == 200
         disposition = response.headers["content-disposition"]
         assert disposition.startswith("attachment;")
-        assert "kiyora_v01_harbour-dawn_" in disposition
+        assert "kiyora_v1.0_sdxl_harbour-dawn_" in disposition
         assert disposition.endswith('.png"')
 
 
