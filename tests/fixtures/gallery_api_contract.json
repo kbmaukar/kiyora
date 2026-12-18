@@ -3,7 +3,7 @@
   "scope": {
     "query": "mode",
     "default": "local",
-    "values": ["local", "paid"],
+    "values": ["local", "paid", "all"],
     "invalid_status": 400,
     "foreign_status": 404,
     "policy_hidden_status": 404

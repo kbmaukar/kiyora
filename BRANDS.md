@@ -291,7 +291,9 @@ text under 11 px on Create and Studio).
 - **Paid.** No scope switch. A paid profile shows a gold coin chip beside the
   profile, and Generate carries the estimate (`≈$0.05`) in a dark pill; gold is
   used nowhere else in the shell. Settings → Paid keeps backends and the ledger.
-  Job lists follow the scope the selected profile implies (see Still open).
+  History, Metrics, the gallery and `/metrics` list every job (`mode=all`); the
+  API still defaults to Local when `mode` is absent, and `mode=local|paid` still
+  filters.
 
 ## Pre-Tide baseline (historical)
 
@@ -379,17 +381,12 @@ paths and token migration.
 
 What remains needs production work or a later decision, not more direction:
 
-- Review the mark at 16 px in a real browser tab (the 32 px favicon was exported
-  and viewed), and make the social preview image.
+- Make the social preview image (the mark was checked at 16 and 32 px).
 - Bundle and licence-check Geist / Geist Mono.
 - Confirm or replace the provisional tagline.
 - Continue the T028 host qualification for Mist on real displays and under
   colour management; the tinted ground and brown-looking gold text remain the
   first visual review items.
-- Decide how job lists behave without the scope switch: today the History,
-  Metrics and gallery requests follow the scope implied by the selected profile
-  (a Paid profile switches the lists to Paid jobs), and `/outputs` and `/metrics`
-  still show a Local / Paid link pair.
 - Run the Create view against a live ComfyUI host (generating, queued, failed and
   warning states were verified from seeded data and fixtures only).
 - Final screen-reader audit of the implemented UI; the offline/browser T021

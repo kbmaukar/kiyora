@@ -1431,18 +1431,19 @@ def settings_public() -> dict:
     }
 
 
-def _mode_scope(mode: str | None) -> str:
-    """The Local/Paid scope for a request; absent means Local.
+def _mode_scope(mode: str | None, *, default: str | None = "local") -> str | None:
+    """The Local/Paid scope for a request; ``None`` means every job.
 
-    Queries and aggregates still accept ``None`` to stay unscoped; only the
-    HTTP surface narrows the default so older clients see the same rows they
-    did before Paid existed.
+    Absent means ``default`` (Local for the API, so older clients see the same
+    rows they did before Paid existed); ``all`` lifts the filter.
     """
     value = (mode or "").strip().lower()
     if not value:
-        return "local"
+        return default
+    if value == "all":
+        return None
     if value not in {"local", "paid"}:
-        raise HTTPException(400, "mode must be 'local' or 'paid'")
+        raise HTTPException(400, "mode must be 'local', 'paid' or 'all'")
     return value
 
 
@@ -1673,14 +1674,14 @@ def _gallery_item(
 
 def _find_gallery_job(
     job_id: str,
-    mode: str,
+    mode: str | None,
     *,
     policy: rating_policy.RatingPolicy | None = None,
 ) -> dict | None:
     job = db.get_job(job_id)
     if (
         job is None
-        or job.get("mode") != mode
+        or (mode is not None and job.get("mode") != mode)
         or not _job_allowed(job, policy=policy)
         or not _existing_gallery_outputs(job)
     ):
@@ -1690,7 +1691,7 @@ def _find_gallery_job(
 
 def _require_gallery_job(
     job_id: str,
-    mode: str,
+    mode: str | None,
     *,
     policy: rating_policy.RatingPolicy | None = None,
 ) -> dict:
@@ -1700,10 +1701,10 @@ def _require_gallery_job(
     return job
 
 
-def _gallery_single_result(mode: str, changed: bool, job: dict) -> dict:
+def _gallery_single_result(mode: str | None, changed: bool, job: dict) -> dict:
     return {
         "contract": GALLERY_CONTRACT,
-        "mode": mode,
+        "mode": mode or "all",
         "changed": changed,
         "item": _gallery_item(job),
     }
@@ -4533,8 +4534,10 @@ def _with_token(url: str, token: str) -> str:
     return f"{url}{separator}token={quote(token, safe='')}"
 
 
-def _scoped_url(path: str, mode: str, token: str) -> str:
-    """A cross-page link that keeps the Local/Paid scope and UI token."""
+def _scoped_url(path: str, mode: str | None, token: str) -> str:
+    """A cross-page link that keeps the scope filter, if any, and the UI token."""
+    if not mode:
+        return _with_token(path, token)
     separator = "&" if "?" in path else "?"
     return _with_token(f"{path}{separator}mode={mode}", token)
 
@@ -4572,7 +4575,7 @@ def _duration_label(value: int | float | None) -> str:
 async def outputs_gallery(request: Request):
     """Browser gallery of generated media, served relative to Kiyora."""
     token = request.query_params.get("token", "")
-    mode = _mode_scope(request.query_params.get("mode"))
+    mode = _mode_scope(request.query_params.get("mode"), default=None)
     names = {
         item["id"]: item.get("name") or item["id"]
         for item in registry.public_list()
@@ -4650,7 +4653,7 @@ async def outputs_gallery(request: Request):
 async def metrics_page(request: Request):
     """Detailed metrics page; the main pane keeps only the live essentials."""
     token = request.query_params.get("token", "")
-    mode = _mode_scope(request.query_params.get("mode"))
+    mode = _mode_scope(request.query_params.get("mode"), default=None)
     data = db.metrics_summary(mode=mode)
     names = {
         item["id"]: item.get("name") or item["id"]

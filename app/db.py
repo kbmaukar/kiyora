@@ -403,17 +403,20 @@ def list_jobs(
 
 def list_gallery_jobs(
     *,
-    mode: str,
+    mode: str | None,
     trashed: bool = False,
     folder: str | None = None,
     tag: str | None = None,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
     sql = (
-        "SELECT * FROM jobs WHERE mode = ? "
-        "AND gallery_trashed_at IS " + ("NOT NULL" if trashed else "NULL")
+        "SELECT * FROM jobs WHERE gallery_trashed_at IS "
+        + ("NOT NULL" if trashed else "NULL")
     )
-    params: list[Any] = [mode]
+    params: list[Any] = []
+    if mode:
+        sql += " AND mode = ?"
+        params.append(mode)
     if folder is not None:
         sql += " AND gallery_folder = ?"
         params.append(folder)
@@ -437,7 +440,7 @@ def list_gallery_jobs(
 def update_gallery_job(
     job_id: str,
     *,
-    mode: str,
+    mode: str | None,
     folder: str | object | None = _MISSING,
     tags: list[str] | object = _MISSING,
     trashed: bool | object = _MISSING,
@@ -445,9 +448,11 @@ def update_gallery_job(
     """Atomically update gallery-only metadata for one scoped job."""
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        scope_sql = " AND mode = ?" if mode else ""
+        scope_args = (mode,) if mode else ()
         row = conn.execute(
-            "SELECT * FROM jobs WHERE id = ? AND mode = ?",
-            (job_id, mode),
+            "SELECT * FROM jobs WHERE id = ?" + scope_sql,
+            (job_id, *scope_args),
         ).fetchone()
         if row is None:
             return False, None
@@ -466,12 +471,12 @@ def update_gallery_job(
             return False, current
         assignments = ", ".join(f"{key} = ?" for key in updates)
         conn.execute(
-            f"UPDATE jobs SET {assignments} WHERE id = ? AND mode = ?",
-            [*updates.values(), job_id, mode],
+            f"UPDATE jobs SET {assignments} WHERE id = ?{scope_sql}",
+            [*updates.values(), job_id, *scope_args],
         )
         updated = conn.execute(
-            "SELECT * FROM jobs WHERE id = ? AND mode = ?",
-            (job_id, mode),
+            "SELECT * FROM jobs WHERE id = ?" + scope_sql,
+            (job_id, *scope_args),
         ).fetchone()
         result = _decode(updated)
         return True, result

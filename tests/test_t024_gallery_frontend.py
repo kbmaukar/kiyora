@@ -77,8 +77,8 @@ def test_gallery_preserves_scope_focus_and_both_theme_media_controls():
     js = (ROOT / "static/outputs.js").read_text()
     css = (ROOT / "static/outputs.css").read_text()
 
-    assert 'data-scope-mode="local"' in html
-    assert 'data-scope-mode="paid"' in html
+    assert "data-scope-mode" not in html
+    assert '["paid", "local"].includes(body.dataset.mode)' in js
     assert 'id="outputs-organize-dialog"' in html
     assert "dialog.close" in js and "status.focus()" in js
     assert 'data-home-url="{{ home_url }}"' in html

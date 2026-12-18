@@ -541,7 +541,8 @@ def test_metrics_page_renders_detailed_metrics(temp_db_for_api):
     assert "By profile" in page.text
     assert "Last 7 days" in page.text
     assert "SDXL (Fast)" in page.text
-    assert 'href="/?job=metricsjob&amp;mode=local"' in page.text
+    assert 'href="/?job=metricsjob"' in page.text
+    assert 'aria-label="Local or Paid scope"' not in page.text
     assert '/static/metrics.css?v=' in page.text
 
 
@@ -1012,7 +1013,8 @@ def test_outputs_gallery_lists_files_and_threads_the_token(temp_db_for_api, monk
     assert "/media/outputs/gallery1/frame.png?view=1" in page.text
     assert "/media/outputs/gallery1/frame.png?download=1" in page.text
     assert "/media/thumbnails/gallery1.jpg" in page.text
-    assert page.text.count('href="/?job=gallery1&amp;mode=local"') == 2
+    assert page.text.count('href="/?job=gallery1"') == 2
+    assert 'data-scope-mode' not in page.text
     assert "id=\"outputs-filter\"" in page.text
     assert '/static/outputs.js?v=' in page.text
     assert 'data-folder="gallery1"' in page.text
@@ -1025,7 +1027,7 @@ def test_outputs_gallery_lists_files_and_threads_the_token(temp_db_for_api, monk
         token_page = client.get("/outputs?token=secret")
     assert "/media/outputs/gallery1/frame.png?view=1&amp;token=secret" in token_page.text
     assert "/media/outputs/gallery1/frame.png?download=1&amp;token=secret" in token_page.text
-    assert 'href="/?job=gallery1&amp;mode=local&amp;token=secret"' in token_page.text
+    assert 'href="/?job=gallery1&amp;token=secret"' in token_page.text
 
 
 def test_output_folder_open_uses_the_folder_opener(temp_db_for_api, monkeypatch):
@@ -1121,10 +1123,9 @@ def test_mode_scoping_surfaces(temp_db_for_api):
     assert "Paid Run" not in local_page.text
     assert "Paid Run" in paid_page.text
     assert "Local Run" not in paid_page.text
-    assert "mode-option active" in local_page.text
-    assert "mode-option disabled" in local_page.text
-    assert 'href="/metrics?mode=paid"' in paid_page.text
-    assert 'href="/metrics?mode=local"' in paid_page.text
+    # The pages no longer carry a scope switch; the query still filters.
+    assert "mode-option" not in local_page.text
+    assert "mode-option" not in paid_page.text
 
 
 def test_session_actions_respect_mode(temp_db_for_api):
@@ -1198,7 +1199,43 @@ def test_modes_and_pages_offer_paid_when_a_remote_backend_exists(
         "paid": True,
         "paid_backends": ["paid-gpu"],
     }
-    assert 'href="/outputs?mode=paid"' in outputs.text
-    assert "mode-option disabled" not in outputs.text
-    assert 'href="/metrics?mode=paid"' in metrics.text
-    assert "mode-option disabled" not in metrics.text
+    assert outputs.status_code == 200
+    assert metrics.status_code == 200
+    assert "mode-option" not in outputs.text
+    assert "mode-option" not in metrics.text
+
+
+def test_mode_all_lifts_the_scope_filter(temp_db_for_api, tmp_path):
+    from app import config
+    from app.main import app
+
+    for job_id, mode in (("scope-local", "local"), ("scope-paid", "paid")):
+        out = config.OUTPUT_DIR / job_id
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "a.png").write_bytes(b"x")
+        temp_db_for_api.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": job_id,
+            "status": "succeeded",
+            "mode": mode,
+        })
+        temp_db_for_api.update_job(job_id, outputs=[f"{job_id}/a.png"])
+    with TestClient(app) as client:
+        def ids(path):
+            return {job["id"] for job in client.get(path).json()["jobs"]}
+
+        assert ids("/api/jobs") == {"scope-local"}
+        assert ids("/api/jobs?mode=paid") == {"scope-paid"}
+        assert ids("/api/jobs?mode=all") == {"scope-local", "scope-paid"}
+        assert client.get("/api/metrics?mode=all").json()["total"] == 2
+        assert client.get("/api/metrics").json()["total"] == 1
+        assert client.get("/api/jobs?mode=nope").status_code == 400
+        # Gallery edits work across scopes when no filter is applied.
+        trashed = client.post("/api/gallery/scope-paid/trash?mode=all")
+        assert trashed.status_code == 200
+        assert trashed.json()["mode"] == "all"
+        assert client.post("/api/gallery/scope-paid/restore").status_code == 404
+        # The pages default to every job.
+        assert "scope-local" in client.get("/outputs").text
+        assert client.get("/metrics").status_code == 200

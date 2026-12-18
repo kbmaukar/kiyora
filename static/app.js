@@ -301,7 +301,7 @@ function modeActive(mode) {
 function updateScopedLinks() {
   for (const link of $$("[data-token-link]")) {
     const path = link.dataset.tokenLink;
-    if (path) link.href = withToken(scopedPath(path));
+    if (path) link.href = withToken(scopedPath(path, "all"));
   }
 }
 
@@ -2782,14 +2782,12 @@ function handleCreateTabKeydown(event) {
 /* ---------- history / metrics / health ---------- */
 
 async function loadHistory(page = state.historyPage) {
-  const mode = state.mode;
   try {
     const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
       ? Number(state.historyPageSize)
       : HISTORY_PAGE_SIZE;
     const wanted = Math.max(0, Number(page) || 0);
-    const data = await api(scopedPath(`/api/jobs?limit=${size}&offset=${wanted * size}`, mode));
-    if (mode !== state.mode) return;
+    const data = await api(scopedPath(`/api/jobs?limit=${size}&offset=${wanted * size}`, "all"));
     const total = Number(data.total ?? data.jobs.length);
     const lastPage = Math.max(0, Math.ceil(total / size) - 1);
     if (wanted > lastPage) return loadHistory(lastPage);
@@ -2966,7 +2964,7 @@ async function loadMetrics() {
   const mode = state.mode;
   try {
     const [data, paid] = await Promise.all([
-      api(scopedPath("/api/metrics", mode)),
+      api(scopedPath("/api/metrics", "all")),
       mode === "paid"
         ? (state.paid?.monthly_usd !== undefined ? state.paid : refreshPaidStatus())
         : null,

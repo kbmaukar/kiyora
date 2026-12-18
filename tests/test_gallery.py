@@ -41,7 +41,7 @@ def test_gallery_contract_fixture_declares_scoped_endpoints():
 
     assert fixture["contract"] == "kiyora-gallery-v1"
     assert fixture["scope"]["default"] == "local"
-    assert fixture["scope"]["values"] == ["local", "paid"]
+    assert fixture["scope"]["values"] == ["local", "paid", "all"]
     assert {
         (endpoint["method"], endpoint["path"])
         for endpoint in fixture["endpoints"]
