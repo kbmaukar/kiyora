@@ -680,18 +680,21 @@ body[data-view="studio"] .view-switch .mode-option.active { background: var(--gr
 .dot.warn { background: var(--warn); }
 .dot.bad { background: var(--danger); }
 
-.theme-menu { position: relative; }
-.theme-menu-pop {
+.theme-toggle { position: relative; overflow: hidden; }
+.theme-toggle svg {
   position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 40;
-  width: 190px;
-  padding: 10px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r);
-  background: var(--raised);
-  box-shadow: var(--hi), var(--shadow);
+  transition: transform .45s cubic-bezier(.3, 1.4, .5, 1), opacity .25s ease;
+}
+.theme-toggle[data-theme="dark"] .theme-sun { transform: rotate(-90deg) scale(.4); opacity: 0; }
+.theme-toggle[data-theme="dark"] .theme-moon { color: var(--signal); }
+.theme-toggle[data-theme="light"] .theme-moon { transform: rotate(90deg) scale(.4); opacity: 0; }
+.theme-toggle[data-theme="light"] .theme-sun { color: var(--warn); }
+html.theme-shift, html.theme-shift *, html.theme-shift *::before, html.theme-shift *::after {
+  transition: background-color .4s ease, border-color .4s ease, color .4s ease, box-shadow .4s ease !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle svg { transition: none; }
+  html.theme-shift, html.theme-shift * { transition: none !important; }
 }
 
 /* Kira's mark: a four-point spark, never gold */

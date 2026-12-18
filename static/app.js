@@ -311,33 +311,32 @@ function renderSettingsSections() {
   for (const el of $$(".settings-paid")) el.classList.remove("hidden");
 }
 
-function setThemeMenuOpen(open) {
-  const pop = $("#theme-menu-pop");
-  const button = $("#btn-theme");
-  if (!pop || !button) return;
-  pop.classList.toggle("hidden", !open);
-  button.setAttribute("aria-expanded", String(Boolean(open)));
-}
-
 function syncThemePreference() {
-  const select = $("#theme-preference");
-  if (!select || !window.KiyoraTheme) return;
-  select.value = window.KiyoraTheme.preference;
+  const button = $("#btn-theme");
+  if (!button || !window.KiyoraTheme) return;
+  const dark = window.KiyoraTheme.resolved !== "light";
+  const label = dark ? "Switch to light theme (Mist)" : "Switch to dark theme (Tide)";
+  button.dataset.theme = dark ? "dark" : "light";
+  button.setAttribute("aria-label", label);
+  button.title = label;
 }
 
-function setThemePreference(select) {
+function setThemePreference(next) {
   if (!window.KiyoraTheme) return;
-  const result = window.KiyoraTheme.setPreference(select.value);
-  const label = select.options[select.selectedIndex]?.text || "System";
-  if (result.persisted) {
-    toast(`Theme: ${label} (${result.resolved})`, "ok");
-    return;
+  const root = document.documentElement;
+  root.classList.add("theme-shift");
+  window.setTimeout(() => root.classList.remove("theme-shift"), 450);
+  const result = window.KiyoraTheme.setPreference(next);
+  const label = next === "light" ? "Light · Mist" : "Dark · Tide";
+  if (!result.persisted) {
+    toast(`Theme: ${label} for this page only. The browser could not save this preference.`, "warn");
   }
-  toast(
-    `Theme: ${label} (${result.resolved}) for this page only. ` +
-      "The browser could not save this preference.",
-    "warn",
-  );
+  return result;
+}
+
+function toggleTheme() {
+  if (!window.KiyoraTheme) return;
+  return setThemePreference(window.KiyoraTheme.resolved === "light" ? "dark" : "light");
 }
 
 function modelFitLabel(variant) {
@@ -7689,21 +7688,7 @@ function bind() {
   dropzone.addEventListener("drop", (event) => uploadFiles(event.dataTransfer.files));
 
   $("#btn-settings").addEventListener("click", () => openSettings());
-  $("#btn-theme").addEventListener("click", (event) => {
-    event.stopPropagation();
-    setThemeMenuOpen($("#theme-menu-pop").classList.contains("hidden"));
-  });
-  document.addEventListener("click", (event) => {
-    const menu = $("#theme-menu");
-    if (menu && !menu.contains(event.target)) setThemeMenuOpen(false);
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") setThemeMenuOpen(false);
-  });
-  $("#theme-preference").addEventListener("change", (event) => {
-    setThemePreference(event.target);
-    setThemeMenuOpen(false);
-  });
+  $("#btn-theme").addEventListener("click", toggleTheme);
   window.addEventListener("kiyora:themechange", syncThemePreference);
   syncThemePreference();
   for (const tab of $$("[data-settings-tab]")) {

@@ -14,15 +14,14 @@ def test_theme_bootstrap_precedes_styles_on_every_app_route():
         assert 'name="color-scheme"' in html
 
 
-def test_settings_exposes_persisted_system_dark_and_light_choices():
+def test_header_toggles_only_between_dark_and_light():
     html = (ROOT / "templates/index.html").read_text()
     js = (ROOT / "static/app.js").read_text()
 
-    assert 'id="theme-preference"' in html
-    assert '<option value="system">System</option>' in html
-    assert '<option value="dark">Dark · Tide</option>' in html
-    assert '<option value="light">Light · Mist</option>' in html
-    assert "setThemePreference(event.target)" in js
+    assert 'id="btn-theme"' in html
+    assert 'id="theme-preference"' not in html
+    assert "<select" not in html[html.index('id="btn-theme"'):html.index('id="btn-docs"')]
+    assert 'addEventListener("click", toggleTheme)' in js
     assert "The browser could not save this preference." in js
     assert 'addEventListener("kiyora:themechange", syncThemePreference)' in js
 

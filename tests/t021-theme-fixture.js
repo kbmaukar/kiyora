@@ -170,28 +170,27 @@ function createRuntime({
     "utf8",
   );
   const start = appSource.indexOf("function setThemePreference");
-  const end = appSource.indexOf("\nfunction modelFitLabel", start);
+  const end = appSource.indexOf("\nfunction toggleTheme", start);
   if (start < 0 || end < 0) throw new Error("theme preference handler not found");
   const notices = [];
   const handler = new Function(
     "window",
+    "document",
     "toast",
     `${appSource.slice(start, end)}; return setThemePreference;`,
   )(
     {
+      setTimeout() {},
       KiyoraTheme: {
         setPreference() {
           return { preference: "light", resolved: "light", persisted: false };
         },
       },
     },
+    { documentElement: { classList: { add() {}, remove() {} } } },
     (message, type) => notices.push({ message, type }),
   );
-  handler({
-    value: "light",
-    selectedIndex: 0,
-    options: [{ text: "Light · Mist" }],
-  });
+  handler("light");
   if (notices.length !== 1 || notices[0].type !== "warn" ||
       !notices[0].message.includes("page only") ||
       !notices[0].message.includes("could not save")) {

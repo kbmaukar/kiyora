@@ -66,11 +66,7 @@
         group: "Run",
         label: "Switch theme (dark · light)",
         icon: "sun",
-        run: () => {
-          const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-          window.KiyoraTheme?.setPreference(next);
-          syncThemePreference();
-        },
+        run: () => toggleTheme(),
       },
       { group: "Open", label: "Settings", icon: "sliders", run: () => openSettings() },
       { group: "Open", label: "Settings · Models", icon: "sliders", run: () => openSettings("models") },
