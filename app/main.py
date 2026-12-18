@@ -35,6 +35,7 @@ from fastapi.responses import (
     FileResponse,
     JSONResponse,
     PlainTextResponse,
+    Response,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
@@ -58,6 +59,7 @@ from . import (
     stack,
     stitch,
     studio,
+    studio_transfer,
     sysmon,
     titles,
     webhooks,
@@ -5012,7 +5014,10 @@ def _default_profile_for(media: str) -> str:
 def _studio_profile_id(project: dict, requested: str | None, produce: bool) -> str:
     settings = project.get("settings") or {}
     anchor = project.get("anchor") or {}
-    has_anchor = bool(anchor.get("upload_id"))
+    # An edit board takes its references from each item's own source image.
+    has_anchor = bool(anchor.get("upload_id")) or (
+        produce and settings.get("workflow") == "edit"
+    )
     if requested:
         return str(requested)
     target = studio.output_media(project)
@@ -5516,6 +5521,158 @@ async def studio_batch_items(project_id: str, payload: dict):
         "jobs": jobs,
         "project": _studio_detail(project_id),
     }
+
+
+def _studio_pending_items(project_id: str) -> list[dict]:
+    pending = []
+    for item in db.list_project_items(project_id):
+        jobs = [job for job in db.jobs_for_item(item["id"], limit=5) if _job_allowed(job)]
+        if item.get("chosen_job_id") or any(
+            job.get("status") in {"queued", "running"} for job in jobs
+        ):
+            continue
+        if not jobs or jobs[0].get("status") in {"failed", "cancelled", "interrupted"}:
+            pending.append(item)
+    return pending
+
+
+async def _studio_run_items(project_id: str, items: list[dict], payload: dict) -> list[dict]:
+    profile = payload.get("profile")
+    if profile is not None and not isinstance(profile, str):
+        raise HTTPException(400, "profile must be a string")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    project = db.get_project(project_id) or {}
+    jobs: list[dict] = []
+    try:
+        for item in items:
+            jobs.append(await _studio_job(
+                project, item, {"profile": profile, "params": params}, produce=True,
+            ))
+    except HTTPException as exc:
+        raise HTTPException(
+            exc.status_code,
+            f"{exc.detail} ({len(jobs)} of {len(items)} queued)",
+        ) from exc
+    return jobs
+
+
+@app.post("/api/studio/projects/{project_id}/batch-edit")
+async def studio_batch_edit(project_id: str, payload: dict):
+    """One board item per source image, all carrying the same edit instruction."""
+    project = _require_studio_project(project_id)
+    raw = payload.get("upload_ids")
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(400, "Add at least one source image")
+    prompt = str(payload.get("prompt") or "").strip()
+    if len(prompt) > 8000:
+        raise HTTPException(400, "Prompt is too long (max 8000 characters).")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    target = studio.output_media(project)
+    specs: list[dict] = []
+    seen: set[str] = set()
+    for value in raw:
+        upload_id = str(value).strip()
+        if not upload_id or upload_id in seen:
+            continue
+        seen.add(upload_id)
+        upload = db.get_upload(upload_id)
+        if not upload or not _upload_allowed(upload):
+            raise HTTPException(404, "Source upload not found")
+        if (upload.get("kind") or "image") != target:
+            raise HTTPException(
+                400,
+                f"{upload.get('original_name') or upload_id[:8]} is not {target}; "
+                f"this project edits {target}",
+            )
+        stem = Path(str(upload.get("original_name") or "source")).stem
+        specs.append({
+            "kind": "edit",
+            "label": stem[:60] or "source",
+            "prompt": prompt,
+            "params": params,
+            "reference_ids": [upload_id],
+        })
+    try:
+        items = studio.add_items(project_id, specs)
+    except studio.StudioError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    jobs = await _studio_run_items(project_id, items, payload) if payload.get("generate") else []
+    event("studio_batch_edit", project=project_id, items=len(items), jobs=len(jobs))
+    return {"items": [_studio_item_view(item) for item in items], "jobs": jobs,
+            "project": _studio_detail(project_id)}
+
+
+@app.post("/api/studio/projects/{project_id}/run-pending")
+async def studio_run_pending(project_id: str, payload: dict | None = None):
+    """Queue every board item that has no take in flight and none accepted."""
+    _require_studio_project(project_id)
+    items = _studio_pending_items(project_id)
+    if not items:
+        raise HTTPException(400, "Nothing is waiting to run")
+    jobs = await _studio_run_items(project_id, items, payload or {})
+    event("studio_run_pending", project=project_id, jobs=len(jobs))
+    return {"jobs": jobs, "project": _studio_detail(project_id)}
+
+
+@app.post("/api/studio/projects/{project_id}/import")
+async def studio_import_assets(project_id: str, payload: dict):
+    """Copy cast, pinned references and (optionally) the look from another project."""
+    _require_studio_project(project_id)
+    source_id = str(payload.get("source_project_id") or "").strip()
+    _require_studio_project(source_id)
+    asset_ids = payload.get("asset_ids")
+    if asset_ids is not None and not isinstance(asset_ids, list):
+        raise HTTPException(400, "asset_ids must be a list")
+    try:
+        counts = studio_transfer.copy_between(
+            source_id,
+            project_id,
+            asset_ids=[str(value) for value in asset_ids] if asset_ids is not None else None,
+            pins=bool(payload.get("pins", True)),
+            look=bool(payload.get("look", False)),
+            allow=_upload_allowed,
+        )
+    except studio_transfer.TransferError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    event("studio_assets_imported", project=project_id, source=source_id, **counts)
+    return {"counts": counts, "project": _studio_detail(project_id)}
+
+
+@app.get("/api/studio/projects/{project_id}/bundle")
+async def studio_export_bundle(project_id: str):
+    project = _require_studio_project(project_id)
+    try:
+        data = await asyncio.to_thread(
+            studio_transfer.build_bundle, project_id, allow=_upload_allowed
+        )
+    except studio_transfer.TransferError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    slug = re.sub(r"[^a-z0-9]+", "-", str(project["name"]).lower()).strip("-") or "project"
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{slug}-assets.zip"'},
+    )
+
+
+@app.post("/api/studio/projects/{project_id}/import-bundle")
+async def studio_import_bundle(
+    project_id: str,
+    file: UploadFile = File(...),
+    look: bool = Form(False),
+):
+    _require_studio_project(project_id)
+    data = await file.read(config.MAX_UPLOAD_BYTES * 4 + 1)
+    if len(data) > config.MAX_UPLOAD_BYTES * 4:
+        raise HTTPException(400, "Bundle is too large")
+    try:
+        counts = await asyncio.to_thread(
+            studio_transfer.read_bundle, project_id, data, look=look
+        )
+    except studio_transfer.TransferError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    event("studio_bundle_imported", project=project_id, **counts)
+    return {"counts": counts, "project": _studio_detail(project_id)}
 
 
 @app.post("/api/studio/projects/{project_id}/items")

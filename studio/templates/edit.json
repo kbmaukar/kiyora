@@ -1,0 +1,18 @@
+{
+  "id": "edit",
+  "name": "Batch Edit",
+  "rail_name": "Batch Edit",
+  "kind": "image",
+  "layout": "grid",
+  "description": "Bring in existing images and apply one edit instruction to all of them.",
+  "settings": {
+    "workflow": "edit",
+    "draft_profile": "sdxl_fast",
+    "produce_profile": "flux3_edit",
+    "continue_from": "edit",
+    "seed_mode": "random",
+    "reference_order": "previous-first"
+  },
+  "items": [],
+  "export": "image"
+}

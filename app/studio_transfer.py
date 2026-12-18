@@ -1,0 +1,293 @@
+"""Studio asset transfer: reuse cast and references across projects.
+
+Uploads are global rows, so copying between projects in this install only
+re-points new cast rows and pins at the same files. A zip bundle carries the
+same material to another install: a manifest plus the referenced media.
+"""
+from __future__ import annotations
+
+import io
+import json
+import uuid
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from . import config, db, media
+
+BUNDLE_FORMAT = "kiyora-studio-assets"
+BUNDLE_VERSION = 1
+MANIFEST = "manifest.json"
+MAX_ENTRIES = 400
+MAX_MANIFEST_BYTES = 1024 * 1024
+LOOK_KEYS = ("negative", "prompt_suffix", "presets", "params", "loras", "lora_mode")
+
+Allow = Callable[[dict[str, Any]], bool]
+
+
+class TransferError(ValueError):
+    pass
+
+
+def _pins(project: dict[str, Any]) -> list[str]:
+    settings = project.get("settings") or {}
+    return [str(pin) for pin in (settings.get("pins") or []) if str(pin).strip()]
+
+
+def _add_pins(project_id: str, uploads: list[str]) -> int:
+    project = db.get_project(project_id) or {}
+    settings = dict(project.get("settings") or {})
+    pins = _pins(project)
+    added = [upload for upload in uploads if upload not in pins]
+    if added:
+        settings["pins"] = [*pins, *added]
+        db.update_project(project_id, settings=settings)
+    return len(added)
+
+
+def _apply_look(project_id: str, look: dict[str, Any]) -> bool:
+    project = db.get_project(project_id) or {}
+    settings = dict(project.get("settings") or {})
+    changed = False
+    for key in LOOK_KEYS:
+        if key in look and look[key] not in (None, "", [], {}):
+            settings[key] = look[key]
+            changed = True
+    if changed:
+        db.update_project(project_id, settings=settings)
+    return changed
+
+
+def _existing_asset(project_id: str, name: str, role: str, upload_id: str | None) -> bool:
+    return any(
+        asset["name"] == name and asset["role"] == role and asset.get("upload_id") == upload_id
+        for asset in db.list_project_assets(project_id)
+    )
+
+
+def _new_asset(project_id: str, fields: dict[str, Any], upload_id: str | None) -> bool:
+    name = str(fields.get("name") or "").strip()[:60]
+    role = str(fields.get("role") or "character")
+    if not name or _existing_asset(project_id, name, role, upload_id):
+        return False
+    db.create_project_asset({
+        "id": uuid.uuid4().hex,
+        "project_id": project_id,
+        "name": name,
+        "role": role,
+        "prompt": str(fields.get("prompt") or "")[:2000],
+        "negative": str(fields.get("negative") or "")[:1000],
+        "upload_id": upload_id,
+        "source_job_id": None,
+    })
+    return True
+
+
+def look_of(project: dict[str, Any]) -> dict[str, Any]:
+    settings = project.get("settings") or {}
+    return {key: settings[key] for key in LOOK_KEYS if settings.get(key) not in (None, "", [], {})}
+
+
+def copy_between(
+    source_id: str,
+    target_id: str,
+    *,
+    asset_ids: list[str] | None = None,
+    pins: bool = True,
+    look: bool = False,
+    allow: Allow,
+) -> dict[str, int]:
+    """Copy cast members, pinned references and optionally the look between projects."""
+    if source_id == target_id:
+        raise TransferError("Pick a different project to import from")
+    source = db.get_project(source_id)
+    target = db.get_project(target_id)
+    if not source or not target:
+        raise TransferError("Project not found")
+    wanted = set(asset_ids) if asset_ids is not None else None
+    counts = {"assets": 0, "pins": 0, "look": 0, "skipped": 0}
+    for asset in db.list_project_assets(source_id):
+        if wanted is not None and asset["id"] not in wanted:
+            continue
+        upload_id = asset.get("upload_id")
+        if upload_id:
+            upload = db.get_upload(upload_id)
+            if not upload or not allow(upload):
+                counts["skipped"] += 1
+                continue
+        if _new_asset(target_id, asset, upload_id):
+            counts["assets"] += 1
+        else:
+            counts["skipped"] += 1
+    if pins:
+        usable = []
+        for upload_id in _pins(source):
+            upload = db.get_upload(upload_id)
+            if upload and allow(upload):
+                usable.append(upload_id)
+        counts["pins"] = _add_pins(target_id, usable)
+    if look and _apply_look(target_id, look_of(source)):
+        counts["look"] = 1
+    db.touch_project(target_id)
+    return counts
+
+
+def _arc_name(index: int, upload: dict[str, Any]) -> str:
+    return f"media/{index:03d}_{media.safe_name(upload.get('original_name') or 'file')}"
+
+
+def build_bundle(project_id: str, *, allow: Allow) -> bytes:
+    project = db.get_project(project_id)
+    if not project:
+        raise TransferError("Project not found")
+    files: dict[str, str] = {}
+    members: list[tuple[str, dict[str, Any]]] = []
+
+    def register(upload_id: str | None) -> str | None:
+        if not upload_id:
+            return None
+        if upload_id in files:
+            return files[upload_id]
+        upload = db.get_upload(upload_id)
+        if not upload or not allow(upload) or not Path(str(upload.get("path") or "")).is_file():
+            return None
+        arc = _arc_name(len(files), upload)
+        files[upload_id] = arc
+        members.append((arc, upload))
+        return arc
+
+    assets = [
+        {
+            "name": asset["name"],
+            "role": asset["role"],
+            "prompt": asset.get("prompt") or "",
+            "negative": asset.get("negative") or "",
+            "file": register(asset.get("upload_id")),
+            "original_name": (db.get_upload(asset.get("upload_id") or "") or {}).get(
+                "original_name"
+            ) or "",
+        }
+        for asset in db.list_project_assets(project_id)
+    ]
+    pins = [
+        {"file": arc, "original_name": (db.get_upload(upload_id) or {}).get("original_name") or ""}
+        for upload_id in _pins(project)
+        if (arc := register(upload_id))
+    ]
+    manifest = {
+        "format": BUNDLE_FORMAT,
+        "version": BUNDLE_VERSION,
+        "project": {
+            "name": project["name"],
+            "template": project.get("template"),
+            "kind": project.get("kind"),
+            "description": (project.get("settings") or {}).get("description", ""),
+            "look": look_of(project),
+        },
+        "assets": assets,
+        "pins": pins,
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr(MANIFEST, json.dumps(manifest, indent=2))
+        for arc, upload in members:
+            bundle.write(upload["path"], arc)
+    return buffer.getvalue()
+
+
+def _register_file(bundle: zipfile.ZipFile, arc: str, original_name: str) -> str:
+    try:
+        info = bundle.getinfo(arc)
+    except KeyError as exc:
+        raise TransferError(f"Bundle is missing {arc}") from exc
+    if info.file_size > config.MAX_UPLOAD_BYTES:
+        raise TransferError(f"{arc} exceeds the upload size limit")
+    upload_id = uuid.uuid4().hex
+    original = media.safe_name(original_name or Path(arc).name)
+    if not Path(original).suffix:
+        original += Path(arc).suffix
+    stored = f"{upload_id}_{original}"
+    target = config.INPUT_DIR / stored
+    written = 0
+    with bundle.open(info) as source, target.open("wb") as handle:
+        while chunk := source.read(1024 * 1024):
+            written += len(chunk)
+            if written > config.MAX_UPLOAD_BYTES:
+                handle.close()
+                target.unlink(missing_ok=True)
+                raise TransferError(f"{arc} exceeds the upload size limit")
+            handle.write(chunk)
+    mime = media.guess_mime(original)
+    kind = media.classify(mime, original)
+    if kind == "file":
+        target.unlink(missing_ok=True)
+        raise TransferError(f"{arc} is not an image or video")
+    db.create_upload({
+        "id": upload_id,
+        "original_name": original,
+        "stored_name": stored,
+        "path": str(target),
+        "mime": mime,
+        "size": written,
+        "kind": kind,
+        "created_at": db.now_iso(),
+    })
+    return upload_id
+
+
+def read_bundle(project_id: str, data: bytes, *, look: bool = False) -> dict[str, int]:
+    if not db.get_project(project_id):
+        raise TransferError("Project not found")
+    try:
+        bundle = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise TransferError("That file is not a Kiyora asset bundle") from exc
+    with bundle:
+        if len(bundle.namelist()) > MAX_ENTRIES:
+            raise TransferError("Bundle holds too many files")
+        try:
+            info = bundle.getinfo(MANIFEST)
+        except KeyError as exc:
+            raise TransferError("Bundle has no manifest") from exc
+        if info.file_size > MAX_MANIFEST_BYTES:
+            raise TransferError("Bundle manifest is too large")
+        try:
+            manifest = json.loads(bundle.read(info))
+        except ValueError as exc:
+            raise TransferError("Bundle manifest is not valid JSON") from exc
+        if not isinstance(manifest, dict) or manifest.get("format") != BUNDLE_FORMAT:
+            raise TransferError("That file is not a Kiyora asset bundle")
+        if int(manifest.get("version") or 0) > BUNDLE_VERSION:
+            raise TransferError("Bundle was made by a newer Kiyora")
+        counts = {"assets": 0, "pins": 0, "look": 0, "skipped": 0}
+        registered: dict[str, str] = {}
+
+        def upload_for(arc: str | None, name: str = "") -> str | None:
+            if not arc:
+                return None
+            if arc not in registered:
+                registered[arc] = _register_file(bundle, str(arc), name)
+            return registered[arc]
+
+        for asset in manifest.get("assets") or []:
+            if not isinstance(asset, dict):
+                continue
+            upload_id = upload_for(asset.get("file"), str(asset.get("original_name") or ""))
+            if _new_asset(project_id, asset, upload_id):
+                counts["assets"] += 1
+            else:
+                counts["skipped"] += 1
+        pin_ids = []
+        for pin in manifest.get("pins") or []:
+            if isinstance(pin, dict):
+                upload_id = upload_for(pin.get("file"), str(pin.get("original_name") or ""))
+                if upload_id:
+                    pin_ids.append(upload_id)
+        counts["pins"] = _add_pins(project_id, pin_ids)
+        project_info = manifest.get("project")
+        bundled_look = project_info.get("look") if isinstance(project_info, dict) else None
+        if look and isinstance(bundled_look, dict) and _apply_look(project_id, bundled_look):
+            counts["look"] = 1
+    db.touch_project(project_id)
+    return counts

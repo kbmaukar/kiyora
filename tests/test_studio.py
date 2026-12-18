@@ -1760,3 +1760,170 @@ def test_studio_ui_snapshot_only_claims_a_project_in_studio(temp_db):
     })["name"] == "Context"
     # The terminal `loom ask` path sends no browser state at all.
     assert main._studio_ui_snapshot({})["name"] == "Context"
+
+
+def _file_upload(upload_id: str, name: str, kind: str = "image") -> dict:
+    path = config.INPUT_DIR / f"{upload_id}_{name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n" + upload_id.encode())
+    return db.create_upload({
+        "id": upload_id,
+        "original_name": name,
+        "stored_name": path.name,
+        "path": str(path),
+        "mime": "image/png" if kind == "image" else "video/mp4",
+        "size": path.stat().st_size,
+        "kind": kind,
+        "created_at": db.now_iso(),
+    })
+
+
+def test_batch_edit_makes_one_item_per_source_and_runs_the_edit_profile(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _file_upload("src-one", "harbor.png")
+    _file_upload("src-two", "market.png")
+    _file_upload("clip-one", "clip.mp4", kind="video")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Retouch", "template": "edit",
+        }).json()
+        assert project["settings"]["workflow"] == "edit"
+        base = f"/api/studio/projects/{project['id']}"
+
+        wrong = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["clip-one"], "prompt": "warm light",
+        })
+        assert wrong.status_code == 400
+        assert "edits image" in wrong.json()["detail"]
+        assert client.post(f"{base}/batch-edit", json={"upload_ids": []}).status_code == 400
+
+        added = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["src-one", "src-two", "src-one"],
+            "prompt": "warm golden-hour light",
+            "generate": True,
+        })
+        assert added.status_code == 200, added.text
+        payload = added.json()
+        assert [item["label"] for item in payload["items"]] == ["harbor", "market"]
+        assert [item["reference_ids"] for item in payload["items"]] == [["src-one"], ["src-two"]]
+        jobs = payload["jobs"]
+        assert len(jobs) == 2
+        assert {job["profile"] for job in jobs} == {"flux3_edit"}
+        assert [db.get_job(job["id"])["inputs"] for job in jobs] == [["src-one"], ["src-two"]]
+
+
+def test_run_pending_skips_items_with_takes_in_flight(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _file_upload("src-a", "a.png")
+    _file_upload("src-b", "b.png")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Pending", "template": "edit",
+        }).json()
+        base = f"/api/studio/projects/{project['id']}"
+        assert client.post(f"{base}/run-pending", json={}).status_code == 400
+        client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["src-a", "src-b"], "prompt": "cooler tones",
+        })
+        first = client.post(f"{base}/run-pending", json={})
+        assert first.status_code == 200, first.text
+        assert len(first.json()["jobs"]) == 2
+        assert client.post(f"{base}/run-pending", json={}).status_code == 400
+
+
+def test_import_copies_cast_pins_and_look_between_projects(temp_db_for_api):
+    from app.main import app
+
+    _file_upload("ref-face", "face.png")
+    with TestClient(app) as client:
+        source = client.post("/api/studio/projects", json={"name": "Source"}).json()
+        target = client.post("/api/studio/projects", json={"name": "Target"}).json()
+        client.post(f"/api/studio/projects/{source['id']}/assets", json={
+            "name": "Mira", "role": "character", "prompt": "silver braid",
+            "upload_id": "ref-face",
+        })
+        client.patch(f"/api/studio/projects/{source['id']}", json={
+            "settings": {**source["settings"], "negative": "blurry", "prompt_suffix": "film grain"},
+        })
+        client.post(f"/api/studio/projects/{source['id']}/pins", json={"upload_id": "ref-face"})
+
+        base = f"/api/studio/projects/{target['id']}/import"
+        same = client.post(base.replace(target["id"], source["id"]), json={
+            "source_project_id": source["id"],
+        })
+        assert same.status_code == 400
+
+        done = client.post(base, json={"source_project_id": source["id"], "look": True})
+        assert done.status_code == 200, done.text
+        body = done.json()
+        assert body["counts"] == {"assets": 1, "pins": 1, "look": 1, "skipped": 0}
+        assert [asset["name"] for asset in body["project"]["assets"]] == ["Mira"]
+        assert body["project"]["assets"][0]["upload_id"] == "ref-face"
+        assert [pin["id"] for pin in body["project"]["pins"]] == ["ref-face"]
+        assert body["project"]["settings"]["negative"] == "blurry"
+        assert body["project"]["settings"]["prompt_suffix"] == "film grain"
+
+        again = client.post(base, json={"source_project_id": source["id"]}).json()
+        assert again["counts"]["assets"] == 0
+        assert again["counts"]["pins"] == 0
+        assert len(again["project"]["assets"]) == 1
+
+
+def test_bundle_round_trips_assets_into_another_project(temp_db_for_api):
+    import io
+    import json
+    import zipfile
+
+    from app.main import app
+
+    _file_upload("ref-prop", "lantern.png")
+    with TestClient(app) as client:
+        source = client.post("/api/studio/projects", json={"name": "Lantern Club"}).json()
+        target = client.post("/api/studio/projects", json={"name": "Elsewhere"}).json()
+        client.post(f"/api/studio/projects/{source['id']}/assets", json={
+            "name": "Lantern", "role": "prop", "prompt": "brass lantern",
+            "upload_id": "ref-prop",
+        })
+        client.post(f"/api/studio/projects/{source['id']}/pins", json={"upload_id": "ref-prop"})
+
+        exported = client.get(f"/api/studio/projects/{source['id']}/bundle")
+        assert exported.status_code == 200
+        assert "lantern-club-assets.zip" in exported.headers["content-disposition"]
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            assert manifest["format"] == "kiyora-studio-assets"
+            assert len([n for n in bundle.namelist() if n.startswith("media/")]) == 1
+
+        imported = client.post(
+            f"/api/studio/projects/{target['id']}/import-bundle",
+            files={"file": ("bundle.zip", exported.content, "application/zip")},
+        )
+        assert imported.status_code == 200, imported.text
+        body = imported.json()
+        assert body["counts"]["assets"] == 1
+        assert body["counts"]["pins"] == 1
+        asset = body["project"]["assets"][0]
+        assert asset["name"] == "Lantern" and asset["role"] == "prop"
+        copied = db.get_upload(asset["upload_id"])
+        assert copied["id"] != "ref-prop"
+        assert copied["kind"] == "image"
+
+        bad = client.post(
+            f"/api/studio/projects/{target['id']}/import-bundle",
+            files={"file": ("nope.zip", b"not a zip", "application/zip")},
+        )
+        assert bad.status_code == 400
