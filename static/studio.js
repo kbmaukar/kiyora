@@ -383,7 +383,10 @@ function renderStudioProjects() {
           const state = studioItemState(item);
           const stateLabel = document.createElement("span");
           stateLabel.className = "studio-state " + state.tone;
-          setStatusLabel(stateLabel, state.icon, state.label);
+          const srState = document.createElement("span");
+          srState.className = "sr-only";
+          srState.textContent = state.label;
+          stateLabel.replaceChildren(statusIcon(state.icon), srState);
           scene.append(number, label, stateLabel);
           scene.title = `Scene ${itemIndex + 1}: ${label.textContent} · ${state.label}`;
           scene.addEventListener("click", (event) => selectStudioItem(item.id, {
@@ -1188,7 +1191,13 @@ function renderStudioBoard() {
     number.textContent = studioSceneNumber(itemIndex);
     const state = document.createElement("span");
     state.className = "studio-state " + presentation.tone;
-    setStatusLabel(state, presentation.icon, presentation.label);
+    const runningJob = (item.jobs || []).find((job) => job.status === "running");
+    const flagText = presentation.tone === "running" && runningJob?.progress_max
+      ? `${runningJob.progress_value || 0} / ${runningJob.progress_max}`
+      : { accepted: "Accepted", running: "Running", queued: "Queued", ready: "Ready", failed: "Failed", draft: "Draft" }[presentation.tone]
+        || presentation.label;
+    setStatusLabel(state, presentation.icon, flagText);
+    state.title = presentation.label;
     scene.append(number, state);
     const cover = studioItemCover(item);
     if (cover) {

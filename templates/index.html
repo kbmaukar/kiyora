@@ -447,16 +447,18 @@
   <main class="studio-view hidden" id="view-studio">
     <div class="studio-bar" id="studio-view-bar">
       <div class="studio-bar-main">
-        <h2>Studio</h2>
         <span class="tiny muted" id="studio-status"></span>
       </div>
     </div>
 
     <div class="studio-grid">
       <aside class="panel studio-rail" aria-label="Studio projects">
-        <div class="panel-head">
-          <h2>Projects</h2>
-          <button class="primary small" id="studio-new-project" type="button">New Project</button>
+        <div class="pane-h">
+          <span class="micro">Projects</span>
+          <button class="btn sm" id="studio-new-project" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-plus"></use></svg>
+            New project
+          </button>
         </div>
         <div class="studio-list" id="studio-project-list" role="navigation"
              aria-label="Projects and scenes">
