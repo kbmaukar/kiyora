@@ -16,11 +16,10 @@
 <body class="metrics-page" data-mode="{{ mode }}">
   <header class="topbar">
     <a class="brand" href="{{ home_url }}" title="Back to Kiyora">
-      <img class="logo" src="/static/brand/kiyora-mark.svg" alt="">
+      {% include "_brand_mark.html" %}
       <span class="brand-name">Kiyora</span>
-      <span class="version">V{{ version }}</span>
     </a>
-    <div class="mode-switch" role="group" aria-label="Local or Paid scope">
+    <div class="mode-switch seg" role="group" aria-label="Local or Paid scope">
       <a class="mode-option{{ ' active' if mode == 'local' else '' }}"
          href="{{ local_url }}" title="Local — this machine's GPU"
          {%- if mode == 'local' %} aria-current="page"{% endif %}>Local</a>

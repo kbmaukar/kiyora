@@ -2559,6 +2559,7 @@ function renderJob(job) {
       "hidden",
       job.status === "running"
         || job.status === "queued"
+        || (job.status === "failed" && Boolean(job.error))
         || recoveryState === "recovering",
     );
     media.classList.add("hidden");
@@ -2649,6 +2650,7 @@ function renderJob(job) {
     }
   }
   updateResultNav();
+  renderLatestStatus();
   renderLoomStatus();
 }
 
@@ -3305,13 +3307,7 @@ function renderLoomStatus() {
   renderCreateStatusBar();
 }
 
-function renderLatestStatus() {
-  const chips = ["#job-status", "#monitor-job-status"]
-    .map((selector) => $(selector))
-    .filter(Boolean);
-  if (!chips.length) return;
-  const job = state.latestJob;
-  const status = state.latestStatus || "idle";
+function statusChipPresentation(job, status) {
   let label = "Idle";
   let title = "No results yet";
   if (job) {
@@ -3333,7 +3329,24 @@ function renderLatestStatus() {
       title = status === "failed" ? "Open the last error log" : "Open the last result";
     }
   }
-  for (const chip of chips) {
+  return { label, title };
+}
+
+function renderLatestStatus() {
+  const metricsChip = $("#job-status");
+  const monitorChip = $("#monitor-job-status");
+  if (!metricsChip && !monitorChip) return;
+  const latest = state.latestJob;
+  const latestStatus = state.latestStatus || "idle";
+  // The monitor describes the result on screen; the Metrics tab describes the latest job.
+  const shown = state.currentJob || null;
+  const targets = [
+    [metricsChip, latest, latestStatus],
+    [monitorChip, shown || latest, shown ? shown.status || "idle" : latestStatus],
+  ];
+  for (const [chip, job, status] of targets) {
+    if (!chip) continue;
+    const { label, title } = statusChipPresentation(job, status);
     setStatusLabel(chip, status, label);
     chip.className = "badge status-chip" + (status === "idle" ? "" : " " + status);
     chip.disabled = !job;

@@ -29,8 +29,8 @@ def test_settings_exposes_persisted_system_dark_and_light_choices():
 
 def test_theme_scope_is_browser_only_and_stage_c_scope_is_documented():
     brands = (ROOT / "BRANDS.md").read_text()
-    assert "V1.0 Stage C ships Mist" in brands
-    assert "remain deferred to V1.1" in brands
+    assert "V1.0 ships Tide and Mist" in brands
+    assert "Local / Paid header switch is" in brands
 
 
 def test_theme_tokens_keep_required_text_and_control_contrast():

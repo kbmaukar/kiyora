@@ -209,7 +209,7 @@
   border-radius: 999px;
   background: rgba(10, 14, 20, 0.72);
   color: var(--media-text);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.3px;
   backdrop-filter: blur(6px);
 }
@@ -235,7 +235,7 @@
   border-radius: 999px;
   color: var(--muted);
   background: var(--inset);
-  font-size: 10px;
+  font-size: 11px;
 }
 .output-chip.output-tag { color: var(--signal); border-color: var(--ctl); }
 
@@ -265,7 +265,7 @@
   border: 1px solid var(--ctl);
   border-radius: 6px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   text-decoration: none;
   text-overflow: ellipsis;
   white-space: nowrap;

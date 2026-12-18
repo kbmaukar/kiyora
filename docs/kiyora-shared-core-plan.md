@@ -110,7 +110,7 @@ motion, accessibility and copy rules.
   the Loom layout: Create becomes a three-pane workspace with a status bar and
   Studio gets a tree rail and a property-list inspector.
 - Tide (dark) is the V1 default; the token architecture supports a per-theme
-  set from the start. Mist (tinted light, never white-grounded) follows in V1.1.
+  set from the start. Mist (tinted light, never white-grounded) ships alongside it.
 - The logo/wordmark, favicon, app icon and Kira mark change to match **Kiyora**
   and **Kira** (direction and usage rules in `BRANDS.md`).
 - Replace product-name copy and assistant identity consistently; avoid
@@ -324,10 +324,11 @@ system instead of being restyled afterwards. All stages are front-end only.
   panes collapse to one column and the Studio inspector becomes a bottom sheet.
   New surfaces (setup wizard, Model Manager, provider settings) use the same
   components from the start.
-- **Stage C — theme and polish (V1.1):** Mist light theme and the Settings
-  theme choice (System / Dark / Light), the ⌘K command palette, the phone bottom
-  tab bar, and the 40 px touch hit areas, each verified against the contrast
-  and keyboard budget.
+- **Stage C — theme and polish (shipped in V1.0):** Mist light theme and the
+  Settings theme choice (System / Dark / Light), the ⌘K command palette, the
+  phone bottom tab bar, and 36 px touch targets at ≤ 700 px, each verified
+  against the contrast and keyboard budget. The Local / Paid header switch is
+  deliberately absent; Paid is a coin chip on the profile and on Generate.
 
 ### V1 cutoff — must ship
 
@@ -356,8 +357,7 @@ system instead of being restyled afterwards. All stages are front-end only.
 
 ### Post-V1 (explicitly not V1 blockers)
 
-- **V1.1 — Editing and daily polish:** Mist light theme with the Settings theme
-  choice, ⌘K command palette and phone tab bar (`BRANDS.md` Stage C);
+- **V1.1 — Editing and daily polish:**
   mask/inpaint editor, erase/expand,
   transparent PNG and highres presets where supported; LoRA stack search,
   ordering, family-fit warnings and trigger-word copy; gallery folders, tags,
