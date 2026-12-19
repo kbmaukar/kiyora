@@ -13,12 +13,36 @@ Before opening a pull request:
                                   # launcher, runtime or packaging code
 ```
 
-CI's **Validate** job stays around a minute: lint, the `critical` tests, a JS
-syntax check and a package build. The **Extended** job runs the rest of the
-suite when setup, launcher, runtime or workflow paths change, or on demand from
-the Actions tab. To put a test in the critical tier, add its module to
-`CRITICAL_MODULES` in `tests/conftest.py`; keep that tier fast, in-process and
-free of timing assumptions.
+## Tests
+
+CI's **Validate** job is the required gate and stays around a minute: lint, the
+`critical` tests, a JS syntax check and a package build. **Extended** runs the
+rest of the suite when setup, launcher, runtime or workflow paths change
+(`scripts/ci_applicability.py`, which has its own test) or on demand from the
+Actions tab. Budgets: a job is capped at 5 minutes and a test step at 2.
+
+Pick the cheapest layer that catches the failure:
+
+| Failure to catch | Layer |
+|---|---|
+| Pure logic, a transformation, a fixture or fake's semantics | In-process unit test, `critical` if it guards a core path |
+| A real API route, DB write or job lifecycle | In-process API test against `TestClient` and a temp DB, `critical` |
+| Launcher, setup, packaging or sandbox behaviour that needs a subprocess | Extended suite |
+| Live ComfyUI, a GPU, a model or a paid backend | Not CI: run it by hand and say so |
+
+Rules for new tests:
+
+- Test what a caller can observe and name the test after the behaviour. Search
+  first, and extend or parametrize an existing test before adding another.
+- Keep setup cheap: no `sleep` as synchronisation (wait on the condition, with a
+  timeout), no network, no real model.
+- A test that takes over a second, or runs a subprocess, goes in the extended
+  tier and states why in its docstring.
+- To add a module to the critical tier, add it to `tests/critical_modules.py`.
+  Keep that tier fast, in-process and under ~30 s.
+- Remove a test only when a measured overlap shows a cheaper test catches the
+  same regression, and replace before you delete. Line coverage alone does not
+  prove that: it only points at candidates.
 
 Keep changes small and focused, keep the frontend vanilla JS/CSS (no build
 step), and update `README.md` and `AGENTS.md` when behaviour changes.

@@ -40,10 +40,9 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             echo "extended=${{ inputs.run_full }}" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD^1 HEAD | grep -Eq '^(deploy/|install\.sh|run\.sh|pyproject\.toml|requirements-dev\.lock|\.opencode/|workflows/|loras/|models/|tests/fixtures/|app/(cli|kira_cli|lumi_cli|lora_cli|stack|processes|migration|overlays|model_setup|llm_runtime|comfy_runtime|release_preflight|assistant_providers|hardware)\.py)'; then
-            echo extended=true >> "$GITHUB_OUTPUT"
           else
-            echo extended=false >> "$GITHUB_OUTPUT"
+            git diff --name-only --no-renames -z HEAD^1 HEAD |
+              python3 scripts/ci_applicability.py >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
