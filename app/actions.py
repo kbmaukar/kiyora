@@ -1,6 +1,6 @@
 """Per-turn action tokens for Lumi's stack tools.
 
-The tool plugin in `.opencode/plugins/loom` can only reach Loom with the token
+The tool plugin in `.opencode/plugins/kiyora` can only reach Kiyora with the token
 handed to its process. Each token is bound to one chat request and one mode, so
 a tool call cannot outlive its turn or borrow another conversation's scope.
 `stop` and `restart` are deliberately not in `TOOL_OPS`: they kill in-flight

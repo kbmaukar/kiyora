@@ -13,6 +13,6 @@
   },
   "40": {
     "class_type": "SaveImage",
-    "inputs": {"filename_prefix": "loom/upscale", "images": ["30", 0]}
+    "inputs": {"filename_prefix": "kiyora/upscale", "images": ["30", 0]}
   }
 }

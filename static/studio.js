@@ -702,7 +702,7 @@ function handleStudioSheetKeyboard(event) {
   if (
     !STUDIO.sheetOpen
     || !studioSheetLayout()
-    || !$("#loom-stopped")?.classList.contains("hidden")
+    || !$("#kiyora-stopped")?.classList.contains("hidden")
   ) return;
   if (STUDIO.nestedDialog && !STUDIO.nestedDialog.classList.contains("hidden")) return;
   if (event.key === "Escape") {
@@ -813,7 +813,7 @@ function handleStudioNestedDialogKeyboard(event) {
   if (
     !dialog
     || dialog.classList.contains("hidden")
-    || !$("#loom-stopped")?.classList.contains("hidden")
+    || !$("#kiyora-stopped")?.classList.contains("hidden")
   ) return;
   if (event.key === "Escape") {
     event.preventDefault();

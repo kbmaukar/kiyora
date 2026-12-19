@@ -50,8 +50,8 @@ const body = element("body");
 const header = element("header");
 const view = element("view-create");
 const toast = element("toasts");
-const stopped = element("loom-stopped", "hidden");
-const stoppedMessage = element("loom-stopped-message");
+const stopped = element("kiyora-stopped", "hidden");
+const stoppedMessage = element("kiyora-stopped-message");
 const announcer = element("chat-announcer");
 announcer.focusable = false;
 const scrim = element("chat-scrim", "hidden");
@@ -71,8 +71,8 @@ const nodes = new Map([
   ["#btn-chat", opener],
   ["#chat-input", input],
   ["#chat-announcer", announcer],
-  ["#loom-stopped", stopped],
-  ["#loom-stopped-message", stoppedMessage],
+  ["#kiyora-stopped", stopped],
+  ["#kiyora-stopped-message", stoppedMessage],
 ]);
 
 const document = {
@@ -93,10 +93,10 @@ const scrollChat = () => {};
 const refreshChatContext = () => {};
 const loadChatSuggestions = () => {};
 
-const captureStart = source.indexOf("function loomViewStripAssistant");
-const captureEnd = source.indexOf("\nasync function shareLoomView", captureStart);
+const captureStart = source.indexOf("function kiyoraViewStripAssistant");
+const captureEnd = source.indexOf("\nasync function shareKiyoraView", captureStart);
 const stripCaptureOverlay = new Function(
-  `${source.slice(captureStart, captureEnd)}; return loomViewStripAssistant;`,
+  `${source.slice(captureStart, captureEnd)}; return kiyoraViewStripAssistant;`,
 )();
 function removable(id, markup) {
   return {
@@ -230,14 +230,14 @@ closeChat();
 if (document.activeElement !== opener) throw new Error("close did not restore opener focus");
 
 openChat();
-const stoppedStart = source.indexOf("let loomStoppedInertElements");
-const stoppedEnd = source.indexOf("\nasync function stopLoom", stoppedStart);
+const stoppedStart = source.indexOf("let kiyoraStoppedInertElements");
+const stoppedEnd = source.indexOf("\nasync function stopKiyora", stoppedStart);
 const stoppedFunctions = new Function(
   "$", "document", "closeChat",
   `${source.slice(stoppedStart, stoppedEnd)}
-   return { showLoomStopped, hideLoomStopped };`,
+   return { showKiyoraStopped, hideKiyoraStopped };`,
 )($, document, closeChat);
-stoppedFunctions.showLoomStopped("Service stopped");
+stoppedFunctions.showKiyoraStopped("Service stopped");
 if (!drawer.classList.contains("hidden") || !scrim.classList.contains("hidden")) {
   throw new Error("stopped overlay did not close Kira");
 }
@@ -248,7 +248,7 @@ if (!header.inert || !view.inert || !toast.inert || !drawer.inert || !scrim.iner
   throw new Error("covered controls remain active under stopped overlay");
 }
 if (stopped.inert) throw new Error("stopped overlay is inert");
-stoppedFunctions.hideLoomStopped();
+stoppedFunctions.hideKiyoraStopped();
 if (header.inert || view.inert || toast.inert || drawer.inert || scrim.inert) {
   throw new Error("stopped overlay did not release inert background");
 }

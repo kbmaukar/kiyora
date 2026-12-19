@@ -125,7 +125,7 @@ def test_launcher_ask_uses_bundled_kira_agents_and_stable_argv(
     captured_args = home / "opencode-args.txt"
     opencode.write_text(
         "#!/usr/bin/env bash\n"
-        "printf '%s\\n' \"$@\" > \"$LOOM_TEST_ARGS\"\n"
+        "printf '%s\\n' \"$@\" > \"$KIYORA_TEST_ARGS\"\n"
         "agent=''\n"
         "while [ \"$#\" -gt 0 ]; do\n"
         "  if [ \"$1\" = '--agent' ]; then agent=\"$2\"; break; fi\n"
@@ -135,7 +135,7 @@ def test_launcher_ask_uses_bundled_kira_agents_and_stable_argv(
         "printf '{\"agent\":\"%s\"}\\n' \"$agent\"\n"
     )
     opencode.chmod(0o755)
-    launcher = config.BASE_DIR / "deploy" / "loom"
+    launcher = config.BASE_DIR / "deploy" / "kiyora-wsl"
     kiyora_config = home / "kiyora.toml"
     kiyora_config.write_text(
         f'[assistant]\nopencode_bin = "{opencode}"\n',
@@ -143,16 +143,16 @@ def test_launcher_ask_uses_bundled_kira_agents_and_stable_argv(
     )
     env = os.environ | {
         "HOME": str(home),
-        "LOOM_APP_DIR": str(config.BASE_DIR),
-        "LOOM_OPENCODE_BIN": str(home / "missing-opencode"),
-        "LOOM_TEST_ARGS": str(captured_args),
+        "KIYORA_APP_DIR": str(config.BASE_DIR),
+        "KIYORA_OPENCODE_BIN": str(home / "missing-opencode"),
+        "KIYORA_TEST_ARGS": str(captured_args),
         "KIYORA_CONFIG": str(kiyora_config),
     }
     env.pop("KIYORA_OPENCODE_BIN", None)
-    env.pop("LOOM_OPENCODE_BIN", None)
+    env.pop("KIYORA_OPENCODE_BIN", None)
     if agent_overrides:
-        env["LOOM_CHAT_AGENT_GUIDE"] = "custom-guide"
-        env["LOOM_CHAT_AGENT_ADMIN"] = "custom-admin"
+        env["KIYORA_CHAT_AGENT_GUIDE"] = "custom-guide"
+        env["KIYORA_CHAT_AGENT_ADMIN"] = "custom-admin"
 
     result = subprocess.run(
         [bash, str(launcher), "ask", *extra_args, "hello"],
@@ -209,15 +209,15 @@ def test_launcher_start_honors_kiyora_host_port_and_explicit_port(
     uvicorn = app_dir / ".venv/bin/uvicorn"
     uvicorn.write_text(
         "#!/usr/bin/env bash\n"
-        "printf '%s\\n' \"$@\" > \"$LOOM_TEST_UVICORN_ARGS\"\n"
+        "printf '%s\\n' \"$@\" > \"$KIYORA_TEST_UVICORN_ARGS\"\n"
         "printf '%s:%s\\n' \"$KIYORA_HOST\" \"$KIYORA_PORT\" >> "
-        "\"$LOOM_TEST_UVICORN_ARGS\"\n"
+        "\"$KIYORA_TEST_UVICORN_ARGS\"\n"
     )
     uvicorn.chmod(0o755)
     curl = fake_path / "curl"
     curl.write_text(
         "#!/usr/bin/env bash\n"
-        "[ -f \"$LOOM_TEST_UVICORN_ARGS\" ]\n"
+        "[ -f \"$KIYORA_TEST_UVICORN_ARGS\" ]\n"
     )
     curl.chmod(0o755)
     for name in ("pgrep", "ss"):
@@ -227,12 +227,12 @@ def test_launcher_start_honors_kiyora_host_port_and_explicit_port(
     setsid = fake_path / "setsid"
     setsid.write_text("#!/usr/bin/env bash\nexec \"$@\"\n")
     setsid.chmod(0o755)
-    launcher = config.BASE_DIR / "deploy" / "loom"
+    launcher = config.BASE_DIR / "deploy" / "kiyora-wsl"
     env = os.environ | {
         "HOME": str(home),
         "PATH": f"{fake_path}:{os.environ['PATH']}",
-        "LOOM_APP_DIR": str(app_dir),
-        "LOOM_TEST_UVICORN_ARGS": str(marker),
+        "KIYORA_APP_DIR": str(app_dir),
+        "KIYORA_TEST_UVICORN_ARGS": str(marker),
         "KIYORA_HOST": "0.0.0.0",
         "KIYORA_PORT": "9877",
         "LOOM_HOST": "127.0.0.9",
@@ -281,11 +281,11 @@ def test_launcher_help_does_not_require_project_or_system_python(tmp_path):
     python3 = fake_path / "python3"
     python3.write_text("#!/usr/bin/env bash\nexit 99\n")
     python3.chmod(0o755)
-    launcher = config.BASE_DIR / "deploy" / "loom"
+    launcher = config.BASE_DIR / "deploy" / "kiyora-wsl"
     env = os.environ | {
         "HOME": str(home),
         "PATH": f"{fake_path}:/usr/bin:/bin",
-        "LOOM_APP_DIR": str(app_dir),
+        "KIYORA_APP_DIR": str(app_dir),
     }
 
     result = subprocess.run(
@@ -298,4 +298,4 @@ def test_launcher_help_does_not_require_project_or_system_python(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert "Usage: loom <command>" in result.stdout
+    assert "Usage: kiyora-wsl <command>" in result.stdout

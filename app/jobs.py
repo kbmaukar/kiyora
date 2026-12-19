@@ -608,7 +608,7 @@ class JobManager:
             error_message = str(exc)[:2000] or error_type
             if isinstance(exc, httpx.ConnectError):
                 where = backend.url if backend else config.COMFY_URL
-                hint = "loom comfy" if (backend is None or backend.is_local) else "check the backend URL/token"
+                hint = "kiyora up" if (backend is None or backend.is_local) else "check the backend URL/token"
                 error_message = (
                     f"ComfyUI is not reachable at {where}. Start it with '{hint}' and retry."
                     if backend is None or backend.is_local

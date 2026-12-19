@@ -1,4 +1,14 @@
 /* Kiyora frontend — vanilla JS, no build step. */
+/* Storage keys were renamed loom_* -> kiyora_*; carry stored values over once. */
+try {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith("loom_")) continue;
+    const next = "kiyora_" + key.slice(5);
+    if (localStorage.getItem(next) === null) localStorage.setItem(next, localStorage.getItem(key));
+    localStorage.removeItem(key);
+  }
+} catch { /* storage unavailable: nothing to carry over */ }
+
 const state = {
   historySelecting: false,
   historySelected: new Map(),
@@ -55,8 +65,8 @@ const state = {
   poller: null,
   watchedJobId: null,
   runtimeRecoveryActionId: null,
-  loomStopping: false,
-  loomOffline: 0,
+  kiyoraStopping: false,
+  kiyoraOffline: 0,
   restarting: false,
   fields: [],
   token: "",
@@ -101,7 +111,7 @@ const HISTORY_PAGE_SIZES = [5, 10, 15];
 const HISTORY_PAGE_SIZE = 5;
 const HISTORY_PAGE_STORAGE = "kiyora_history_page_size";
 const PROFILE_STORAGE = "kiyora_profile";
-const MODE_STORAGE = "loom_mode";
+const MODE_STORAGE = "kiyora_mode";
 const GALLERY_HANDOFF_KEY = "kiyora_gallery_reference";
 const RESOURCE_STALE_MS = 10000;
 
@@ -236,12 +246,12 @@ function initToken() {
   const params = new URLSearchParams(location.search);
   const urlToken = params.get("token");
   if (urlToken) {
-    localStorage.setItem("loom_token", urlToken);
+    localStorage.setItem("kiyora_token", urlToken);
     params.delete("token");
     const qs = params.toString();
     history.replaceState({}, "", location.pathname + (qs ? "?" + qs : ""));
   }
-  state.token = localStorage.getItem("loom_token") || "";
+  state.token = localStorage.getItem("kiyora_token") || "";
 }
 
 function updateUrl(patch) {
@@ -1750,7 +1760,7 @@ function renderLoraPanel() {
   if (!state.loras.length) {
     const empty = document.createElement("div");
     empty.className = "lora-empty";
-    empty.textContent = "Catalogue is empty for this profile. Add one with: loom lora add …";
+    empty.textContent = "Catalogue is empty for this profile. Add one with: kiyora lora add …";
     panel.appendChild(empty);
     return;
   }
@@ -2652,7 +2662,7 @@ function renderJob(job) {
   }
   updateResultNav();
   renderLatestStatus();
-  renderLoomStatus();
+  renderKiyoraStatus();
 }
 
 function updateResultNav() {
@@ -3345,8 +3355,8 @@ async function refreshResources(force = false) {
 async function checkHealth() {
   try {
     const data = await api("/api/health");
-    state.loomOffline = 0;
-    if (!state.loomStopping) hideLoomStopped();
+    state.kiyoraOffline = 0;
+    if (!state.kiyoraStopping) hideKiyoraStopped();
     state.stack = data.stack || null;
     state.queue = data.queue || {};
     state.queueModes = data.queue_modes || {};
@@ -3354,15 +3364,15 @@ async function checkHealth() {
     renderService("comfy", state.services.comfy);
     renderService("llm", state.services.llm);
   } catch (error) {
-    state.loomOffline = (Number(state.loomOffline) || 0) + 1;
-    if (!state.restarting && !state.loomStopping) {
-      if (state.loomOffline >= 2) {
-        showLoomStopped(
+    state.kiyoraOffline = (Number(state.kiyoraOffline) || 0) + 1;
+    if (!state.restarting && !state.kiyoraStopping) {
+      if (state.kiyoraOffline >= 2) {
+        showKiyoraStopped(
           "Kiyora is not responding. If you stopped it, you can close this browser tab now.",
         );
       } else {
         setTimeout(() => {
-          if (state.loomOffline > 0) checkHealth();
+          if (state.kiyoraOffline > 0) checkHealth();
         }, 1200);
       }
     }
@@ -3400,8 +3410,8 @@ function renderService(name, info) {
   button.title = base + ": " + st + (detail ? " — " + detail : "") + " · click to toggle";
 }
 
-function renderLoomStatus() {
-  const pill = $("#loom-status");
+function renderKiyoraStatus() {
+  const pill = $("#kiyora-status");
   if (!pill) return;
   for (const className of ["ready", "starting", "partial", "offline", "error", "generating"]) {
     pill.classList.remove(className);
@@ -3415,8 +3425,8 @@ function renderLoomStatus() {
     queued + running,
     state.currentJob && ["queued", "running"].includes(state.currentJob.status) ? 1 : 0,
   );
-  const dot = $("#loom-dot");
-  const text = $("#loom-label");
+  const dot = $("#kiyora-dot");
+  const text = $("#kiyora-label");
   if (window.KiyoraTabIcon) window.KiyoraTabIcon.setBusy(active > 0);
   if (active > 0) {
     pill.classList.add("generating");
@@ -3583,7 +3593,7 @@ function renderStack() {
   if (detail) detail.textContent = `ComfyUI: ${comfy} · LLM: ${llm}`;
   const freeBtn = $("#btn-free-memory");
   if (freeBtn) freeBtn.disabled = comfy !== "running";
-  renderLoomStatus();
+  renderKiyoraStatus();
 }
 
 function sleep(ms) {
@@ -3708,7 +3718,7 @@ async function freeMemory() {
   }
 }
 
-async function waitForLoomRestart(previousBootId = null) {
+async function waitForKiyoraRestart(previousBootId = null) {
   await sleep(1200);
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
@@ -3725,7 +3735,7 @@ async function waitForLoomRestart(previousBootId = null) {
   throw new Error("Kiyora did not come back in time.");
 }
 
-async function restartLoom() {
+async function restartKiyora() {
   if (!window.confirm(
     "Restart Kiyora?\n\nComfyUI and the LLM keep running. "
     + "Any queued or running job will be interrupted.",
@@ -3737,7 +3747,7 @@ async function restartLoom() {
   } catch (error) {
     /* best effort; the POST still restarts Kiyora */
   }
-  const button = $("#btn-restart-loom");
+  const button = $("#btn-restart-kiyora");
   const label = button ? button.textContent : "";
   state.restarting = true;
   if (button) {
@@ -3747,7 +3757,7 @@ async function restartLoom() {
   try {
     await api("/api/restart", { method: "POST", json: { force: true } });
     toast("Kiyora is restarting. This page reloads when it is back.", "ok");
-    await waitForLoomRestart(bootId);
+    await waitForKiyoraRestart(bootId);
     location.reload();
   } catch (error) {
     state.restarting = false;
@@ -3759,47 +3769,47 @@ async function restartLoom() {
   }
 }
 
-let loomStoppedInertElements = [];
+let kiyoraStoppedInertElements = [];
 
-function setLoomStoppedBackgroundInert(active) {
+function setKiyoraStoppedBackgroundInert(active) {
   if (active) {
-    if (loomStoppedInertElements.length) return;
+    if (kiyoraStoppedInertElements.length) return;
     for (const element of Array.from(document.body.children)) {
-      if (element.id === "loom-stopped" || element.inert) continue;
+      if (element.id === "kiyora-stopped" || element.inert) continue;
       element.inert = true;
-      loomStoppedInertElements.push(element);
+      kiyoraStoppedInertElements.push(element);
     }
     return;
   }
-  for (const element of loomStoppedInertElements) element.inert = false;
-  loomStoppedInertElements = [];
+  for (const element of kiyoraStoppedInertElements) element.inert = false;
+  kiyoraStoppedInertElements = [];
 }
 
-function showLoomStopped(message = "") {
-  const overlay = $("#loom-stopped");
+function showKiyoraStopped(message = "") {
+  const overlay = $("#kiyora-stopped");
   if (!overlay) return;
   closeChat({ restoreFocus: false });
   if (typeof suspendStudioForStopped === "function") {
     suspendStudioForStopped();
   }
-  const copy = $("#loom-stopped-message");
+  const copy = $("#kiyora-stopped-message");
   if (message && copy) copy.textContent = message;
   overlay.classList.remove("hidden");
-  setLoomStoppedBackgroundInert(true);
+  setKiyoraStoppedBackgroundInert(true);
   overlay.focus();
 }
 
-function hideLoomStopped() {
-  $("#loom-stopped")?.classList.add("hidden");
-  setLoomStoppedBackgroundInert(false);
+function hideKiyoraStopped() {
+  $("#kiyora-stopped")?.classList.add("hidden");
+  setKiyoraStoppedBackgroundInert(false);
 }
 
-async function stopLoom() {
+async function stopKiyora() {
   if (!window.confirm(
     "Stop Kiyora?\n\nComfyUI and the LLM keep running. "
     + "Any queued or running job will be interrupted.",
   )) return;
-  const button = $("#btn-stop-loom");
+  const button = $("#btn-stop-kiyora");
   const label = button ? button.textContent : "";
   if (button) {
     button.disabled = true;
@@ -3807,9 +3817,9 @@ async function stopLoom() {
   }
   try {
     await api("/api/stop", { method: "POST", json: { force: true } });
-    state.loomStopping = true;
+    state.kiyoraStopping = true;
     toast("Kiyora stopped. You can close this tab.", "ok");
-    showLoomStopped("Kiyora has stopped. You can close this browser tab now.");
+    showKiyoraStopped("Kiyora has stopped. You can close this browser tab now.");
   } catch (error) {
     if (button) {
       button.disabled = false;
@@ -6263,13 +6273,13 @@ function compareWithReference() {
 
 /* ---------- assistant ---------- */
 
-const CHAT_STORAGE = "loom_chat_v1";
+const CHAT_STORAGE = "kiyora_chat_v1";
 const MODEL_OPERATIONS_STORAGE = "kiyora_model_operations_v1";
-const CHAT_ADMIN_STORAGE = "loom_chat_admin";
-const CHAT_WORKSPACE_STORAGE = "loom_chat_workspace";
-const CHAT_MODEL_STORAGE = "loom_chat_model";
-const CHAT_BOOT_STORAGE = "loom_chat_boot";
-const CHAT_PROVIDER_STORAGE = "loom_chat_provider";
+const CHAT_ADMIN_STORAGE = "kiyora_chat_admin";
+const CHAT_WORKSPACE_STORAGE = "kiyora_chat_workspace";
+const CHAT_MODEL_STORAGE = "kiyora_chat_model";
+const CHAT_BOOT_STORAGE = "kiyora_chat_boot";
+const CHAT_PROVIDER_STORAGE = "kiyora_chat_provider";
 const CHAT_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -6588,7 +6598,7 @@ function updateChatMode() {
     }
   }
   $("#chat-foot").textContent = workspace
-    ? "Workspace: land this branch with loom lumi land <session>. The real repo, data and models stay read-only."
+    ? "Workspace: land this branch with kiyora kira land <session>. The real repo, data and models stay read-only."
     : admin
       ? "Admin · read-only: repo, data and models are readable; writes fail. Guide sees the live UI and stack only."
       : "Guide: live UI and stack only. Admin adds read-only repo access; Workspace edits a throwaway clone.";
@@ -7082,10 +7092,10 @@ function chatUiSnapshot() {
 // permission prompt, no picker and no add-on, and behaves the same in every
 // browser. A cross-origin frame or a remote stylesheet cannot be serialised and
 // is left blank; Kiyora is same-origin and self-contained, so nothing is lost.
-const LOOM_VIEW_MAX_WIDTH = 1400;
-const LOOM_VIEW_MEDIA_MAX = 800;
+const KIYORA_VIEW_MAX_WIDTH = 1400;
+const KIYORA_VIEW_MEDIA_MAX = 800;
 
-async function loomViewStyles() {
+async function kiyoraViewStyles() {
   const parts = [];
   for (const node of document.querySelectorAll('link[rel="stylesheet"], style')) {
     if (node.tagName === "STYLE") {
@@ -7102,11 +7112,11 @@ async function loomViewStyles() {
   return parts.join("\n");
 }
 
-function loomViewThumbnail(source) {
+function kiyoraViewThumbnail(source) {
   const width = source.naturalWidth || source.videoWidth || source.width || 0;
   const height = source.naturalHeight || source.videoHeight || source.height || 0;
   if (!width || !height) return "";
-  const scale = Math.min(1, LOOM_VIEW_MEDIA_MAX / Math.max(width, height));
+  const scale = Math.min(1, KIYORA_VIEW_MEDIA_MAX / Math.max(width, height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width * scale));
   canvas.height = Math.max(1, Math.round(height * scale));
@@ -7118,7 +7128,7 @@ function loomViewThumbnail(source) {
   }
 }
 
-function loomViewSwap(target, data, rect) {
+function kiyoraViewSwap(target, data, rect) {
   // Video and canvas frames become images so the copy is pure markup.
   const replacement = target.ownerDocument.createElement("img");
   replacement.className = target.className;
@@ -7133,7 +7143,7 @@ function loomViewSwap(target, data, rect) {
   target.replaceWith(replacement);
 }
 
-function loomViewInlineMedia(original, copy) {
+function kiyoraViewInlineMedia(original, copy) {
   const images = original.querySelectorAll("img");
   const imageCopies = copy.querySelectorAll("img");
   images.forEach((image, index) => {
@@ -7142,7 +7152,7 @@ function loomViewInlineMedia(original, copy) {
     target.removeAttribute("srcset");
     target.removeAttribute("loading");
     const data =
-      image.complete && image.naturalWidth ? loomViewThumbnail(image) : "";
+      image.complete && image.naturalWidth ? kiyoraViewThumbnail(image) : "";
     if (!data) {
       target.removeAttribute("src");
       target.style.visibility = "hidden";
@@ -7155,8 +7165,8 @@ function loomViewInlineMedia(original, copy) {
   [...copy.querySelectorAll("video")].forEach((target, index) => {
     const video = videos[index];
     if (!video) return;
-    const data = video.readyState >= 2 ? loomViewThumbnail(video) : "";
-    loomViewSwap(target, data, video.getBoundingClientRect());
+    const data = video.readyState >= 2 ? kiyoraViewThumbnail(video) : "";
+    kiyoraViewSwap(target, data, video.getBoundingClientRect());
   });
 
   const canvases = [...original.querySelectorAll("canvas")];
@@ -7169,11 +7179,11 @@ function loomViewInlineMedia(original, copy) {
     } catch {
       data = "";
     }
-    loomViewSwap(target, data, canvas.getBoundingClientRect());
+    kiyoraViewSwap(target, data, canvas.getBoundingClientRect());
   });
 }
 
-function loomViewFreezeFields(original, copy) {
+function kiyoraViewFreezeFields(original, copy) {
   // Typed text lives in the property, not the markup, so the copy would show
   // empty inputs without this.
   const fields = original.querySelectorAll("input, textarea, select");
@@ -7196,7 +7206,7 @@ function loomViewFreezeFields(original, copy) {
   });
 }
 
-function loomViewFreezeScroll(original, copy) {
+function kiyoraViewFreezeScroll(original, copy) {
   const nodes = [original, ...original.querySelectorAll("*")];
   const copies = [copy, ...copy.querySelectorAll("*")];
   if (nodes.length !== copies.length) return;
@@ -7219,7 +7229,7 @@ function loomViewFreezeScroll(original, copy) {
   });
 }
 
-function loomViewRaster(markup, width, height, background) {
+function kiyoraViewRaster(markup, width, height, background) {
   const blob = new Blob([markup], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const image = new Image();
@@ -7230,7 +7240,7 @@ function loomViewRaster(markup, width, height, background) {
   image.src = url;
   return loaded
     .then(() => {
-      const scale = Math.min(1, LOOM_VIEW_MAX_WIDTH / width);
+      const scale = Math.min(1, KIYORA_VIEW_MAX_WIDTH / width);
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
@@ -7243,11 +7253,11 @@ function loomViewRaster(markup, width, height, background) {
     .finally(() => URL.revokeObjectURL(url));
 }
 
-async function renderLoomView() {
+async function renderKiyoraView() {
   const width = Math.max(1, window.innerWidth);
   const height = Math.max(1, window.innerHeight);
   const background = getComputedStyle(document.body).backgroundColor || "#ffffff";
-  const styles = await loomViewStyles();
+  const styles = await kiyoraViewStyles();
   const copy = document.body.cloneNode(true);
   copy.removeAttribute("style");
   copy.style.margin = "0";
@@ -7256,10 +7266,10 @@ async function renderLoomView() {
   copy.style.overflow = "hidden";
   copy.style.background = background;
   copy.querySelectorAll("script").forEach((node) => node.remove());
-  loomViewFreezeFields(document.body, copy);
-  loomViewFreezeScroll(document.body, copy);
-  loomViewInlineMedia(document.body, copy);
-  loomViewStripAssistant(copy);
+  kiyoraViewFreezeFields(document.body, copy);
+  kiyoraViewFreezeScroll(document.body, copy);
+  kiyoraViewInlineMedia(document.body, copy);
+  kiyoraViewStripAssistant(copy);
   const scrolledX = Math.round(window.scrollX || 0);
   const scrolledY = Math.round(window.scrollY || 0);
   if (scrolledX || scrolledY) {
@@ -7285,14 +7295,14 @@ async function renderLoomView() {
   host.appendChild(copy);
   foreign.appendChild(host);
   svg.appendChild(foreign);
-  return loomViewRaster(new XMLSerializer().serializeToString(svg), width, height, background);
+  return kiyoraViewRaster(new XMLSerializer().serializeToString(svg), width, height, background);
 }
 
-function loomViewStripAssistant(copy) {
+function kiyoraViewStripAssistant(copy) {
   copy.querySelectorAll("#chat-drawer, #chat-scrim").forEach((node) => node.remove());
 }
 
-async function shareLoomView() {
+async function shareKiyoraView() {
   if (!state.chat.capabilities?.vision) {
     toast("The selected assistant model does not accept images.", "warn");
     return;
@@ -7300,7 +7310,7 @@ async function shareLoomView() {
   const button = $("#btn-chat-screen");
   button.disabled = true;
   try {
-    setChatAttachment(await renderLoomView(), "Kiyora view", "image/jpeg");
+    setChatAttachment(await renderKiyoraView(), "Kiyora view", "image/jpeg");
     toast("Kiyora view attached. It will be sent with your next message.", "ok");
   } catch (error) {
     toast("Kiyora view failed: " + ((error && error.message) || error), "error");
@@ -7800,8 +7810,8 @@ function bind() {
   bindPhoneTabs();
   $("#stack-toggle").addEventListener("click", toggleStack);
   $("#btn-free-memory").addEventListener("click", freeMemory);
-  $("#btn-restart-loom").addEventListener("click", restartLoom);
-  $("#btn-stop-loom").addEventListener("click", stopLoom);
+  $("#btn-restart-kiyora").addEventListener("click", restartKiyora);
+  $("#btn-stop-kiyora").addEventListener("click", stopKiyora);
   $("#comfy-svc").addEventListener("click", () => toggleService("comfy"));
   $("#llm-svc").addEventListener("click", () => toggleService("llm"));
   $("#profile").addEventListener("change", async () => {
@@ -8026,7 +8036,7 @@ function bind() {
       console.warn("chat model default save failed", error);
     }
   });
-  $("#btn-chat-screen").addEventListener("click", shareLoomView);
+  $("#btn-chat-screen").addEventListener("click", shareKiyoraView);
   $("#btn-chat-attach-remove").addEventListener("click", clearAttachment);
   $("#chat-attach-img").addEventListener("click", (event) => {
     event.stopPropagation();

@@ -202,7 +202,7 @@ def test_guide_runtime_is_repository_free(tmp_path, monkeypatch):
     skill = repo / ".opencode/skills/prompt-craft"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("skill")
-    plugin = repo / ".opencode/plugins/loom"
+    plugin = repo / ".opencode/plugins/kiyora"
     plugin.mkdir(parents=True)
     (plugin / "index.ts").write_text("plugin")
     monkeypatch.setattr(sandbox.config, "BASE_DIR", repo)
@@ -212,7 +212,7 @@ def test_guide_runtime_is_repository_free(tmp_path, monkeypatch):
     root = sandbox.ensure_guide_root("ses_x")
     assert (root / ".opencode/agents/kira-guide.md").read_text() == "guide"
     assert not (root / ".opencode/agents/kira-admin.md").exists()
-    assert (root / ".opencode/plugins/loom/index.ts").read_text() == "plugin"
+    assert (root / ".opencode/plugins/kiyora/index.ts").read_text() == "plugin"
     assert (root / "data/chat").is_dir()
     config = (root / ".opencode/opencode.json").read_text()
     assert "plugins" not in config

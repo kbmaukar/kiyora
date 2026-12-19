@@ -34,7 +34,7 @@ or several, when one value must drive multiple nodes:
 ```
 
 `prompt` and `negative` are injected automatically. `filename_prefix` is always
-namespaced to `loom/<job_id>`.
+namespaced to `kiyora/<job_id>`.
 
 `derived` writes one value to several inputs, optionally divided. The
 dual-sampler Wan 2.2 A14B graph uses it to split the total step count in half:

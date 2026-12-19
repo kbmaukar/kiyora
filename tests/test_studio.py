@@ -1758,7 +1758,7 @@ def test_studio_ui_snapshot_only_claims_a_project_in_studio(temp_db):
         "view": "studio",
         "project_id": project["id"],
     })["name"] == "Context"
-    # The terminal `loom ask` path sends no browser state at all.
+    # The terminal `kiyora ask` path sends no browser state at all.
     assert main._studio_ui_snapshot({})["name"] == "Context"
 
 

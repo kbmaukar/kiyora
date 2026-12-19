@@ -44,12 +44,12 @@
                 aria-pressed="false" title="Open projects and the board">Studio</button>
       </div>
       <div class="status" id="status">
-        <span class="loom-status" id="loom-status" role="status" aria-live="polite"
+        <span class="kiyora-status" id="kiyora-status" role="status" aria-live="polite"
               title="ComfyUI and LLM status">
-          <svg class="status-icon" id="loom-dot" aria-hidden="true">
+          <svg class="status-icon" id="kiyora-dot" aria-hidden="true">
             <use href="/static/icons.svg#status-ready"></use>
           </svg>
-          <span id="loom-label">Ready</span>
+          <span id="kiyora-label">Ready</span>
         </span>
       </div>
       <span class="sep" aria-hidden="true"></span>
@@ -866,11 +866,11 @@
           <div class="service-status-row">
             <p class="tiny" id="settings-service-status">ComfyUI: — · LLM: —</p>
             <div class="service-status-actions">
-              <button class="ghost small warn" id="btn-restart-loom" type="button"
+              <button class="ghost small warn" id="btn-restart-kiyora" type="button"
                       title="Restart the Kiyora app on the same port">
                 Restart Kiyora
               </button>
-              <button class="ghost small danger" id="btn-stop-loom" type="button"
+              <button class="ghost small danger" id="btn-stop-kiyora" type="button"
                       title="Stop the Kiyora app; ComfyUI and the LLM keep running">
                 Stop Kiyora
               </button>
@@ -1135,7 +1135,7 @@
         </div>
         <div class="hidden" id="docs-paths">
           <p class="tiny muted">
-            Runtime locations and service endpoints. Set <code>LOOM_*</code>
+            Runtime locations and service endpoints. Set <code>KIYORA_*</code>
             environment variables in <code>.env</code> to move them.
           </p>
           <div class="path-list" id="docs-path-list"></div>
@@ -1350,12 +1350,12 @@
     </div>
   </div>
 
-  <div class="loom-stopped hidden" id="loom-stopped" role="alertdialog" aria-modal="true"
-       aria-labelledby="loom-stopped-title" aria-describedby="loom-stopped-message" tabindex="-1">
-    <div class="loom-stopped-card">
+  <div class="kiyora-stopped hidden" id="kiyora-stopped" role="alertdialog" aria-modal="true"
+       aria-labelledby="kiyora-stopped-title" aria-describedby="kiyora-stopped-message" tabindex="-1">
+    <div class="kiyora-stopped-card">
       <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-offline"></use></svg>
-      <h2 id="loom-stopped-title">Kiyora stopped</h2>
-      <p id="loom-stopped-message">Kiyora is no longer running. You can close this browser tab now.</p>
+      <h2 id="kiyora-stopped-title">Kiyora stopped</h2>
+      <p id="kiyora-stopped-message">Kiyora is no longer running. You can close this browser tab now.</p>
       <p class="tiny muted">
         Start Kiyora again from the terminal, then reload this tab.
       </p>

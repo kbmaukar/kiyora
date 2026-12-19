@@ -17,7 +17,7 @@ def test_validate_discord_url():
 def test_caption_truncates():
     job = {"prompt": "x" * 500, "profile": "sdxl_fast", "duration_label": "1.2s"}
     caption = notifiers._caption(job)
-    assert "Loom" in caption
+    assert "Kiyora" in caption
     assert len(caption) < 400
 
 
@@ -28,7 +28,7 @@ def test_caption_counts_multiple_references():
         "duration_label": "194.4s",
         "inputs": ["u1", "u2"],
     }
-    assert "Loom · flux3_edit · 2 refs · 194.4s" in notifiers._caption(job)
+    assert "Kiyora · flux3_edit · 2 refs · 194.4s" in notifiers._caption(job)
     single = {**job, "inputs": ["u1"], "input_id": "u1"}
     assert "refs" not in notifiers._caption(single)
 

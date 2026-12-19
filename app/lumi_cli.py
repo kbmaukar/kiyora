@@ -1,4 +1,4 @@
-"""Compatibility module for the legacy ``loom lumi`` command."""
+"""Compatibility module for the legacy ``kiyora-wsl lumi`` command."""
 
 from .kira_cli import LandError, land, list_workspaces, main, resolve_clone
 

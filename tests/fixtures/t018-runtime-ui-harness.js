@@ -367,7 +367,7 @@ renderJobDetails = () => {};
 ensureRevise = () => {};
 updateReviseButton = () => {};
 updateResultNav = () => {};
-renderLoomStatus = () => {};
+renderKiyoraStatus = () => {};
 refreshResources = async () => {};
 loadHistory = async () => {};
 loadMetrics = async () => {};

@@ -111,7 +111,7 @@
   "70": {
     "class_type": "SaveImage",
     "inputs": {
-      "filename_prefix": "loom/qwen_image_paid",
+      "filename_prefix": "kiyora/qwen_image_paid",
       "images": [
         "60",
         0

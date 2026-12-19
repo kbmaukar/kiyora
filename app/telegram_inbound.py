@@ -104,7 +104,7 @@ async def telegram_poller() -> None:
                     if not caption:
                         await _send(
                             client, chat_id,
-                            "Media received and parked in Loom. "
+                            "Media received and parked in Kiyora. "
                             "Send it again with a caption, or open the web UI to choose a profile.",
                         )
                         continue

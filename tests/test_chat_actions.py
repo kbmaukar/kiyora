@@ -47,7 +47,7 @@ def test_action_endpoint_rejects_a_non_tool_op(temp_db_for_api):
         response = client.post(
             "/api/chat/action",
             json={"op": "stop", "service": "comfy"},
-            headers={"X-Loom-Chat-Token": token},
+            headers={"X-Kiyora-Chat-Token": token},
         )
     assert response.status_code == 403
     actions.revoke(token)
@@ -80,7 +80,7 @@ def test_action_endpoint_starts_a_service(temp_db_for_api, monkeypatch):
         response = client.post(
             "/api/chat/action",
             json={"op": "start", "service": "comfy"},
-            headers={"X-Loom-Chat-Token": token},
+            headers={"X-Kiyora-Chat-Token": token},
         )
     assert response.status_code == 200
     assert started == ["comfy"]
@@ -113,7 +113,7 @@ def test_action_endpoint_retries_only_a_finished_job(temp_db_for_api, monkeypatc
         ok = client.post(
             "/api/chat/action",
             json={"op": "retry", "job_id": "job_1"},
-            headers={"X-Loom-Chat-Token": token},
+            headers={"X-Kiyora-Chat-Token": token},
         )
         monkeypatch.setattr(
             main.db, "get_job",
@@ -128,7 +128,7 @@ def test_action_endpoint_retries_only_a_finished_job(temp_db_for_api, monkeypatc
         busy = client.post(
             "/api/chat/action",
             json={"op": "retry", "job_id": "job_2"},
-            headers={"X-Loom-Chat-Token": token},
+            headers={"X-Kiyora-Chat-Token": token},
         )
     assert ok.status_code == 200
     assert called == ["job_1"]
@@ -148,7 +148,7 @@ def test_action_endpoint_refuses_free_with_active_work(temp_db_for_api, monkeypa
         response = client.post(
             "/api/chat/action",
             json={"op": "free"},
-            headers={"X-Loom-Chat-Token": token},
+            headers={"X-Kiyora-Chat-Token": token},
         )
     assert response.status_code == 409
     actions.revoke(token)
@@ -169,7 +169,7 @@ def test_action_endpoint_does_not_expose_raw_service_logs(
         response = client.post(
             "/api/chat/action",
             json={"op": "logs", "service": "comfy", "lines": 2},
-            headers={"X-Loom-Chat-Token": token},
+            headers={"X-Kiyora-Chat-Token": token},
         )
     assert response.status_code == 200
     assert response.json() == {

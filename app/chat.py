@@ -349,20 +349,20 @@ def _mode_banner(
         return (
             "[mode: admin · sandbox: throwaway clone — edit, test and commit only "
             "inside the clone; the real repo and data are read-only; use the "
-            f"loom_* tools for services; live chat state: {chat_path}; "
+            f"kiyora_* tools for services; live chat state: {chat_path}; "
             f"nsfw: {adult} · {scope}]"
         )
     if mode == "admin":
         return (
             "[mode: admin · sandbox: repository read-only — inspect, diagnose and "
             "propose patches; do not write the repo; use /tmp for scratch and the "
-            f"loom_* tools for services; live chat state: {chat_path}; "
+            f"kiyora_* tools for services; live chat state: {chat_path}; "
             f"nsfw: {adult} · {scope}]"
         )
     return (
         "[mode: guide — live UI state only; no repository, no shell, no logs. "
         f"Read {chat_path}/ui-state.json and {chat_path}/catalog.json, use the "
-        f"loom_* tools, and act on service failures; nsfw: {adult} · "
+        f"kiyora_* tools, and act on service failures; nsfw: {adult} · "
         f"sandbox: {scope}]"
     )
 
@@ -825,10 +825,10 @@ class ChatManager:
             workdir = str(config.ASSETS_DIR)
         if action_token:
             # The plugin reads these; they are the only way it can reach Kiyora.
-            env["LOOM_CHAT_ACTION_URL"] = (
+            env["KIYORA_CHAT_ACTION_URL"] = (
                 f"http://127.0.0.1:{config.PORT}/api/chat/action"
             )
-            env["LOOM_CHAT_ACTION_TOKEN"] = action_token
+            env["KIYORA_CHAT_ACTION_TOKEN"] = action_token
 
         entry: dict = {"process": None, "session_id": session_id, "cancelled": False}
         self._inflight[handle] = entry

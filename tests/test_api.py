@@ -465,9 +465,9 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
     # Settings has three inline service pills; the header keeps a read-only
     # combined status instead of the old per-service toggle buttons.
     assert 'class="stack-controls"' in html
-    assert 'class="ghost small warn" id="btn-restart-loom"' in html
-    assert 'class="ghost small danger" id="btn-stop-loom"' in html
-    assert 'id="loom-stopped"' in html
+    assert 'class="ghost small warn" id="btn-restart-kiyora"' in html
+    assert 'class="ghost small danger" id="btn-stop-kiyora"' in html
+    assert 'id="kiyora-stopped"' in html
     assert (
         html.index('id="stack-toggle"')
         < html.index('id="comfy-svc"')
@@ -475,8 +475,8 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
         < html.index('id="settings-service-status"')
     )
     assert html.index('id="settings-modal"') < html.index('id="comfy-svc"')
-    assert 'id="loom-status"' in html
-    assert 'id="loom-label">Ready' in html
+    assert 'id="kiyora-status"' in html
+    assert 'id="kiyora-label">Ready' in html
     assert '<button class="svc"' not in html
     assert 'result-icon-group hidden"' in html
     # Revise lives in its own folded section with a plain Submit action.
@@ -727,18 +727,18 @@ def test_stop_refuses_an_unmanaged_process(temp_db_for_api, monkeypatch):
     assert response.status_code == 409
 
 
-def test_loom_stopped_notice_and_browser_launch(temp_db_for_api):
+def test_kiyora_stopped_notice_and_browser_launch(temp_db_for_api):
     from app import config
 
     js = (config.BASE_DIR / "static" / "app.js").read_text()
-    assert "function stopLoom" in js
-    assert "function showLoomStopped" in js
+    assert "function stopKiyora" in js
+    assert "function showKiyoraStopped" in js
     assert 'api("/api/stop"' in js
-    assert "stopLoom" in js
-    script = (config.BASE_DIR / "deploy" / "loom").read_text()
+    assert "stopKiyora" in js
+    script = (config.BASE_DIR / "deploy" / "kiyora-wsl").read_text()
     assert "ui_open_browser()" in script
     assert "ui_start --open" in script
-    assert "LOOM_NO_BROWSER" in script
+    assert "KIYORA_NO_BROWSER" in script
     assert "powershell.exe" in script
 
 
@@ -753,7 +753,7 @@ def test_chat_drawer_exposes_attachment_and_copy_controls(temp_db_for_api):
     assert "Share Kiyora view" in html
     js = (config.BASE_DIR / "static/app.js").read_text()
     assert 'class="chat-copy"' in js
-    assert "renderLoomView" in js
+    assert "renderKiyoraView" in js
     assert "foreignObject" in js
 
 
@@ -979,7 +979,7 @@ def test_docs_route_serves_readme_and_paths(temp_db_for_api):
 
     with TestClient(app) as client:
         data = client.get("/api/docs").json()
-    assert data["readme"].startswith("# Loom")
+    assert data["readme"].startswith("# Kiyora")
     assert "output_dir" in data["paths"]
     assert "comfy_url" in data["paths"]
 

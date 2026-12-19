@@ -5,10 +5,10 @@ no remote, so the branch never leaves the machine: this command fetches it into
 the real repository, prints the diffstat and leaves the merge to the owner.
 
 Usage:
-    loom kira list
-    loom kira land <session-id-or-clone-path> [--merge] [--force]
+    kiyora kira list
+    kiyora kira land <session-id-or-clone-path> [--merge] [--force]
 
-``loom lumi ...`` remains an accepted legacy invocation.
+``kiyora-wsl lumi ...`` remains an accepted legacy invocation.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def resolve_clone(ref: str) -> Path:
             raise LandError(f"ambiguous workspace: {names}")
 
     raise LandError(
-        f"no workspace for {ref!r} under {root}. Try `loom kira list`."
+        f"no workspace for {ref!r} under {root}. Try `kiyora kira list`."
     )
 
 
@@ -158,7 +158,7 @@ def land(ref: str, *, merge: bool = False, force: bool = False) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="loom kira",
+        prog="kiyora kira",
         description="List or land Kira workspace branches.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             return list_workspaces()
         return land(args.ref, merge=args.merge, force=args.force)
     except LandError as exc:
-        print(f"loom kira: {exc}", file=sys.stderr)
+        print(f"kiyora kira: {exc}", file=sys.stderr)
         return 1
 
 

@@ -7,7 +7,7 @@ Design rules:
 - Selection is deterministic and recorded on the job, so a re-run reproduces
   the same image.
 - Nothing is downloaded during generation; the catalogue is populated by the
-  `loom lora add` CLI after a human reviews the candidate.
+  `kiyora lora add` CLI after a human reviews the candidate.
 """
 from __future__ import annotations
 

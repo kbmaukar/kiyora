@@ -1,25 +1,25 @@
 import { Plugin } from "@opencode/plugin"
 
 // These tools are the only way Lumi touches the host stack. Each one is a
-// typed call to Loom's own API; the model never gets a command string or a
+// typed call to Kiyora's own API; the model never gets a command string or a
 // path. The token in the environment is issued per chat turn and revoked when
 // the process exits, so a call cannot outlive its conversation.
 
 const actionUrl = () =>
-  process.env.LOOM_CHAT_ACTION_URL || "http://127.0.0.1:7860/api/chat/action"
-const actionToken = () => process.env.LOOM_CHAT_ACTION_TOKEN || ""
+  process.env.KIYORA_CHAT_ACTION_URL || "http://127.0.0.1:7860/api/chat/action"
+const actionToken = () => process.env.KIYORA_CHAT_ACTION_TOKEN || ""
 
 async function act(payload: Record<string, unknown>): Promise<string> {
   const token = actionToken()
   if (!token) {
-    return "Loom actions are unavailable in this session (no action token)."
+    return "Kiyora actions are unavailable in this session (no action token)."
   }
   try {
     const response = await fetch(actionUrl(), {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-loom-chat-token": token,
+        "x-kiyora-chat-token": token,
       },
       body: JSON.stringify(payload),
     })
@@ -46,25 +46,25 @@ const serviceSchema = {
 }
 
 export default Plugin.define({
-  id: "loom-actions",
+  id: "kiyora-actions",
   async setup(ctx) {
     if (!actionToken()) {
-      // The terminal `loom ask` path has no token; do not advertise tools that
+      // The terminal `kiyora ask` path has no token; do not advertise tools that
       // would only return an authentication error.
       return
     }
     await ctx.tool.transform((editor) => {
       editor.add({
-        name: "loom_status",
+        name: "kiyora_status",
         description:
-          "Current ComfyUI, LLM and Loom readiness, including the probe error for a failed service. Read-only.",
+          "Current ComfyUI, LLM and Kiyora readiness, including the probe error for a failed service. Read-only.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: false },
         execute: async () => ({ content: await act({ op: "status" }) }),
       })
 
       editor.add({
-        name: "loom_doctor",
+        name: "kiyora_doctor",
         description:
           "Host and stack diagnostics: GPU, VRAM, RAM, model disk, free space, ComfyUI queue and permitted error artifacts. Raw service logs are operator-only. Read-only.",
         input: { type: "object", properties: {}, additionalProperties: false },
@@ -73,7 +73,7 @@ export default Plugin.define({
       })
 
       editor.add({
-        name: "loom_logs",
+        name: "kiyora_logs",
         description:
           "Check whether a service log action is available. Raw service logs are operator-only.",
         input: {
@@ -103,9 +103,9 @@ export default Plugin.define({
       })
 
       editor.add({
-        name: "loom_start",
+        name: "kiyora_start",
         description:
-          "Start ComfyUI and/or the prompt LLM through Loom. When the model disk is detached this re-attaches it first, waits for health, and returns the new state. Use this instead of running `loom start`; the CLI cannot write its PID files inside the sandbox.",
+          "Start ComfyUI and/or the prompt LLM through Kiyora. When the model disk is detached this re-attaches it first, waits for health, and returns the new state. Use this instead of running `kiyora start`; the CLI cannot write its PID files inside the sandbox.",
         input: serviceSchema,
         options: { codemode: false },
         execute: async (input: { service?: string }) => ({
@@ -114,7 +114,7 @@ export default Plugin.define({
       })
 
       editor.add({
-        name: "loom_free",
+        name: "kiyora_free",
         description:
           "Unload ComfyUI's cached models and empty its CUDA cache. Refuses while a job is queued or running.",
         input: { type: "object", properties: {}, additionalProperties: false },
@@ -123,9 +123,9 @@ export default Plugin.define({
       })
 
       editor.add({
-        name: "loom_retry",
+        name: "kiyora_retry",
         description:
-          "Queue a failed Loom job again, using the same profile, prompt and inputs. Returns the new job.",
+          "Queue a failed Kiyora job again, using the same profile, prompt and inputs. Returns the new job.",
         input: {
           type: "object",
           properties: {

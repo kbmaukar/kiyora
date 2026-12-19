@@ -465,7 +465,7 @@ def test_comfy_client_uploads_inputs_to_remote(tmp_path):
         seen["content_type"] = request.headers.get("content-type", "")
         return httpx.Response(
             200,
-            json={"name": "stored.png", "subfolder": "loom", "type": "input"},
+            json={"name": "stored.png", "subfolder": "kiyora", "type": "input"},
         )
 
     async def run():
@@ -483,7 +483,7 @@ def test_comfy_client_uploads_inputs_to_remote(tmp_path):
     stored = asyncio.run(run())
     assert seen["path"] == "/upload/image"
     assert seen["content_type"].startswith("multipart/form-data")
-    assert stored == "loom/stored.png"
+    assert stored == "kiyora/stored.png"
 
 
 def test_startup_stops_orphaned_prompts(monkeypatch):

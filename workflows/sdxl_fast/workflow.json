@@ -46,6 +46,6 @@
   },
   "9": {
     "class_type": "SaveImage",
-    "inputs": {"filename_prefix": "loom/sdxl", "images": ["8", 0]}
+    "inputs": {"filename_prefix": "kiyora/sdxl", "images": ["8", 0]}
   }
 }

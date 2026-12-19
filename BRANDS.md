@@ -11,8 +11,12 @@ intentionally a starting direction while the public-share work is in progress.
   identifiers as part of the rename pass.
 
 > **Implementation vs. brand.** The shared core renders **Kiyora** and **Kira**.
-> "Kiyora" and "Kira" are the product and assistant names; remaining `loom-*`
-> operational identifiers are compatibility details, not brand copy.
+> "Kiyora" and "Kira" are the product and assistant names. The Loom name is gone
+> from the UI, docs, CLI, assistant tools (`kiyora_*`), the `X-Kiyora-Chat-Token`
+> header, `KIYORA_*` variables, CSS and DOM ids, and the plugin folder. It remains
+> only as read-only compatibility: `LOOM_*` and `loom.db` migration (`app/migration.py`),
+> legacy `loom-*` assistant ids, the `loom_*` browser storage keys (copied to
+> `kiyora_*` on first load), and fallbacks in `deploy/kiyora-wsl`.
 
 ## Direction
 
@@ -356,7 +360,9 @@ brand-home tooltip, assistant drawer, stop notice and service buttons hard-code
 "Loom"/"Lumi" (`templates/index.html`, `static/app.js`). Operational names —
 `loom` CLI, `LOOM_*`, `data/loom.db`, `loom/` output prefix, `X-Loom-*`,
 `loom-*` agents, `lumi/<session>` branches — also carry the old names. This is an
-inventory, not a rename decision.
+inventory, not a rename decision. *(Update: the operational names were renamed to
+Kiyora in the pass described above; `lumi/<session>` branches and the `lumi_cli`
+compatibility module are the remaining old-name leftovers.)*
 
 **Theme.** Tide and Mist ship in V1.0. The shared browser preference supports
 System, Dark and Light; System follows the OS while open, and manual choices

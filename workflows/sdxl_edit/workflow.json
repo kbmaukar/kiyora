@@ -103,7 +103,7 @@
   "9": {
     "class_type": "SaveImage",
     "inputs": {
-      "filename_prefix": "loom/sdxl-edit",
+      "filename_prefix": "kiyora/sdxl-edit",
       "images": [
         "8",
         0

@@ -1,6 +1,6 @@
-# Loom — repository guide
+# Kiyora — repository guide
 
-Loom is a local, single-user prompt-to-media studio in front of ComfyUI.
+Kiyora is a local, single-user prompt-to-media studio in front of ComfyUI.
 A browser talks to a FastAPI app, the app queues jobs and drives ComfyUI over its
 HTTP/WebSocket API, and results are stored under `data/` (gitignored).
 
@@ -10,8 +10,8 @@ HTTP/WebSocket API, and results are stored under `data/` (gitignored).
 - **FLUX 3 attention patch:** `/home/dev/.local/opt/ComfyUI/custom_nodes/comfyui_disable_ck_int8_attention` disables the checkpoint's INT8 attention kernel, which cannot launch on the 561.09/CUDA 12.6 driver. Remove it after upgrading to a CUDA 13+ driver.
 - **Localhost only** by default.
 
-> The product is **Loom**. The repo, Python package, `loom.db`, `LOOM_*` env
-> vars, the `loom/` output prefix, and `X-Loom-*` webhook headers all use the
+> The product is **Kiyora**. The repo, Python package, `kiyora.db`, `KIYORA_*` env
+> vars, the `kiyora/` output prefix, and `X-Kiyora-*` webhook headers all use the
 > same name.
 
 ## Commands
@@ -24,21 +24,21 @@ kiyora status          # Kiyora / ComfyUI / LLM readiness
 kiyora stop [--force]  # stop the UI, keep services
 kiyora restart [-p PORT]
 kiyora free [--llm]    # unload ComfyUI's cached models (+ stop the LLM)
-loom comfy            # start ComfyUI
-loom llm              # start the local standard Qwen3-8B prompt enhancer
-loom doctor           # GPU, RAM, mount, model and service checks
-loom logs [ui|comfy|llm]  # follow a log (default: the Loom app log)
+kiyora-wsl comfy            # start ComfyUI
+kiyora-wsl llm              # start the local standard Qwen3-8B prompt enhancer
+kiyora doctor           # GPU, RAM, mount, model and service checks
+kiyora logs [ui|comfy|llm]  # follow a log (default: the Kiyora app log)
 kiyora ask [--admin] "…"  # assistant from the terminal
 kiyora mcp            # MCP server for external agents (kiyora[mcp] extra)
-loom lora ...         # search/add/add-local/verify/remove/convert LoRAs
-loom kira list        # list Kira workspace clones and branches
-loom kira land <ref>  # fetch a Kira branch into the repo and show the diff
+kiyora lora ...         # search/add/add-local/verify/remove/convert LoRAs
+kiyora kira list        # list Kira workspace clones and branches
+kiyora kira land <ref>  # fetch a Kira branch into the repo and show the diff
 .venv/bin/pytest -q   # test suite
 .venv/bin/ruff check . # lint
 ```
 
-One-port URLs through nginx on `127.0.0.1:80`: `/` → Loom, `/llm/` → prompt
-LLM, `/comfy/` → ComfyUI (config: `/etc/nginx/sites-available/loom`). The
+One-port URLs through nginx on `127.0.0.1:80`: `/` → Kiyora, `/llm/` → prompt
+LLM, `/comfy/` → ComfyUI (config: `/etc/nginx/sites-available/kiyora`). The
 custom `-p` port is direct-only; the proxy target stays `7860`.
 
 The header shows the **Local │ Paid** scope switch, the **Create │ Studio**
@@ -48,9 +48,9 @@ icon buttons beside Settings.
 **Settings → Services** holds three inline service pills (Stack, ComfyUI, LLM);
 the first toggles both services, the others toggle one. Starting is asynchronous:
 the pills and the header settle only after each health probe succeeds. The
-service-status row has amber **Restart Loom** and red **Stop Loom** buttons;
-stopping keeps services up and shows a full-page "Loom stopped" notice telling
-the user they can close the tab (`#loom-stopped`; the page also raises it when
+service-status row has amber **Restart Kiyora** and red **Stop Kiyora** buttons;
+stopping keeps services up and shows a full-page "Kiyora stopped" notice telling
+the user they can close the tab (`#kiyora-stopped`; the page also raises it when
 health checks fail outside the restart flow).
 
 ## Layout
@@ -64,7 +64,7 @@ app/
   workflows.py        workflow profile registry and graph templating
   presets.py          quality / aspect / creativity -> concrete params
   loras.py            LoRA catalogue, deterministic selection, graph insertion
-  lora_cli.py         `loom lora` commands, including safetensors key conversion
+  lora_cli.py         `kiyora lora` commands, including safetensors key conversion
   media.py            uploads, thumbnails, path safety
   db.py               SQLite schema and queries
   notifiers.py        Discord / Telegram outbound
@@ -78,7 +78,7 @@ app/
   stack.py            start/stop/status for ComfyUI + LLM
   sysmon.py           nvidia-smi + /proc/meminfo snapshot for the UI
   actions.py          per-turn tokens for Kira's typed stack tools
-  kira_cli.py         `loom kira list|land` workspace landing
+  kira_cli.py         `kiyora kira list|land` workspace landing
   mcp_server.py       `kiyora mcp`: MCP adapter over the HTTP API (docs/mcp.md)
   chat.py             in-app assistant (OpenCode wrapper, guide/admin modes)
   paid.py             paid GPU budget ledger and NSFW gate
@@ -118,7 +118,7 @@ data/                 runtime state: inputs, outputs, logs, SQLite (gitignored)
 | `upscale` | utility | **Upscale**; Real-ESRGAN 2×/4× |
 
 A profile becomes available when every path in `requires_models` exists under
-`LOOM_MODELS_DIR`. Adding a profile requires only the two JSON files.
+`KIYORA_MODELS_DIR`. Adding a profile requires only the two JSON files.
 
 **Local vs Paid.** The header's `Local │ Paid` switch scopes the studio.
 A job's mode follows the backend it actually ran on, never the toggle: `local`
@@ -129,7 +129,7 @@ means `local`. The session stitch, rename and clear actions take the same
 scope. `GET /api/modes` reports whether an enabled remote backend
 exists; with none, Paid is disabled with a **Set up Paid** CTA. The shipped
 `paid-gpu` entry is a disabled Vast.ai stub; adding/enabling a backend in
-`backends.json` requires a Loom restart. **Settings → Paid** lists the paid
+`backends.json` requires a Kiyora restart. **Settings → Paid** lists the paid
 backends with a **Test** probe, the last five ledger rows and the
 confirm-to-spend toggle; `GET /api/backends/{id}/probe` returns ComfyUI version,
 GPU, VRAM and latency. The paid ledger still follows `tier: paid`, independently
@@ -148,7 +148,7 @@ the manifest's `derived` block; the local 5B profiles are untouched.
 - **Remote inputs:** a remote job uploads each reference through ComfyUI's
   `/upload/image` and fetches outputs through `/view`; only local jobs copy
   into `COMFY_INPUT_DIR`. Paid image-edit profiles depend on this.
-- **LoRA compatibility has two axes:** key format (fix with `loom lora convert`)
+- **LoRA compatibility has two axes:** key format (fix with `kiyora lora convert`)
   and architecture (block count). Qwen-Image 1.0 has 60 transformer blocks,
   2.1 has 32. A converted 1.0 LoRA on a 2.1 model silently drops blocks. Always
   confirm `N patches attached` with zero `lora key not loaded` warnings.
@@ -156,7 +156,7 @@ the manifest's `derived` block; the local 5B profiles are untouched.
   user content is accepted only from an explicit overlay and an enabled advanced
   policy; core and arbitrary environment-selected entries cannot opt in.
 - **Restarting the app kills in-flight jobs** and marks them `interrupted`.
-- **UI token:** if `LOOM_UI_TOKEN` is set, every `/api/*` call needs
+- **UI token:** if `KIYORA_UI_TOKEN` is set, every `/api/*` call needs
   `X-API-Token` (the frontend stores `?token=` in localStorage).
 - **Never edit `data/` into git.** It is runtime state and already ignored.
 - **No frameworks/build step:** keep the frontend vanilla JS/CSS.
@@ -170,7 +170,7 @@ the manifest's `derived` block; the local 5B profiles are untouched.
 
 Runtime data: `data/inputs`, `data/outputs/<job_id>/` (Studio jobs use
 `data/outputs/<project-slug>-<job-id>/`), `data/thumbnails`,
-`data/logs` (rotating app log and JSONL events), `data/loom.db`,
+`data/logs` (rotating app log and JSONL events), `data/kiyora.db`,
 `data/chat/ui-state.json`, `data/chat/catalog.json` and `data/chat/screens/`.
 Error artifacts live in `data/logs/errors/`.
 
@@ -298,7 +298,7 @@ workflow projects that move through **draft → lock → produce**:
   fills the draft field; starters ship no sample media. The legacy-session tray is gone from Studio, but
   `POST /api/studio/import-sessions` remains for old tags.
 
-Projects and items live in `loom.db` (`projects`, `project_items`,
+Projects and items live in `kiyora.db` (`projects`, `project_items`,
 `project_assets`); a take is a job with `project_id` + `item_id`, so SSE,
 retry/revise, upscale, metrics and the premium ledger keep working. One helper
 builds every studio job and calls `_make_job()`, so validation/LoRA/premium rules
@@ -328,7 +328,7 @@ adds `--standalone`, because the default CLI delegates tool execution to
 OpenCode's shared service, which would sit outside the namespace. Three layouts:
 
 - **Guide** (Admin off) runs from a staged runtime under
-  `~/.local/share/loom/guide/<session>` containing only `kira-guide`, the
+  `~/.local/share/kiyora/guide/<session>` containing only `kira-guide`, the
   skills, the action plugin and the live `data/chat` snapshot. The repository,
   `.git`, the database, the models and every shell/interpreter binary are
   absent or masked, so Guide can answer from the UI state and catalogue but
@@ -337,7 +337,7 @@ OpenCode's shared service, which would sit outside the namespace. Three layouts:
   `.git`), `data/` and the models read-only. Shell is available for inspection,
   but every write fails with `EROFS`, and the prompt asks for a patch instead.
 - **Workspace** (Admin + Workspace) clones the repo per chat with
-  `git clone --dissociate` under `~/.local/share/loom/workspaces/<session>`,
+  `git clone --dissociate` under `~/.local/share/kiyora/workspaces/<session>`,
   removes `origin`, checks out `kira/<session>`, and mounts only the clone
   writable; `data/` is mirrored read-only. The clone starts at `HEAD`, so
   uncommitted changes in the real tree are not visible.
@@ -345,14 +345,14 @@ OpenCode's shared service, which would sit outside the namespace. Three layouts:
 OpenCode's `worktree/`, `repos/`, `snapshot/` and `shell/` stores are masked in
 every mode; only the session database is writable. `~/.ssh`, `~/.aws`,
 `~/.gnupg`, `~/.docker`, `~/.kube`, `/.netrc` and `/mnt/c|d|e` are masked, and
-PID/IPC/UTS are unshared. `LOOM_CHAT_SANDBOX` is `auto` (default), `strict`
-(refuse to run without bubblewrap) or `off`; `LOOM_CHAT_GUIDE_DIR` moves the
+PID/IPC/UTS are unshared. `KIYORA_CHAT_SANDBOX` is `auto` (default), `strict`
+(refuse to run without bubblewrap) or `off`; `KIYORA_CHAT_GUIDE_DIR` moves the
 staged root. The namespace confines the filesystem, not the network: Kira can
-still call Loom's own HTTP API and ComfyUI on localhost, and the model API needs
+still call Kiyora's own HTTP API and ComfyUI on localhost, and the model API needs
 egress.
 
-**Actions.** `.opencode/plugins/loom` registers typed tools: `loom_status`,
-`loom_doctor`, `loom_logs`, `loom_start`, `loom_free`, `loom_retry`. They call
+**Actions.** `.opencode/plugins/kiyora` registers typed tools: `kiyora_status`,
+`kiyora_doctor`, `kiyora_logs`, `kiyora_start`, `kiyora_free`, `kiyora_retry`. They call
 `POST /api/chat/action` with a per-turn token injected into the child
 environment, so Kira repairs services itself without a shell. `stop` and
 `restart` stay in Settings → Services because they kill in-flight work.
@@ -362,7 +362,7 @@ detached VHDX is re-attached before the health check.
 `kiyora ask` uses the same Guide agent and is therefore UI-only; `kiyora ask --admin`
 is the terminal path that can read the repo.
 
-**Landing.** `loom kira list` shows the clones; `loom kira land <session>`
+**Landing.** `kiyora kira list` shows the clones; `kiyora kira land <session>`
 fetches the `kira/<session>` branch into the real repo and prints the diffstat.
 The clone has no remote; never run its hooks on the host.
 
@@ -411,12 +411,12 @@ on load and keeps the address bar in sync.
 The drawer shows measured context usage and a **Compact** action. OpenCode's
 `compaction` config uses a 20% buffer, so it fires at 160k of the free 200k
 window and 500k of the paid 625k window (125k reserve for the prompt and the
-summary request). Loom's pre-flight queues a steered compaction at the same
+summary request). Kiyora's pre-flight queues a steered compaction at the same
 thresholds before sending, keeping the last 12k tokens. `GET /api/chat/context`
 reads usage and `POST /api/chat/compact` compacts now.
 
 Each app process exposes a `boot_id` from `/api/chat/status`; a change makes the
-drawer discard its stored session and transcript, so **every Loom restart starts
+drawer discard its stored session and transcript, so **every Kiyora restart starts
 a fresh assistant session**. **Stop** calls `POST /api/chat/cancel` with the
 request id, kills the `opencode run` process group and interrupts the OpenCode
 session. It only stops processing: the partial reply stays marked as stopped and

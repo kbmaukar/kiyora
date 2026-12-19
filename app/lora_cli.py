@@ -1,13 +1,13 @@
-"""`loom lora` — review and pin LoRAs into the catalogue.
+"""`kiyora lora` — review and pin LoRAs into the catalogue.
 
 Nothing here runs during generation. Discovery is interactive: you see the
 candidate, its licence, size and key format, then decide.
 
-    loom lora search "anime" --base sdxl
-    loom lora add nerijs/pixel-art-xl --profiles sdxl_fast --tags pixel-art,illustration
-    loom lora list
-    loom lora verify
-    loom lora remove pixel-art-xl
+    kiyora lora search "anime" --base sdxl
+    kiyora lora add nerijs/pixel-art-xl --profiles sdxl_fast --tags pixel-art,illustration
+    kiyora lora list
+    kiyora lora verify
+    kiyora lora remove pixel-art-xl
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ BASES = {
     "qwen": "Qwen/Qwen-Image",
     "wan": "Wan-AI/Wan2.2-TI2V-5B",
 }
-UA = {"User-Agent": "loom-lora-cli/1.0"}
+UA = {"User-Agent": "kiyora-lora-cli/1.0"}
 MAX_LORA_MB = 1500           # real LoRAs are small; checkpoints are GBs
 EXCLUDE_WORDS = ("controlnet", "diffusion_pytorch_model", "optimizer", "ema")
 
@@ -117,7 +117,7 @@ def cmd_search(args) -> int:
     for repo_id, licence, mb, downloads, path in rows:
         print(f"{repo_id[:52]:52} {licence[:24]:24} {mb:6} {downloads:10}  {path}")
     print("\nPin one with:")
-    print(f"  loom lora add {rows[0][0]} --profiles <profile> --file {rows[0][4]}")
+    print(f"  kiyora lora add {rows[0][0]} --profiles <profile> --file {rows[0][4]}")
     return 0
 
 
@@ -233,7 +233,7 @@ def cmd_add(args) -> int:
         print(f"Refusing to replace overlay-owned LoRA: {lora_id}")
         return 1
     save_registry(registry)
-    print(f"\nAdded '{lora_id}' for {entry.profiles}. Restart or reload Loom to pick it up.")
+    print(f"\nAdded '{lora_id}' for {entry.profiles}. Restart or reload Kiyora to pick it up.")
     return 0
 
 
@@ -458,7 +458,7 @@ def cmd_remove(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="loom lora", description="LoRA catalogue management")
+    parser = argparse.ArgumentParser(prog="kiyora lora", description="LoRA catalogue management")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("search", help="search HF for adapters matching a base model")

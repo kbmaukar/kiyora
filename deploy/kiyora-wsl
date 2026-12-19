@@ -4,10 +4,10 @@ set -uo pipefail
 source "$HOME/.config/ai/env.sh"
 
 BIN="$AI_HOME/bin"
-# The repo copy (deploy/loom) is the source of truth; ~/.local/bin/loom is a
-# symlink to it. Resolve the link so LOOM_APP_DIR is the checkout root.
+# The repo copy (deploy/kiyora-wsl) is the source of truth; ~/.local/bin/kiyora-wsl is a
+# symlink to it. Resolve the link so KIYORA_APP_DIR is the checkout root.
 _self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
-APP_DIR="${LOOM_APP_DIR:-$(cd "$(dirname "$_self")/.." && pwd)}"
+APP_DIR="${KIYORA_APP_DIR:-${LOOM_APP_DIR:-$(cd "$(dirname "$_self")/.." && pwd)}}"
 if [ ! -f "$APP_DIR/app/main.py" ]; then
   APP_DIR="$HOME/projects/loom"
 fi
@@ -53,7 +53,7 @@ ui_running() {
 
 ui_open_browser() {
   local url="http://127.0.0.1:${PORT}"
-  if [ "${LOOM_NO_BROWSER:-}" = "1" ]; then
+  if [ "${KIYORA_NO_BROWSER:-${LOOM_NO_BROWSER:-}}" = "1" ]; then
     return 0
   fi
   if grep -qi microsoft /proc/version 2>/dev/null; then
@@ -88,7 +88,7 @@ ui_open_browser() {
 ui_start() {
   local open="${1:-}"
   if ui_running; then
-    echo "Loom is already running on port $PORT"
+    echo "Kiyora is already running on port $PORT"
     printf '%s\n' "$PORT" > "$PORT_FILE"
     if [ "$open" = "--open" ]; then ui_open_browser; fi
     return 0
@@ -98,7 +98,7 @@ ui_start() {
     sleep 0.5
   done
   if pgrep -f "[u]vicorn app.main:app" >/dev/null 2>&1; then
-    echo "Loom is already running on another port. Stop it first: loom stop" >&2
+    echo "Kiyora is already running on another port. Stop it first: kiyora-wsl stop" >&2
     return 1
   fi
   if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${PORT}$"; then
@@ -107,7 +107,7 @@ ui_start() {
       8080) hint=" (the prompt LLM)";;
       8188) hint=" (ComfyUI)";;
     esac
-    echo "Port $PORT is already in use${hint}. Pick another: loom start -p 7861" >&2
+    echo "Port $PORT is already in use${hint}. Pick another: kiyora-wsl start -p 7861" >&2
     return 1
   fi
   [ -x "$APP_DIR/.venv/bin/uvicorn" ] || {
@@ -115,7 +115,7 @@ ui_start() {
     return 1
   }
   [ -x "$BIN/ensure-models.sh" ] && "$BIN/ensure-models.sh"
-  echo "Starting Loom on port $PORT (log: $LOG)…"
+  echo "Starting Kiyora on port $PORT (log: $LOG)…"
   cd "$APP_DIR" || return 1
   KIYORA_HOST="$HOST" KIYORA_PORT="$PORT" \
     setsid nohup .venv/bin/uvicorn app.main:app --host "$HOST" --port "$PORT" \
@@ -124,7 +124,7 @@ ui_start() {
   for _ in $(seq 1 60); do
     ui_running && {
       printf '%s\n' "$PORT" > "$PORT_FILE"
-      echo "Loom: running  http://127.0.0.1:${PORT}"
+      echo "Kiyora: running  http://127.0.0.1:${PORT}"
       if [ "$open" = "--open" ]; then
         ui_open_browser
       fi
@@ -140,26 +140,26 @@ ui_start() {
 
 ui_stop() {
   if ! pkill -f "[u]vicorn app.main:app" 2>/dev/null; then
-    echo "Loom not running"
+    echo "Kiyora not running"
     rm -f "$PORT_FILE"
     return 0
   fi
   for _ in $(seq 1 40); do
     if ! ui_running && ! pgrep -f "[u]vicorn app.main:app" >/dev/null 2>&1; then
       rm -f "$PORT_FILE"
-      echo "Loom stopped"
+      echo "Kiyora stopped"
       return 0
     fi
     sleep 0.5
   done
   pkill -9 -f "[u]vicorn app.main:app" 2>/dev/null || true
   rm -f "$PORT_FILE"
-  echo "Loom stopped (forced)"
+  echo "Kiyora stopped (forced)"
 }
 
 services_start() {
   if ! ui_running; then
-    echo "Loom is not running. Start it first: loom start" >&2
+    echo "Kiyora is not running. Start it first: kiyora-wsl start" >&2
     return 1
   fi
   resp=$(curl -s -w '\n%{http_code}' -X POST "$STACK_URL" \
@@ -186,7 +186,7 @@ services_stop() {
     detail=$(printf '%s' "$resp" | sed '$d')
     if [ "$code" != "200" ]; then
       echo "Could not stop services (HTTP $code): $detail" >&2
-      echo "A job may be running. Finish or cancel it first, or run: loom services stop --force" >&2
+      echo "A job may be running. Finish or cancel it first, or run: kiyora-wsl services stop --force" >&2
       return 1
     fi
     echo "ComfyUI and LLM stopped"
@@ -201,7 +201,7 @@ free_memory() {
   for arg in "$@"; do
     case "$arg" in
       --llm) want_llm=1 ;;
-      *) echo "usage: loom free [--llm]" >&2; return 2 ;;
+      *) echo "usage: kiyora-wsl free [--llm]" >&2; return 2 ;;
     esac
   done
   python3 - "$want_llm" <<'PY'
@@ -214,7 +214,7 @@ import time
 import urllib.request
 
 want_llm = len(sys.argv) > 1 and sys.argv[1] == "1"
-url = os.environ.get("LOOM_COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
+url = os.environ.get("KIYORA_COMFY_URL") or os.environ.get("LOOM_COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 MB = 1024 * 1024
 
 
@@ -352,7 +352,7 @@ if llm_pids:
     if remaining:
         print(f"LLM: still running (pids {remaining}); stop it manually.", file=sys.stderr)
     else:
-        print(f"LLM: stopped {len(llm_pids)} process(es); 'loom llm' or the UI starts it again.")
+        print(f"LLM: stopped {len(llm_pids)} process(es); 'kiyora-wsl llm' or the UI starts it again.")
 
 if comfy_up:
     ram_after = ram_available()
@@ -406,12 +406,12 @@ PY
     else
       echo "LLM:        stopped"
     fi
-    echo "Stack:      unknown (start the UI with: loom start)"
+    echo "Stack:      unknown (start the UI with: kiyora-wsl start)"
   fi
   if ui_running; then
-    printf '%-11s %s\n' "Loom:" "running  http://127.0.0.1:${PORT}"
+    printf '%-11s %s\n' "Kiyora:" "running  http://127.0.0.1:${PORT}"
   else
-    printf '%-11s %s\n' "Loom:" "stopped"
+    printf '%-11s %s\n' "Kiyora:" "stopped"
   fi
 }
 
@@ -423,7 +423,7 @@ ask() {
     opencode_args=(--agent "$agent" --auto)
     shift
   fi
-  [ "$#" -gt 0 ] || { echo "usage: loom ask [--admin] \"question\"" >&2; exit 1; }
+  [ "$#" -gt 0 ] || { echo "usage: kiyora-wsl ask [--admin] \"question\"" >&2; exit 1; }
   cd "$APP_DIR" || exit 1
   oc="${KIYORA_OPENCODE_BIN:-${LOOM_OPENCODE_BIN:-}}"
   if [ -z "$oc" ]; then
@@ -448,7 +448,7 @@ case "$cmd" in
     while [ $# -gt 0 ]; do
       case "$1" in
         -p|--port)
-          [ -n "${2:-}" ] || { echo "loom: $1 requires a port" >&2; exit 2; }
+          [ -n "${2:-}" ] || { echo "kiyora-wsl: $1 requires a port" >&2; exit 2; }
           PORT="$2"
           shift 2
           ;;
@@ -463,10 +463,10 @@ case "$cmd" in
   start|stop|restart|status|up|down|services)
     resolve_ui_config || exit 1
     case "$PORT" in
-      ''|*[!0-9]*) echo "loom: invalid port '$PORT'" >&2; exit 2 ;;
+      ''|*[!0-9]*) echo "kiyora-wsl: invalid port '$PORT'" >&2; exit 2 ;;
     esac
     if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-      echo "loom: port must be between 1 and 65535" >&2
+      echo "kiyora-wsl: port must be between 1 and 65535" >&2
       exit 2
     fi
     STACK_URL="http://127.0.0.1:${PORT}/api/stack"
@@ -491,7 +491,7 @@ case "$cmd" in
       start) services_start ;;
       stop)  services_stop "${2:-}" ;;
       status) print_status ;;
-      *) echo "usage: loom services [start|stop [--force]|status]" >&2; exit 1 ;;
+      *) echo "usage: kiyora-wsl services [start|stop [--force]|status]" >&2; exit 1 ;;
     esac
     ;;
   comfy)        exec "$BIN/comfyui.sh" "$@" ;;
@@ -518,31 +518,31 @@ case "$cmd" in
     ;;
   help|-h|--help)
     cat <<'EOF'
-Usage: loom <command>
+Usage: kiyora-wsl <command>
 
-  loom start [-p PORT]  start Loom and open it in your browser (default: 7860;
-                        set LOOM_NO_BROWSER=1 to skip)
-  loom stop             stop Loom (keeps ComfyUI and the LLM running)
-  loom restart [-p PORT]  restart Loom, optionally on another port
-  loom status           readiness for ComfyUI, LLM and Loom
-  loom logs [ui|comfy|llm]  follow a log (default: Loom)
-  loom doctor           check GPU, RAM, disk, models and services
+  kiyora-wsl start [-p PORT]  start Kiyora and open it in your browser (default: 7860;
+                        set KIYORA_NO_BROWSER=1 to skip)
+  kiyora-wsl stop             stop Kiyora (keeps ComfyUI and the LLM running)
+  kiyora-wsl restart [-p PORT]  restart Kiyora, optionally on another port
+  kiyora-wsl status           readiness for ComfyUI, LLM and Kiyora
+  kiyora-wsl logs [ui|comfy|llm]  follow a log (default: Kiyora)
+  kiyora-wsl doctor           check GPU, RAM, disk, models and services
 
-  loom up [-p PORT]     start Loom, then ComfyUI + LLM in parallel
-  loom down [--force]   stop ComfyUI, LLM and Loom
-  loom services start   start ComfyUI + LLM, keep Loom running
-  loom services stop    stop ComfyUI + LLM, keep Loom running
-  loom free [--llm]     unload ComfyUI's cached models (+ stop the LLM)
+  kiyora-wsl up [-p PORT]     start Kiyora, then ComfyUI + LLM in parallel
+  kiyora-wsl down [--force]   stop ComfyUI, LLM and Kiyora
+  kiyora-wsl services start   start ComfyUI + LLM, keep Kiyora running
+  kiyora-wsl services stop    stop ComfyUI + LLM, keep Kiyora running
+  kiyora-wsl free [--llm]     unload ComfyUI's cached models (+ stop the LLM)
 
-  loom comfy            start ComfyUI on http://127.0.0.1:8188 (foreground)
-  loom llm              start standard Qwen3-8B on http://127.0.0.1:8080
-  loom test             run the SDXL end-to-end smoke test
-  loom models <pack>    download models: sdxl|flux2|flux3|qwen|wan|vace|llm|all
-  loom lora search|add|list|verify|remove|convert
-  loom kira list        list Kira workspace clones and their branches
-  loom kira land <ref>  fetch a Kira branch into this repo and show the diff
-  loom lumi ...         legacy alias for `loom kira ...`
-  loom ask [--admin] "…"  ask the in-app assistant from the terminal
+  kiyora-wsl comfy            start ComfyUI on http://127.0.0.1:8188 (foreground)
+  kiyora-wsl llm              start standard Qwen3-8B on http://127.0.0.1:8080
+  kiyora-wsl test             run the SDXL end-to-end smoke test
+  kiyora-wsl models <pack>    download models: sdxl|flux2|flux3|qwen|wan|vace|llm|all
+  kiyora-wsl lora search|add|list|verify|remove|convert
+  kiyora-wsl kira list        list Kira workspace clones and their branches
+  kiyora-wsl kira land <ref>  fetch a Kira branch into this repo and show the diff
+  kiyora-wsl lumi ...         legacy alias for `kiyora-wsl kira ...`
+  kiyora-wsl ask [--admin] "…"  ask the in-app assistant from the terminal
 
 The last port used is remembered, so status, stop and services use it.
 In the UI, the power toggle in the header starts/stops ComfyUI and the LLM
@@ -551,7 +551,7 @@ EOF
     ;;
   *)
     echo "Unknown command: $cmd" >&2
-    echo "Run 'loom help' for the command list." >&2
+    echo "Run 'kiyora-wsl help' for the command list." >&2
     exit 1
     ;;
 esac

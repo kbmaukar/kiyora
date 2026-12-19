@@ -906,6 +906,18 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_lora(args: argparse.Namespace) -> int:
+    from . import lora_cli
+
+    return int(lora_cli.main(args.rest))
+
+
+def _cmd_kira(args: argparse.Namespace) -> int:
+    from . import kira_cli
+
+    return int(kira_cli.main(args.rest))
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kiyora",
@@ -1001,6 +1013,14 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("question", nargs="+")
     ask.set_defaults(handler=_cmd_ask)
 
+    for name, text, handler in (
+        ("lora", "search, add, verify and convert LoRAs", _cmd_lora),
+        ("kira", "list and land Kira workspace clones", _cmd_kira),
+    ):
+        delegated = subcommands.add_parser(name, help=text, add_help=False)
+        delegated.add_argument("rest", nargs=argparse.REMAINDER)
+        delegated.set_defaults(handler=handler)
+
     mcp = subcommands.add_parser(
         "mcp", help="serve Kiyora to external agents over the Model Context Protocol",
     )
@@ -1011,7 +1031,14 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+_DELEGATED = {"lora": _cmd_lora, "kira": _cmd_kira}
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in _DELEGATED:
+        # These forward everything, including --help, to their own parsers.
+        return int(_DELEGATED[argv[0]](argparse.Namespace(rest=argv[1:])))
     args = _parser().parse_args(argv)
     try:
         return int(args.handler(args))

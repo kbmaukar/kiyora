@@ -1,4 +1,4 @@
-# Lumi map — Loom
+# Lumi map — Kiyora
 
 Kira is Kiyora's studio assistant: a creative director who also knows the
 machinery. Kiyora is the product; Kira is the assistant. The full voice rules live
@@ -25,22 +25,22 @@ fast index.
 | `app/backends.py` | backend registry: `backends.json`, Local/Paid routing, probes |
 | `app/workflows.py` | profile registry; `manifest.json` + `workflow.json` templating |
 | `app/presets.py` | quality / aspect / creativity → concrete params |
-| `app/loras.py`, `app/lora_cli.py` | LoRA catalogue, selection, graph insertion, `loom lora` |
+| `app/loras.py`, `app/lora_cli.py` | LoRA catalogue, selection, graph insertion, `kiyora lora` |
 | `app/media.py` | uploads, thumbnails, path safety |
-| `app/db.py` | SQLite schema and queries (`data/loom.db`) |
+| `app/db.py` | SQLite schema and queries (`data/kiyora.db`) |
 | `app/stack.py` | start/stop/status for ComfyUI + prompt LLM |
 | `app/sysmon.py` | nvidia-smi + `/proc/meminfo` snapshot |
 | `app/assistant_providers.py` | Inactive provider/capability contract, Qwen Local, OpenAI-compatible and OpenCode adapters |
 | `app/chat.py` | Kira identity, current OpenCode subprocess, streaming, modes, prompt rewrite |
 | `app/sandbox.py` | bubblewrap mount policy: staged Guide runtime, read-only Admin, workspace clones |
 | `app/actions.py` | per-turn tokens for Lumi's typed stack tools |
-| `app/kira_cli.py` | `loom kira list` / `loom kira land` workspace landing |
+| `app/kira_cli.py` | `kiyora kira list` / `kiyora kira land` workspace landing |
 | `app/mcp_server.py` | `kiyora mcp`: MCP server for external agents; thin client of the HTTP API, see `docs/mcp.md` |
 | `app/paid.py` | paid GPU budget ledger and NSFW gate |
 | `app/studio.py` | Studio projects, items, cast, templates, anchor resolution |
 | `app/studio_transfer.py` | Cross-project cast/pin/look import and zip bundles |
 | `app/exports.py` | Studio exports: contact sheet, zip, slideshow |
-| `app/config.py` | env-driven paths and settings (`LOOM_*`) |
+| `app/config.py` | env-driven paths and settings (`KIYORA_*`) |
 | `static/app.js` | core frontend logic (vanilla JS, no framework) |
 | `static/studio.js` | Studio view: collapsible Image/Video rail, board, brief, inspector |
 | `static/studio-region.js` | Studio rectangular area selector (`#studio-region-modal`) |
@@ -61,7 +61,7 @@ fast index.
   The session stitch, rename and clear actions take the same scope.
 - Docs/paths: `GET /api/docs` (README text + `paths`), `GET /outputs`
   (browser gallery), `GET /metrics` (detailed metrics), `POST /api/outputs/open`
-  and `POST /api/outputs/{job_id}/open` (reveal on the Loom machine).
+  and `POST /api/outputs/{job_id}/open` (reveal on the Kiyora machine).
 - Profiles/workflows: `GET /api/profiles`, `POST /api/profiles/reload`,
   `POST /api/profiles/{id}/resolve`.
 - Jobs: `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/{id}/events` (SSE),
@@ -80,13 +80,13 @@ fast index.
 - Inputs/prompts: `POST /api/uploads`, `POST /api/prompt/enhance` (`qwen3` or `lumi`),
   `POST /api/intake`.
 - Stack: `GET /api/stack`, `POST /api/stack` (`start|stop|restart|free`).
-- App: `POST /api/restart` (restart Loom on the same port; `force` interrupts
-  active jobs), `POST /api/stop` (stop Loom and show the stopped notice; `force`
+- App: `POST /api/restart` (restart Kiyora on the same port; `force` interrupts
+  active jobs), `POST /api/stop` (stop Kiyora and show the stopped notice; `force`
   interrupts active jobs).
 - Lumi: `GET /api/chat/status` (includes `sandbox` and job suggestions),
   `GET /api/chat/suggestions`, `POST /api/chat` (accepts
   `admin` and `workspace`), `POST /api/chat/action` (typed stack tools; token
-  in `X-Loom-Chat-Token`), `POST /api/chat/mode`, `GET /api/chat/models`,
+  in `X-Kiyora-Chat-Token`), `POST /api/chat/mode`, `GET /api/chat/models`,
   `POST /api/chat/cancel`.
 
 ## UI map (`templates/index.html`, `static/app.js`)
@@ -94,8 +94,8 @@ fast index.
 - Header: `#mode-switch` with `#mode-local` / `#mode-paid`, the
   `#btn-mode-setup` CTA, `#view-switch` with `#view-create-btn` /
   `#view-studio-btn`, `#btn-chat` and `#btn-docs` as icon buttons, the settings
-  gear (`#btn-settings`), the read-only `#loom-status` pill (`#loom-dot`,
-  `#loom-label`; Ready/Generating/Starting/Partial/Offline/Error; it names the
+  gear (`#btn-settings`), the read-only `#kiyora-status` pill (`#kiyora-dot`,
+  `#kiyora-label`; Ready/Generating/Starting/Partial/Offline/Error; it names the
   other scope when only that scope is busy), `#brand-home`.
   The active scope lives in `state.mode` and `?mode=local|paid`; Paid tints the
   mark, the mode chip and Generate gold. The view toggle follows `?view=` and
@@ -135,8 +135,8 @@ fast index.
   `#paid-backend-list` (per-backend dot, URL, NSFW/token flags and a **Test**
   button), `#paid-confirm`, and `#paid-ledger` (last five rows). Paths and
   intake moved to Docs. **Settings → Services** holds the inline
-  `#stack-toggle`, `#comfy-svc` and `#llm-svc` pills plus `#btn-restart-loom`
-  and red `#btn-stop-loom` on the service-status row (`#loom-stopped` is the
+  `#stack-toggle`, `#comfy-svc` and `#llm-svc` pills plus `#btn-restart-kiyora`
+  and red `#btn-stop-kiyora` on the service-status row (`#kiyora-stopped` is the
   full-page stopped notice); `#btn-free-memory` moved to the Metrics pane;
   `#enhance-engine`, `#default-enhance` and `#studio-notes` are in **Generation**.
 - Docs modal: `#docs-modal`, tabs `guide` (README) and `paths`; `#btn-docs` in the
@@ -189,7 +189,7 @@ views (`#view-create`, `#view-studio`), and `#settings-modal`,
 
 ### Deep links
 
-All are plain URLs on the Loom root; they open the matching panel or result on
+All are plain URLs on the Kiyora root; they open the matching panel or result on
 load and the address bar stays in sync as panels open:
 
 - `/?mode=paid` — switch the studio to the Paid scope (Local is the default).
@@ -214,7 +214,7 @@ Prefer these over describing a click path in answers.
   templates and recent projects; `data/chat/ui-state.json` live snapshot
   (browser open panel/tab, visible `elements`, and the open project under
   `studio`); `data/chat/screens/` images.
-- `data/logs/errors/` error artifacts; `data/loom.db` SQLite (WAL).
+- `data/logs/errors/` error artifacts; `data/kiyora.db` SQLite (WAL).
 
 ## Profiles
 
@@ -225,7 +225,7 @@ Image: `sdxl_fast` (SDXL Fast), `sdxl_photo` (SDXL Juggernaut),
 `wan_t2v_paid`, `wan_i2v_paid`, `wan_t2v_paid_fast`, `wan_i2v_paid_fast`,
 `vace_edit`. Utility:
 `remove_bg`, `upscale`. A profile is available only when every path in its
-`requires_models` exists under `LOOM_MODELS_DIR` (`/mnt/ai`). Paid profiles
+`requires_models` exists under `KIYORA_MODELS_DIR` (`/mnt/ai`). Paid profiles
 omit `requires_models` because the remote host owns its model files. The Paid
 Wan profiles run the A14B high/low-noise pair and split
 steps across two samplers, with `lora_base` listed for both models so the LoRA
@@ -250,11 +250,11 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
   `/api/studio/*` routes in `app/main.py`.
 - **Change Kira:** `app/chat.py`, `app/sandbox.py`, `app/actions.py`,
   `.opencode/agents/kira-*.md`, `.opencode/skills/<id>/SKILL.md`,
-  `.opencode/plugins/loom/`, `.opencode/opencode.json`, and this map.
-- **Change the stack tools:** `.opencode/plugins/loom/index.ts` (tool schemas)
+  `.opencode/plugins/kiyora/`, `.opencode/opencode.json`, and this map.
+- **Change the stack tools:** `.opencode/plugins/kiyora/index.ts` (tool schemas)
   and `POST /api/chat/action` in `app/main.py` (allowed ops and execution).
-- **Change landing:** `app/kira_cli.py` and the `loom kira` case in the
-  user-level `loom` script.
+- **Change landing:** `app/kira_cli.py` and the `kiyora kira` case in the
+  user-level `kiyora` script.
 - **Change Enhance:** `prompt_enhance_engine` in Settings, `kira-prompt` agent,
   `ChatManager.rewrite_prompt`, and `_enhance_with_qwen3` in `app/main.py`.
 - **Change UI behaviour:** `static/app.js` (`bind()` wires handlers) and
@@ -263,7 +263,7 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
 ## Invariants to respect
 
 - Single GPU job at a time (RTX 4060 8 GB). Never move models off `/mnt/ai`.
-- Restarting Loom kills in-flight jobs and marks them `interrupted`.
+- Restarting Kiyora kills in-flight jobs and marks them `interrupted`.
 - No build step and no frontend frameworks; keep JS/CSS vanilla.
 - `data/` is runtime state and is gitignored.
 - Secrets in `.env` are never revealed, even in Admin mode.
@@ -271,7 +271,7 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
   only its staged runtime and `data/chat/`; Admin sees the repo read-only;
   Workspace writes only its clone. Clones and staged runtimes live outside the
   repo. OpenCode's worktree/repo/snapshot/shell stores are masked.
-- Lumi's stack actions are typed tools (`loom_status`, `loom_doctor`,
-  operator-safe `loom_logs`, `loom_start`, `loom_free`, `loom_retry`); raw
+- Lumi's stack actions are typed tools (`kiyora_status`, `kiyora_doctor`,
+  operator-safe `kiyora_logs`, `kiyora_start`, `kiyora_free`, `kiyora_retry`); raw
   service logs remain available only through the host CLI, and `stop`/`restart` stay
   in Settings → Services.

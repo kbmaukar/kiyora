@@ -62,7 +62,7 @@ def test_studio_sheet_suspends_for_cast_and_compare():
     assert "openStudioNestedDialog($(\"#studio-cast-modal\"))" in studio_js
     assert 'openStudioNestedDialog($("#compare-modal"))' in compare_js
     assert ".modal.studio-nested-dialog" in css
-    assert ".loom-stopped { position: fixed; inset: 0; z-index: 90" in css
+    assert ".kiyora-stopped { position: fixed; inset: 0; z-index: 90" in css
 
 
 def test_stopped_takeover_suspends_studio_without_changing_create_compare():

@@ -164,7 +164,7 @@ const compareClose = element("btn-close-compare");
 compareDialog.children = [compareClose];
 compareClose.parentElement = compareDialog;
 allFocusables.push(compareTrigger, compareClose);
-const stoppedDialog = element("loom-stopped", ["hidden"]);
+const stoppedDialog = element("kiyora-stopped", ["hidden"]);
 
 const nodes = {
   "#studio-inspector": inspector,
@@ -176,7 +176,7 @@ const nodes = {
   "#studio-cast:not(.hidden) summary": null,
   "#studio-cast-modal": castDialog,
   "#compare-modal": compareDialog,
-  "#loom-stopped": stoppedDialog,
+  "#kiyora-stopped": stoppedDialog,
 };
 documentObject = {
   body: element("body"),

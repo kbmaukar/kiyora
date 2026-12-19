@@ -2214,9 +2214,6 @@ def _kiyora_restart_command() -> list[str] | None:
     return [sys.executable, "-m", "app.cli"]
 
 
-_loom_restart_command = _kiyora_restart_command
-
-
 def _managed_cli_endpoint(request: Request) -> tuple[list[str], str, int] | None:
     from . import cli
 
@@ -2274,7 +2271,7 @@ async def restart_app(request: Request, payload: dict | None = None):
     helper_log = config.LOG_DIR / "kiyora-helper.log"
     helper_log.parent.mkdir(parents=True, exist_ok=True)
     # The shell sleeps briefly so this response reaches the browser, then
-    # replaces itself with `loom restart`. start_new_session keeps the
+    # replaces itself with `kiyora restart`. start_new_session keeps the
     # restarter alive when this process is stopped.
     log_file = helper_log.open("ab")
     subprocess.Popen(
@@ -2543,14 +2540,14 @@ async def chat_cancel(data: ChatCancelRequest):
 @app.post("/api/chat/action")
 async def chat_action(
     data: ChatActionRequest,
-    x_loom_chat_token: str | None = Header(None),
+    x_kiyora_chat_token: str | None = Header(None),
 ):
     """Run one of Kira's typed stack actions.
 
     The tool plugin holds a per-turn token, so this is the only mutation path
     the assistant has. There is no free-form command or path in the request.
     """
-    context = actions.resolve(x_loom_chat_token or "")
+    context = actions.resolve(x_kiyora_chat_token or "")
     if context is None:
         raise HTTPException(401, "unknown or expired assistant action token")
     if not actions.allows(context, data.op):
@@ -2788,7 +2785,7 @@ def _last_error() -> dict | None:
 
 
 async def _diagnostics(stack_state: dict) -> dict:
-    """The same facts `loom status`, `loom doctor` and `loom logs` provide.
+    """The same facts `kiyora status`, `kiyora doctor` and `kiyora logs` provide.
 
     Gathered by the app, not a shell, so Guide can diagnose without a
     filesystem or a process. Timeouts stay short: this runs before every
@@ -6178,7 +6175,7 @@ async def _enhance_with_qwen3(prompt: str, style: str = "") -> dict:
             }
         return {"prompt": text, "engine": "qwen3"}
     except httpx.HTTPError as exc:
-        raise HTTPException(503, f"Prompt LLM unavailable: {exc}. Start it with 'loom llm'.") from exc
+        raise HTTPException(503, f"Prompt LLM unavailable: {exc}. Start it with 'kiyora up' or the LLM pill in Settings.") from exc
 
 
 @app.post("/api/prompt/enhance")
