@@ -13,9 +13,11 @@ import inspect
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import httpx
+from pydantic import TypeAdapter, validate_call
 
 from . import config
 
@@ -234,259 +236,349 @@ class AgentAPI:
 
 @dataclass(frozen=True)
 class AgentTool:
+    """One tool's immutable definition.
+
+    `run` takes the `AgentAPI` it should use as its first argument. The public
+    signature (and so the schema and validation) leaves that argument out, so the
+    same definition serves discovery, MCP and Kira without a live client.
+    """
+
     name: str
     description: str
-    func: Callable[..., Awaitable[Any]]
+    run: Callable[..., Awaitable[Any]]
     writes: bool
     kira: bool
 
+    @cached_property
+    def signature(self) -> inspect.Signature:
+        # Resolved once here: a host reading `__signature__` does not evaluate strings.
+        sig = inspect.signature(self.run, eval_str=True)
+        return sig.replace(parameters=list(sig.parameters.values())[1:])
 
-def build_tools(api: AgentAPI | None, settings: Settings) -> list[AgentTool]:
-    """Every tool, bound to one API client. Writing tools are left out in read-only mode.
+    @cached_property
+    def annotations(self) -> dict[str, Any]:
+        sig = self.signature
+        hints = {
+            name: p.annotation for name, p in sig.parameters.items()
+            if p.annotation is not inspect.Parameter.empty
+        }
+        return {**hints, "return": sig.return_annotation}
 
-    `kira` marks the tools offered to Kira; her stack tools already cover status.
+    def _public(self, func: Callable[..., Any]) -> Callable[..., Any]:
+        func.__signature__ = self.signature  # type: ignore[attr-defined]
+        func.__annotations__ = self.annotations
+        return func
+
+    @cached_property
+    def input_schema(self) -> dict[str, Any]:
+        return TypeAdapter(self._public(lambda: None)).json_schema()
+
+    @cached_property
+    def _validated(self) -> Callable[..., Awaitable[tuple[tuple[Any, ...], dict[str, Any]]]]:
+        async def arguments(*args: Any, **kwargs: Any) -> tuple[tuple[Any, ...], dict[str, Any]]:
+            return args, kwargs
+
+        return validate_call(self._public(arguments))
+
+    def bind(self, api: AgentAPI) -> Callable[..., Awaitable[Any]]:
+        """The tool as a plain async callable over one client, for a host that validates itself."""
+
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            return await self.run(api, *args, **kwargs)
+
+        call.__name__ = self.name
+        call.__doc__ = self.description
+        return self._public(call)
+
+    async def invoke(self, api: AgentAPI, arguments: dict[str, Any]) -> Any:
+        """Validate `arguments` (raises pydantic's ValidationError) and run the tool."""
+        args, kwargs = await self._validated(**arguments)
+        return await self.run(api, *args, **kwargs)
+
+
+_REGISTRY: dict[str, AgentTool] = {}
+
+
+def _tool(*, writes: bool = False, kira: bool = True):
+    """Register a module-level tool. `kira` marks the tools offered to Kira, whose
+    stack tools already cover status."""
+
+    def register(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        _REGISTRY[func.__name__] = AgentTool(
+            func.__name__, inspect.getdoc(func) or "", func, writes, kira,
+        )
+        return func
+
+    return register
+
+
+def tools(settings: Settings, *, kira: bool = False) -> list[AgentTool]:
+    """The tool definitions a host exposes; writing tools are left out in read-only mode."""
+    return [
+        t for t in _REGISTRY.values()
+        if not (t.writes and settings.read_only) and (t.kira or not kira)
+    ]
+
+
+def get_tool(name: str) -> AgentTool:
+    try:
+        return _REGISTRY[name]
+    except KeyError:
+        raise AgentToolError(f"Unknown tool: {name}") from None
+
+
+@_tool(kira=False)
+async def kiyora_status(api: AgentAPI) -> dict[str, Any]:
+    """Report whether Kiyora, ComfyUI and the prompt LLM are ready, and the queue depth."""
+    health = await api.call("GET", "/api/health")
+    metrics = await api.call("GET", "/api/metrics")
+    return {
+        "app": health.get("app"),
+        "version": health.get("version"),
+        "comfy": {k: (health.get("comfy") or {}).get(k) for k in ("state", "ok")},
+        "llm": {k: (health.get("llm") or {}).get(k) for k in ("state", "ok")},
+        "queued": metrics.get("queue_depth"),
+        "running": metrics.get("running"),
+        "paid_enabled_for_agents": api.settings.allow_paid,
+        "read_only": api.settings.read_only,
+    }
+
+
+@_tool()
+async def kiyora_list_profiles(
+    api: AgentAPI, kind: str | None = None, include_unavailable: bool = False,
+) -> dict[str, Any]:
+    """List workflow profiles (models) with their presets, fields and input limits.
+
+    kind filters by image, video or utility. Profiles whose models are missing are
+    hidden unless include_unavailable is true.
     """
-    tools: list[AgentTool] = []
+    data = await api.call("GET", "/api/profiles")
+    profiles = [slim_profile(p) for p in data.get("profiles", [])]
+    if api.settings.allow_paid:
+        paid = await api.call("GET", "/api/profiles", params={"mode": "paid"})
+        known = {p["id"] for p in profiles}
+        profiles += [
+            slim_profile(p) for p in paid.get("profiles", []) if p.get("id") not in known
+        ]
+    if kind:
+        profiles = [p for p in profiles if p["kind"] == kind]
+    if not include_unavailable:
+        profiles = [p for p in profiles if p["available"]]
+    return {"profiles": profiles}
 
-    def tool(*, writes: bool = False, kira: bool = True):
-        def register(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-            if not (writes and settings.read_only):
-                tools.append(AgentTool(
-                    func.__name__, inspect.getdoc(func) or "", func, writes, kira,
-                ))
-            return func
-        return register
 
-    @tool(kira=False)
-    async def kiyora_status() -> dict[str, Any]:
-        """Report whether Kiyora, ComfyUI and the prompt LLM are ready, and the queue depth."""
-        health = await api.call("GET", "/api/health")
-        metrics = await api.call("GET", "/api/metrics")
-        return {
-            "app": health.get("app"),
-            "version": health.get("version"),
-            "comfy": {k: (health.get("comfy") or {}).get(k) for k in ("state", "ok")},
-            "llm": {k: (health.get("llm") or {}).get(k) for k in ("state", "ok")},
-            "queued": metrics.get("queue_depth"),
-            "running": metrics.get("running"),
-            "paid_enabled_for_agents": settings.allow_paid,
-            "read_only": settings.read_only,
+@_tool()
+async def kiyora_list_jobs(
+    api: AgentAPI, status: str | None = None, limit: int = 20,
+) -> dict[str, Any]:
+    """List recent jobs, newest first. status may be queued, running, succeeded, failed or cancelled."""
+    params: dict[str, Any] = {"limit": min(max(limit, 1), 50)}
+    if status:
+        params["status"] = status
+    data = await api.call("GET", "/api/jobs", params=params)
+    return {
+        "total": data.get("total"),
+        "jobs": [slim_job(job, api.base) for job in data.get("jobs", [])],
+    }
+
+
+@_tool()
+async def kiyora_get_job(api: AgentAPI, job_id: str) -> dict[str, Any]:
+    """Get one job's status, progress, error and output paths."""
+    return slim_job(await api.job(job_id), api.base)
+
+
+@_tool()
+async def kiyora_wait_for_job(
+    api: AgentAPI, job_id: str, timeout_seconds: int = 120,
+) -> dict[str, Any]:
+    """Wait until a job finishes or the timeout (capped by the server) passes, then return its state."""
+    return slim_job(await api.wait(job_id, timeout_seconds), api.base)
+
+
+@_tool()
+async def kiyora_studio_templates(api: AgentAPI) -> dict[str, Any]:
+    """List Studio starter templates (id, name, media kind, item labels)."""
+    data = await api.call("GET", "/api/studio/templates")
+    return {"templates": [
+        {
+            "id": t.get("id"),
+            "name": t.get("name"),
+            "kind": t.get("kind"),
+            "description": t.get("description"),
+            "items": [i.get("label") for i in t.get("items") or []],
+            "draft_prompt": t.get("draft_prompt"),
         }
+        for t in data.get("templates", [])
+    ]}
 
-    @tool()
-    async def kiyora_list_profiles(
-        kind: str | None = None, include_unavailable: bool = False,
-    ) -> dict[str, Any]:
-        """List workflow profiles (models) with their presets, fields and input limits.
 
-        kind filters by image, video or utility. Profiles whose models are missing are
-        hidden unless include_unavailable is true.
-        """
-        data = await api.call("GET", "/api/profiles")
-        profiles = [slim_profile(p) for p in data.get("profiles", [])]
-        if settings.allow_paid:
-            paid = await api.call("GET", "/api/profiles", params={"mode": "paid"})
-            known = {p["id"] for p in profiles}
-            profiles += [
-                slim_profile(p) for p in paid.get("profiles", []) if p.get("id") not in known
-            ]
-        if kind:
-            profiles = [p for p in profiles if p["kind"] == kind]
-        if not include_unavailable:
-            profiles = [p for p in profiles if p["available"]]
-        return {"profiles": profiles}
+@_tool()
+async def kiyora_studio_list_projects(api: AgentAPI) -> dict[str, Any]:
+    """List Studio projects with their stage (draft, locked, producing) and media kind."""
+    data = await api.call("GET", "/api/studio/projects")
+    projects = data.get("projects", data) if isinstance(data, dict) else data
+    return {"projects": [
+        {key: p.get(key) for key in ("id", "name", "kind", "template", "stage", "updated_at")}
+        for p in projects
+    ]}
 
-    @tool()
-    async def kiyora_list_jobs(status: str | None = None, limit: int = 20) -> dict[str, Any]:
-        """List recent jobs, newest first. status may be queued, running, succeeded, failed or cancelled."""
-        params: dict[str, Any] = {"limit": min(max(limit, 1), 50)}
-        if status:
-            params["status"] = status
-        data = await api.call("GET", "/api/jobs", params=params)
-        return {
-            "total": data.get("total"),
-            "jobs": [slim_job(job, api.base) for job in data.get("jobs", [])],
-        }
 
-    @tool()
-    async def kiyora_get_job(job_id: str) -> dict[str, Any]:
-        """Get one job's status, progress, error and output paths."""
-        return slim_job(await api.job(job_id), api.base)
+@_tool()
+async def kiyora_studio_get_project(api: AgentAPI, project_id: str) -> dict[str, Any]:
+    """Get a Studio project: locked direction, settings, board items and their takes."""
+    return slim_project(await api.call("GET", f"/api/studio/projects/{project_id}"), api.base)
 
-    @tool()
-    async def kiyora_wait_for_job(job_id: str, timeout_seconds: int = 120) -> dict[str, Any]:
-        """Wait until a job finishes or the timeout (capped by the server) passes, then return its state."""
-        return slim_job(await api.wait(job_id, timeout_seconds), api.base)
 
-    @tool()
-    async def kiyora_studio_templates() -> dict[str, Any]:
-        """List Studio starter templates (id, name, media kind, item labels)."""
-        data = await api.call("GET", "/api/studio/templates")
-        return {"templates": [
-            {
-                "id": t.get("id"),
-                "name": t.get("name"),
-                "kind": t.get("kind"),
-                "description": t.get("description"),
-                "items": [i.get("label") for i in t.get("items") or []],
-                "draft_prompt": t.get("draft_prompt"),
-            }
-            for t in data.get("templates", [])
-        ]}
+@_tool(writes=True)
+async def kiyora_generate(
+    api: AgentAPI,
+    profile: str,
+    prompt: str,
+    negative: str = "",
+    presets: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    input_ids: list[str] | None = None,
+    wait_seconds: int = 0,
+) -> dict[str, Any]:
+    """Queue one generation job.
 
-    @tool()
-    async def kiyora_studio_list_projects() -> dict[str, Any]:
-        """List Studio projects with their stage (draft, locked, producing) and media kind."""
-        data = await api.call("GET", "/api/studio/projects")
-        projects = data.get("projects", data) if isinstance(data, dict) else data
-        return {"projects": [
-            {key: p.get(key) for key in ("id", "name", "kind", "template", "stage", "updated_at")}
-            for p in projects
-        ]}
+    presets picks values from the profile's preset axes (for example
+    {"quality": "draft", "aspect": "16:9"}); params sets profile fields such as seed.
+    input_ids are upload ids for edit profiles (see kiyora_use_output_as_input).
+    With wait_seconds > 0 the call waits that long for the result (capped by the server).
+    """
+    await api.require_local(profile)
+    await api.require_capacity()
+    job = await api.call("POST", "/api/jobs", json={
+        "profile": profile,
+        "prompt": prompt,
+        "negative": negative,
+        "presets": presets or {},
+        "params": params or {},
+        "inputs": input_ids or [],
+        "input_id": (input_ids or [None])[0],
+        "source": api.settings.source,
+    })
+    return await api.finish(job, wait_seconds)
 
-    @tool()
-    async def kiyora_studio_get_project(project_id: str) -> dict[str, Any]:
-        """Get a Studio project: locked direction, settings, board items and their takes."""
-        return slim_project(
-            await api.call("GET", f"/api/studio/projects/{project_id}"), api.base,
-        )
 
-    @tool(writes=True)
-    async def kiyora_generate(
-        profile: str,
-        prompt: str,
-        negative: str = "",
-        presets: dict[str, str] | None = None,
-        params: dict[str, Any] | None = None,
-        input_ids: list[str] | None = None,
-        wait_seconds: int = 0,
-    ) -> dict[str, Any]:
-        """Queue one generation job.
+@_tool(writes=True)
+async def kiyora_revise_job(
+    api: AgentAPI, job_id: str, revision: str, profile: str | None = None, wait_seconds: int = 0,
+) -> dict[str, Any]:
+    """Use a finished output as the reference and apply a text revision to it."""
+    await api.require_local(profile)
+    await api.require_capacity()
+    payload: dict[str, Any] = {"revision": revision}
+    if profile:
+        payload["profile"] = profile
+    job = await api.call("POST", f"/api/jobs/{job_id}/revise", json=payload)
+    return await api.finish(job, wait_seconds)
 
-        presets picks values from the profile's preset axes (for example
-        {"quality": "draft", "aspect": "16:9"}); params sets profile fields such as seed.
-        input_ids are upload ids for edit profiles (see kiyora_use_output_as_input).
-        With wait_seconds > 0 the call waits that long for the result (capped by the server).
-        """
-        await api.require_local(profile)
-        await api.require_capacity()
-        job = await api.call("POST", "/api/jobs", json={
-            "profile": profile,
-            "prompt": prompt,
-            "negative": negative,
-            "presets": presets or {},
-            "params": params or {},
-            "inputs": input_ids or [],
-            "input_id": (input_ids or [None])[0],
-            "source": settings.source,
-        })
-        return await api.finish(job, wait_seconds)
 
-    @tool(writes=True)
-    async def kiyora_revise_job(
-        job_id: str, revision: str, profile: str | None = None, wait_seconds: int = 0,
-    ) -> dict[str, Any]:
-        """Use a finished output as the reference and apply a text revision to it."""
-        await api.require_local(profile)
-        await api.require_capacity()
-        payload: dict[str, Any] = {"revision": revision}
-        if profile:
-            payload["profile"] = profile
-        job = await api.call("POST", f"/api/jobs/{job_id}/revise", json=payload)
-        return await api.finish(job, wait_seconds)
+@_tool(writes=True)
+async def kiyora_use_output_as_input(api: AgentAPI, job_id: str) -> dict[str, Any]:
+    """Register a job's first output as a reference upload and return its id for input_ids."""
+    upload = await api.call("POST", f"/api/jobs/{job_id}/use-as-input")
+    return {key: upload.get(key) for key in ("id", "kind", "original_name")}
 
-    @tool(writes=True)
-    async def kiyora_use_output_as_input(job_id: str) -> dict[str, Any]:
-        """Register a job's first output as a reference upload and return its id for input_ids."""
-        upload = await api.call("POST", f"/api/jobs/{job_id}/use-as-input")
-        return {key: upload.get(key) for key in ("id", "kind", "original_name")}
 
-    @tool(writes=True)
-    async def kiyora_cancel_job(job_id: str) -> dict[str, Any]:
-        """Cancel a queued or running job."""
-        return slim_job(await api.call("POST", f"/api/jobs/{job_id}/cancel"), api.base)
+@_tool(writes=True)
+async def kiyora_cancel_job(api: AgentAPI, job_id: str) -> dict[str, Any]:
+    """Cancel a queued or running job."""
+    return slim_job(await api.call("POST", f"/api/jobs/{job_id}/cancel"), api.base)
 
-    @tool(writes=True)
-    async def kiyora_studio_create_project(
-        name: str, template: str = "single", settings_override: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Create a Studio project from a template (see kiyora_studio_templates)."""
-        project = await api.call("POST", "/api/studio/projects", json={
-            "name": name, "template": template, "settings": settings_override or {},
-        })
-        return slim_project(project, api.base)
 
-    @tool(writes=True)
-    async def kiyora_studio_add_items(
-        project_id: str, items: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        """Add board items. Each item is an object like {"label": "Front", "prompt": "..."}."""
-        project = await api.call(
-            "POST", f"/api/studio/projects/{project_id}/items", json={"items": items},
-        )
-        return slim_project(project, api.base)
+@_tool(writes=True)
+async def kiyora_studio_create_project(
+    api: AgentAPI, name: str, template: str = "single",
+    settings_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create a Studio project from a template (see kiyora_studio_templates)."""
+    project = await api.call("POST", "/api/studio/projects", json={
+        "name": name, "template": template, "settings": settings_override or {},
+    })
+    return slim_project(project, api.base)
 
-    async def _require_project_local(project_id: str, *extra: str | None) -> None:
-        if settings.allow_paid:
-            return
-        project = await api.call("GET", f"/api/studio/projects/{project_id}")
-        project_settings = project.get("settings") or {}
-        await api.require_local(
-            *extra,
-            *(project_settings.get(k) for k in ("draft_profile", "produce_profile", "animate_profile")),
-        )
 
-    @tool(writes=True)
-    async def kiyora_studio_draft(
-        project_id: str, prompt: str, count: int = 4, profile: str | None = None,
-        wait_seconds: int = 0,
-    ) -> dict[str, Any]:
-        """Draft cheap takes (1-8, random seeds) of a prompt so a direction can be chosen."""
-        count = min(max(count, 1), 8)
-        await _require_project_local(project_id, profile)
-        await api.require_capacity(count)
-        data = await api.call("POST", f"/api/studio/projects/{project_id}/draft", json={
-            "prompt": prompt, "count": count, "profile": profile,
-        })
-        jobs = [await api.finish(job, wait_seconds) for job in data.get("jobs", [])]
-        return {"item_id": (data.get("item") or {}).get("id"), "takes": jobs}
+@_tool(writes=True)
+async def kiyora_studio_add_items(
+    api: AgentAPI, project_id: str, items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Add board items. Each item is an object like {"label": "Front", "prompt": "..."}."""
+    project = await api.call(
+        "POST", f"/api/studio/projects/{project_id}/items", json={"items": items},
+    )
+    return slim_project(project, api.base)
 
-    @tool(writes=True)
-    async def kiyora_studio_lock(
-        project_id: str, job_id: str, continue_from: str | None = None,
-    ) -> dict[str, Any]:
-        """Lock a finished take as the project's direction. continue_from is edit, seed or animate."""
-        project = await api.call("POST", f"/api/studio/projects/{project_id}/lock", json={
-            "job_id": job_id, "continue_from": continue_from,
-        })
-        return slim_project(project, api.base)
 
-    @tool(writes=True)
-    async def kiyora_studio_generate_item(
-        project_id: str, item_id: str, prompt_revision: str = "",
-        params: dict[str, Any] | None = None, wait_seconds: int = 0,
-    ) -> dict[str, Any]:
-        """Produce a take for a board item from the locked direction.
+async def _require_project_local(api: AgentAPI, project_id: str, *extra: str | None) -> None:
+    if api.settings.allow_paid:
+        return
+    project = await api.call("GET", f"/api/studio/projects/{project_id}")
+    project_settings = project.get("settings") or {}
+    await api.require_local(
+        *extra,
+        *(project_settings.get(k) for k in ("draft_profile", "produce_profile", "animate_profile")),
+    )
 
-        prompt_revision adds extra direction to the item's prompt; params overrides item params.
-        """
-        await _require_project_local(project_id)
-        await api.require_capacity()
-        payload: dict[str, Any] = {"params": params or {}}
-        if prompt_revision.strip():
-            payload["revision"] = prompt_revision.strip()
-        job = await api.call(
-            "POST", f"/api/studio/projects/{project_id}/items/{item_id}/generate", json=payload,
-        )
-        return await api.finish(job, wait_seconds)
 
-    @tool(writes=True)
-    async def kiyora_studio_accept(project_id: str, item_id: str, job_id: str) -> dict[str, Any]:
-        """Accept a finished take as the item's chosen result; it becomes the continuity reference."""
-        project = await api.call(
-            "POST", f"/api/studio/projects/{project_id}/items/{item_id}/accept",
-            json={"job_id": job_id},
-        )
-        return slim_project(project, api.base)
+@_tool(writes=True)
+async def kiyora_studio_draft(
+    api: AgentAPI, project_id: str, prompt: str, count: int = 4, profile: str | None = None,
+    wait_seconds: int = 0,
+) -> dict[str, Any]:
+    """Draft cheap takes (1-8, random seeds) of a prompt so a direction can be chosen."""
+    count = min(max(count, 1), 8)
+    await _require_project_local(api, project_id, profile)
+    await api.require_capacity(count)
+    data = await api.call("POST", f"/api/studio/projects/{project_id}/draft", json={
+        "prompt": prompt, "count": count, "profile": profile,
+    })
+    jobs = [await api.finish(job, wait_seconds) for job in data.get("jobs", [])]
+    return {"item_id": (data.get("item") or {}).get("id"), "takes": jobs}
 
-    return tools
+
+@_tool(writes=True)
+async def kiyora_studio_lock(
+    api: AgentAPI, project_id: str, job_id: str, continue_from: str | None = None,
+) -> dict[str, Any]:
+    """Lock a finished take as the project's direction. continue_from is edit, seed or animate."""
+    project = await api.call("POST", f"/api/studio/projects/{project_id}/lock", json={
+        "job_id": job_id, "continue_from": continue_from,
+    })
+    return slim_project(project, api.base)
+
+
+@_tool(writes=True)
+async def kiyora_studio_generate_item(
+    api: AgentAPI, project_id: str, item_id: str, prompt_revision: str = "",
+    params: dict[str, Any] | None = None, wait_seconds: int = 0,
+) -> dict[str, Any]:
+    """Produce a take for a board item from the locked direction.
+
+    prompt_revision adds extra direction to the item's prompt; params overrides item params.
+    """
+    await _require_project_local(api, project_id)
+    await api.require_capacity()
+    payload: dict[str, Any] = {"params": params or {}}
+    if prompt_revision.strip():
+        payload["revision"] = prompt_revision.strip()
+    job = await api.call(
+        "POST", f"/api/studio/projects/{project_id}/items/{item_id}/generate", json=payload,
+    )
+    return await api.finish(job, wait_seconds)
+
+
+@_tool(writes=True)
+async def kiyora_studio_accept(
+    api: AgentAPI, project_id: str, item_id: str, job_id: str,
+) -> dict[str, Any]:
+    """Accept a finished take as the item's chosen result; it becomes the continuity reference."""
+    project = await api.call(
+        "POST", f"/api/studio/projects/{project_id}/items/{item_id}/accept",
+        json={"job_id": job_id},
+    )
+    return slim_project(project, api.base)

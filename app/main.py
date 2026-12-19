@@ -41,7 +41,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import TypeAdapter, ValidationError, validate_call
+from pydantic import ValidationError
 
 from . import (
     actions,
@@ -2553,9 +2553,8 @@ async def _run_agent_tool(name: str, args: dict) -> dict:
         timeout=httpx.Timeout(30.0),
     ) as http:
         api = agent_tools.AgentAPI(settings, http)
-        tool = next(t for t in agent_tools.build_tools(api, settings) if t.name == name)
         try:
-            return await validate_call(tool.func)(**args)
+            return await agent_tools.get_tool(name).invoke(api, args)
         except ValidationError as exc:
             raise HTTPException(422, f"invalid arguments for {name}: {exc.errors()[0]['msg']}") from exc
         except agent_tools.AgentToolError as exc:
@@ -2572,10 +2571,9 @@ async def chat_action_tools(x_kiyora_chat_token: str | None = Header(None)):
         {
             "name": tool.name,
             "description": tool.description,
-            "input_schema": TypeAdapter(tool.func).json_schema(),
+            "input_schema": tool.input_schema,
         }
-        for tool in agent_tools.build_tools(None, settings)
-        if tool.kira
+        for tool in agent_tools.tools(settings, kira=True)
     ]}
 
 

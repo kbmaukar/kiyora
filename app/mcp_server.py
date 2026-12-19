@@ -21,7 +21,7 @@ from .agent_tools import (
     AgentAPI,
     AgentToolError,
     Settings,
-    build_tools,
+    tools,
 )
 
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -104,9 +104,9 @@ def build_server(
                 raise ToolError(str(exc)) from exc
         return call
 
-    for tool in build_tools(api, settings):
+    for tool in tools(settings):
         server.add_tool(
-            translated(tool.func),
+            translated(tool.bind(api)),
             name=tool.name,
             description=tool.description,
             annotations=ToolAnnotations(

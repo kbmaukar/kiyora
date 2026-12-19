@@ -28,7 +28,7 @@ KIRA_TOOL_SETTINGS = agent_tools.Settings(
     link_base="",
 )
 AGENT_OPS = frozenset(
-    tool.name for tool in agent_tools.build_tools(None, KIRA_TOOL_SETTINGS) if tool.kira
+    tool.name for tool in agent_tools.tools(KIRA_TOOL_SETTINGS, kira=True)
 )
 TOKEN_TTL_S = 2 * 60 * 60
 
