@@ -22,7 +22,6 @@ CRITICAL = frozenset({"test_api"})
     ("pyproject.toml", "packaging"),
     ("requirements-mcp.lock", "packaging"),
     ("static/app.js", "packaging"),
-    ("static/studio.js", "packaging"),
     ("templates/index.html", "packaging"),
     ("workflows/x/workflow.json", "packaging"),
     ("studio/templates/series.json", "packaging"),
@@ -46,6 +45,9 @@ def test_each_area_triggers_operations_and_names_itself(path, area):
 @pytest.mark.parametrize("path", [
     "app/agent_tools.py",
     "app/studio_transfer.py",
+    "static/studio.js",
+    "static/app.css",
+    "templates/other.html",
     "README.md",
     "tests/test_api.py",
     "tests/fake_kiyora.py",

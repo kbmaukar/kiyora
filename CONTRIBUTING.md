@@ -22,8 +22,9 @@ and setup scripts, the installed wheel, model handling, overlays, runtime
 supervision). It runs for any change that one of the named areas in
 `scripts/ci_applicability.py` covers, including unlisted paths, and the CI log prints
 which area and path asked for it. Only root docs and a few leaf app modules that
-critical tests cover directly skip it. Frontend assets are not exempt: the
-installed-wheel smoke serves them. Run it on demand from the Actions tab
+critical tests cover directly skip it, as does frontend work other than
+`static/app.js` and `templates/index.html`, which the installed-wheel smoke serves
+(Validate runs the syntax check and the UI harness). Run it on demand from the Actions tab
 (`run_operations`) or locally with `pytest -m "not critical"`. Budgets: a job is
 capped at 5 minutes and a test step at 2.
 

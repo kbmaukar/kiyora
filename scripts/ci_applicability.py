@@ -24,7 +24,8 @@ AREAS: dict[str, tuple[str, ...]] = {
     "installer and launcher": ("deploy/", "install.sh", "run.sh"),
     "packaging (inputs of the wheel and its lock files)": (
         "pyproject.toml", "requirements-dev.lock", "requirements-mcp.lock",
-        "static/", "templates/", "workflows/", "studio/", ".opencode/", "loras/", "models/",
+        "static/app.js", "templates/index.html",  # the installed-wheel smoke serves these
+        "workflows/", "studio/", ".opencode/", "loras/", "models/",
     ),
     "docs the suites read": ("docs/",),
     "CI and test plumbing": (
@@ -39,8 +40,10 @@ FAST_ONLY_FILES = frozenset({
     "README.md", "CONTRIBUTING.md", "AGENTS.md", "BRANDS.md", "LICENSE", "NOTICE",
     "tests/fake_kiyora.py",
 })
+# The rest of the frontend is checked in Validate (syntax, harness, markup tests).
+FAST_ONLY_PREFIXES = ("static/", "templates/")
 # Leaf app modules the critical tests cover directly. Anything else may be read by an
-# Operations suite, including all of static/, templates/ and docs/.
+# Operations suite, including docs/.
 FAST_ONLY_MODULES = frozenset({
     "actions", "agent_tools", "mcp_server", "recipes", "studio_transfer", "webhooks",
 })
@@ -69,6 +72,8 @@ def reason_for(path: str, critical: frozenset[str]) -> str | None:
     for area, prefixes in AREAS.items():
         if path.startswith(prefixes):
             return area
+    if path.startswith(FAST_ONLY_PREFIXES):
+        return None
     return UNLISTED_AREA
 
 
