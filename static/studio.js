@@ -1,6 +1,7 @@
 /* Studio view — projects, draft → lock → produce. Vanilla JS, no build step. */
 const STUDIO = {
   projects: [],
+  labelEdit: null,
   templates: [],
   project: null,
   selectedItemId: null,
@@ -1294,6 +1295,7 @@ function renderStudioBoard() {
   const board = $("#studio-board");
   board.innerHTML = "";
   const project = STUDIO.project;
+  detachStudioLabelEditor();
   const layout = project?.template_meta?.layout || "grid";
   for (const name of ["strip", "shots"]) {
     board.classList.toggle(`layout-${name}`, layout === name);
@@ -1347,6 +1349,11 @@ function renderStudioBoard() {
     const label = document.createElement("span");
     label.className = "studio-card-label";
     label.textContent = item.label || item.prompt || "Untitled item";
+    label.title = "Click to rename";
+    label.addEventListener("click", (event) => {
+      event.stopPropagation();
+      beginStudioLabelEdit(item.id);
+    });
     const meta = document.createElement("span");
     meta.className = "studio-card-meta tiny muted";
     const takes = (item.jobs || []).length;
@@ -1372,6 +1379,97 @@ function renderStudioBoard() {
     `<span class="studio-card-meta tiny muted">${canAdd ? (edit ? "Each becomes an item" : "New board item") : "Lock a direction first"}</span>`;
   add.addEventListener("click", edit ? openStudioEditPanel : addStudioItem);
   board.appendChild(add);
+  mountStudioLabelEditor();
+}
+
+// In-place rename of a board card's label. The card is a <button>, so the input is
+// an overlay on the board rather than a child of the card.
+function detachStudioLabelEditor() {
+  if (STUDIO.labelEdit) STUDIO.labelEdit.input = null;
+}
+
+function beginStudioLabelEdit(itemId) {
+  const item = (STUDIO.project?.items || []).find((entry) => entry.id === itemId);
+  if (!item) return;
+  const original = item.label || "";
+  STUDIO.labelEdit = { itemId, original, value: original, input: null };
+  if (STUDIO.selectedItemId !== itemId) {
+    STUDIO.selectedItemId = itemId;
+    updateUrl({ item: itemId });
+    renderStudio();
+  } else {
+    mountStudioLabelEditor();
+  }
+}
+
+function mountStudioLabelEditor() {
+  const edit = STUDIO.labelEdit;
+  if (!edit) return;
+  const board = $("#studio-board");
+  const card = board.querySelector(
+    `.studio-card[data-studio-item-id="${CSS.escape(edit.itemId)}"]`,
+  );
+  const label = card?.querySelector(".studio-card-label");
+  if (!label) {
+    STUDIO.labelEdit = null;
+    return;
+  }
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "studio-label-edit";
+  input.maxLength = 80;
+  input.value = edit.value;
+  input.setAttribute("aria-label", "Item label");
+  input.style.left = `${card.offsetLeft + 4}px`;
+  input.style.top = `${card.offsetTop + label.offsetTop}px`;
+  input.style.width = `${card.offsetWidth - 8}px`;
+  input.addEventListener("input", () => { edit.value = input.value; });
+  input.addEventListener("click", (event) => event.stopPropagation());
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitStudioLabelEdit(input);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      cancelStudioLabelEdit(input);
+    }
+  });
+  input.addEventListener("blur", () => commitStudioLabelEdit(input));
+  edit.input = input;
+  board.appendChild(input);
+  input.focus();
+  input.select();
+}
+
+function cancelStudioLabelEdit(input) {
+  if (STUDIO.labelEdit?.input !== input) return;
+  STUDIO.labelEdit = null;
+  input.remove();
+  const card = $("#studio-board")?.querySelector(".studio-card.active");
+  card?.focus();
+}
+
+async function commitStudioLabelEdit(input) {
+  const edit = STUDIO.labelEdit;
+  if (!edit || edit.input !== input) return;
+  STUDIO.labelEdit = null;
+  input.remove();
+  const label = input.value.trim();
+  if (!label || label === edit.original || !STUDIO.project) return;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(edit.itemId),
+      { method: "POST", json: { label } },
+    );
+    const field = $("#studio-item-label");
+    if (field && STUDIO.selectedItemId === edit.itemId && field.value === edit.original) {
+      field.value = label;
+    }
+    await refreshStudioProject({ quiet: true });
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 function renderStudioInspector({ preserveEditor = false } = {}) {

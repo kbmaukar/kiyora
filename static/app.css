@@ -1990,6 +1990,7 @@ body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
 .studio-draft-controls .field { margin: 0; }
 .studio-draft-controls input[type="number"] { width: 72px; }
 .studio-board {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
   gap: 8px;
@@ -2088,6 +2089,17 @@ body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.studio-card:not(.studio-card-add) .studio-card-label { cursor: text; }
+.studio-card:not(.studio-card-add) .studio-card-label:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+.studio-label-edit {
+  position: absolute;
+  z-index: 2;
+  min-height: 22px;
+  height: 22px;
+  margin-top: 2px;
+  padding: 0 6px;
+  font-weight: 500;
 }
 .studio-card-meta {
   display: block;
