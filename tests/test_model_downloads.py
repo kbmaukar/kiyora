@@ -2571,9 +2571,8 @@ def test_retry_rejects_replaced_acquired_regular_file(tmp_path):
         / "checkpoint"
         / "model.safetensors.part"
     )
-    partial.unlink()
     replacement = b"foreign-regular-file"
-    partial.write_bytes(replacement)
+    _replace_file(partial, replacement)
 
     with pytest.raises(ModelDownloadError, match="replaced"):
         manager.retry("retry-replaced")
