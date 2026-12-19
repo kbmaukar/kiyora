@@ -195,6 +195,9 @@ let recoveryDeferred = false;
 let resolveRecovery;
 let cancelDeferred = false;
 let resolveCancel;
+let editDeferred = false;
+let resolveEdit;
+let resolveBundle;
 const fetch = async (url, options = {}) => {
   requests.push({ url, options });
   if (url === "/api/workflows/import") {
@@ -313,6 +316,24 @@ const fetch = async (url, options = {}) => {
     }
     return response;
   }
+  if (url.endsWith("/api/studio/projects/edit-a/batch-edit")) {
+    const response = jsonResponse({ items: [{ id: "edit-item" }], jobs: [], project: {} });
+    if (editDeferred) {
+      return new Promise((resolve) => {
+        resolveEdit = () => resolve(response);
+      });
+    }
+    return response;
+  }
+  if (url.endsWith("/api/studio/projects/proj-a/import-bundle")) {
+    const response = jsonResponse({
+      counts: { assets: 1, pins: 0, look: 0, skipped: 0 },
+      project: { id: "proj-a", items: [] },
+    });
+    return new Promise((resolve) => {
+      resolveBundle = () => resolve(response);
+    });
+  }
   if (url === "/api/jobs/deep-recovery") {
     return jsonResponse({
       id: "deep-recovery",
@@ -335,7 +356,7 @@ const context = {
   AbortController,
   EventSource,
   Headers,
-  TextDecoder,
+  FormData,
   URL,
   URLSearchParams,
   clearInterval() {},
@@ -395,6 +416,10 @@ globalThis.t018UiHarness = {
   batchStudioItems,
   renderStudioBatchProgress,
   syncStudioBatchControls,
+  submitStudioBatchEdit,
+  importStudioBundle,
+  studioEditSources,
+  setStudioEditSources,
 };`,
   context,
   { filename: appPath },
@@ -685,6 +710,44 @@ async function main() {
     bySelector("#studio-batch-progress").classList.contains("hidden"),
     true,
   );
+
+  // A batch edit finishing for project A must not clear what is staged for B.
+  const staged = (id) => ({ id, name: id, url: `/media/inputs/${id}` });
+  harness.STUDIO.project = { id: "edit-a", settings: { workflow: "edit" }, items: [] };
+  harness.setStudioEditSources("edit-a", [staged("src-a")]);
+  bySelector("#studio-edit-prompt").value = "cooler tones";
+  editDeferred = true;
+  const delayedEdit = harness.submitStudioBatchEdit(false);
+  while (!resolveEdit) await new Promise((resolve) => setImmediate(resolve));
+  harness.STUDIO.project = { id: "edit-b", settings: { workflow: "edit" }, items: [] };
+  harness.setStudioEditSources("edit-b", [staged("src-b")]);
+  resolveEdit();
+  await delayedEdit;
+  editDeferred = false;
+  assert.deepEqual(harness.studioEditSources("edit-b").map((entry) => entry.id), ["src-b"]);
+  assert.equal(harness.studioEditSources("edit-a").length, 0);
+  assert.equal(harness.STUDIO.project.id, "edit-b");
+
+  // A bundle import finishing for A must not swap the open project or close B's dialog.
+  const dialogA = Symbol("dialog-a");
+  harness.STUDIO.project = { id: "proj-a", items: [] };
+  harness.STUDIO.transfer = {
+    dialog: dialogA, projectId: "proj-a", source: null, detail: null, request: null,
+  };
+  bySelector("#studio-transfer-bundle-look").checked = false;
+  const delayedBundle = harness.importStudioBundle({ name: "a.zip" });
+  while (!resolveBundle) await new Promise((resolve) => setImmediate(resolve));
+  const dialogB = Symbol("dialog-b");
+  harness.STUDIO.project = { id: "proj-b", items: [] };
+  harness.STUDIO.transfer = {
+    dialog: dialogB, projectId: "proj-b", source: null, detail: null, request: null,
+  };
+  resolveBundle();
+  await delayedBundle;
+  resolveBundle = null;
+  assert.equal(harness.STUDIO.project.id, "proj-b");
+  assert.equal(harness.STUDIO.transfer.dialog, dialogB);
+  assert.equal(harness.STUDIO.transfer.projectId, "proj-b");
 
   harness.state.currentJob = {
     ...retryable,

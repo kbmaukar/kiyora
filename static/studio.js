@@ -22,9 +22,9 @@ const STUDIO = {
   batchJobs: new Map(),
   batchRequests: new Map(),
   projectRequest: 0,
-  editSources: [],
+  editSources: new Map(),
   editProjectId: null,
-  transfer: { source: null, detail: null },
+  transfer: { projectId: null, source: null, detail: null, request: null },
 };
 window.STUDIO = STUDIO;
 
@@ -818,7 +818,6 @@ function renderStudio({ preserveEditor = false } = {}) {
   $("#studio-batch-toggle-label").textContent = edit ? "Add images" : "Batch add";
   if (edit && STUDIO.editProjectId !== project.id) {
     STUDIO.editProjectId = project.id;
-    STUDIO.editSources = [];
     $("#studio-edit-batch").open = !(project.items || []).length;
   }
   renderStudioEditPanel();
@@ -2813,6 +2812,17 @@ function openStudioEditPanel() {
   $("#studio-edit-file").click();
 }
 
+function studioEditSources(projectId = STUDIO.project?.id) {
+  return STUDIO.editSources.get(projectId) || [];
+}
+
+// Staged sources belong to the project they were uploaded for, so a response for
+// one project never touches another's.
+function setStudioEditSources(projectId, sources) {
+  if (sources.length) STUDIO.editSources.set(projectId, sources);
+  else STUDIO.editSources.delete(projectId);
+}
+
 function renderStudioEditPanel() {
   const project = STUDIO.project;
   const edit = studioIsEdit(project);
@@ -2820,7 +2830,8 @@ function renderStudioEditPanel() {
   if (!list) return;
   list.innerHTML = "";
   if (!edit) return;
-  for (const source of STUDIO.editSources) {
+  const sources = studioEditSources(project.id);
+  for (const source of sources) {
     const chip = document.createElement("div");
     chip.className = "studio-pin";
     const img = document.createElement("img");
@@ -2830,13 +2841,16 @@ function renderStudioEditPanel() {
     name.className = "studio-pin-name";
     name.textContent = source.name;
     chip.append(img, name, studioIconButton("delete", "Remove source image", () => {
-      STUDIO.editSources = STUDIO.editSources.filter((entry) => entry.id !== source.id);
+      setStudioEditSources(
+        project.id,
+        studioEditSources(project.id).filter((entry) => entry.id !== source.id),
+      );
       renderStudioEditPanel();
     }));
     list.appendChild(chip);
   }
   const busy = STUDIO.batchRequests.has(project.id);
-  const ready = STUDIO.editSources.length > 0 && !busy;
+  const ready = sources.length > 0 && !busy;
   $("#btn-studio-edit-add").disabled = !ready;
   $("#btn-studio-edit-run").disabled = !ready;
   const pending = studioPendingItems(project).length;
@@ -2861,13 +2875,12 @@ async function stageStudioEditFiles(fileList) {
     form.append("file", file);
     try {
       const upload = await api("/api/uploads", { method: "POST", body: form });
-      if (STUDIO.project?.id !== project.id) return;
-      STUDIO.editSources.push({
+      setStudioEditSources(project.id, [...studioEditSources(project.id), {
         id: upload.id,
         name: upload.original_name || file.name,
         url: `/media/inputs/${upload.id}`,
-      });
-      renderStudioEditPanel();
+      }]);
+      if (STUDIO.project?.id === project.id) renderStudioEditPanel();
     } catch (error) {
       toast(error.message, "error");
       return;
@@ -2877,8 +2890,9 @@ async function stageStudioEditFiles(fileList) {
 
 async function submitStudioBatchEdit(generate) {
   const project = STUDIO.project;
-  if (!project || !STUDIO.editSources.length) return;
+  if (!project || !studioEditSources(project.id).length) return;
   const projectId = project.id;
+  const sent = studioEditSources(projectId).map((source) => source.id);
   const prompt = $("#studio-edit-prompt").value.trim();
   if (generate && !prompt) {
     toast("Describe the edit first.", "error");
@@ -2894,13 +2908,16 @@ async function submitStudioBatchEdit(generate) {
       {
         method: "POST",
         json: {
-          upload_ids: STUDIO.editSources.map((source) => source.id),
+          upload_ids: sent,
           prompt,
           generate: Boolean(generate),
         },
       },
     );
-    STUDIO.editSources = [];
+    setStudioEditSources(
+      projectId,
+      studioEditSources(projectId).filter((source) => !sent.includes(source.id)),
+    );
     if (generate) {
       STUDIO.batchJobs.set(
         projectId,
@@ -2969,7 +2986,13 @@ function openStudioTransfer() {
     select.appendChild(option);
   }
   select.disabled = !others.length;
-  STUDIO.transfer = { source: null, detail: null };
+  STUDIO.transfer = {
+    dialog: Symbol("studio-transfer"),
+    projectId: STUDIO.project.id,
+    source: null,
+    detail: null,
+    request: null,
+  };
   $("#studio-transfer-pick").innerHTML = "";
   $("#btn-studio-transfer-import").disabled = true;
   studioTransferError("");
@@ -2985,6 +3008,7 @@ function closeStudioTransfer() {
   const dialog = $("#studio-transfer-modal");
   dialog.classList.add("hidden");
   closeStudioNestedDialog(dialog);
+  STUDIO.transfer = { dialog: null, projectId: null, source: null, detail: null, request: null };
 }
 
 function studioTransferRow(id, text, note, checked = true) {
@@ -3008,7 +3032,7 @@ async function loadStudioTransferSource(projectId) {
   pick.innerHTML = "";
   $("#btn-studio-transfer-import").disabled = true;
   studioTransferError("");
-  STUDIO.transfer = { source: projectId || null, detail: null };
+  STUDIO.transfer = { ...STUDIO.transfer, source: projectId || null, detail: null };
   if (!projectId) return;
   try {
     const detail = await api("/api/studio/projects/" + encodeURIComponent(projectId));
@@ -3045,10 +3069,38 @@ async function loadStudioTransferSource(projectId) {
   }
 }
 
+// One request at a time owns the dialog it was started from. A response that lands
+// after the dialog was closed or reopened for another project still updates its own
+// project (if open) but never closes, errors or reuses the newer dialog.
+async function runStudioTransfer(path, options) {
+  const { dialog, projectId } = STUDIO.transfer;
+  if (!dialog || STUDIO.transfer.request) return "busy";
+  STUDIO.transfer.request = Symbol("studio-transfer-request");
+  studioTransferError("");
+  const owns = () => STUDIO.transfer.dialog === dialog;
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(projectId) + "/" + path,
+      options,
+    );
+    announceStudioTransfer(result.counts);
+    if (owns()) closeStudioTransfer();
+    if (STUDIO.project?.id === projectId) {
+      STUDIO.project = result.project;
+      renderStudio();
+    }
+    return "ok";
+  } catch (error) {
+    if (!owns()) return "stale";
+    studioTransferError(error.message);
+    STUDIO.transfer.request = null;
+    return "failed";
+  }
+}
+
 async function importStudioAssets() {
-  const project = STUDIO.project;
   const detail = STUDIO.transfer.detail;
-  if (!project || !detail) return;
+  if (!STUDIO.transfer.projectId || !detail) return;
   const picked = [...$("#studio-transfer-pick").querySelectorAll("input[data-transfer-id]")]
     .filter((box) => box.checked)
     .map((box) => box.dataset.transferId);
@@ -3058,48 +3110,24 @@ async function importStudioAssets() {
   }
   const button = $("#btn-studio-transfer-import");
   button.disabled = true;
-  try {
-    const result = await api(
-      "/api/studio/projects/" + encodeURIComponent(project.id) + "/import",
-      {
-        method: "POST",
-        json: {
-          source_project_id: detail.id,
-          asset_ids: picked.filter((id) => id.startsWith("asset:")).map((id) => id.slice(6)),
-          pins: picked.includes("pins"),
-          look: picked.includes("look"),
-        },
-      },
-    );
-    announceStudioTransfer(result.counts);
-    closeStudioTransfer();
-    STUDIO.project = result.project;
-    renderStudio();
-  } catch (error) {
-    studioTransferError(error.message);
-    button.disabled = false;
-  }
+  const status = await runStudioTransfer("import", {
+    method: "POST",
+    json: {
+      source_project_id: detail.id,
+      asset_ids: picked.filter((id) => id.startsWith("asset:")).map((id) => id.slice(6)),
+      pins: picked.includes("pins"),
+      look: picked.includes("look"),
+    },
+  });
+  if (status === "failed") button.disabled = false;
 }
 
 async function importStudioBundle(file) {
-  const project = STUDIO.project;
-  if (!project || !file) return;
+  if (!STUDIO.transfer.projectId || !file) return;
   const form = new FormData();
   form.append("file", file);
   form.append("look", $("#studio-transfer-bundle-look").checked ? "true" : "false");
-  studioTransferError("");
-  try {
-    const result = await api(
-      "/api/studio/projects/" + encodeURIComponent(project.id) + "/import-bundle",
-      { method: "POST", body: form },
-    );
-    announceStudioTransfer(result.counts);
-    closeStudioTransfer();
-    STUDIO.project = result.project;
-    renderStudio();
-  } catch (error) {
-    studioTransferError(error.message);
-  }
+  await runStudioTransfer("import-bundle", { method: "POST", body: form });
 }
 
 function announceStudioTransfer(counts) {
