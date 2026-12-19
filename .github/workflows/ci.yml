@@ -36,7 +36,8 @@ jobs:
         run: ruff check .
 
       - name: Test
-        run: pytest -q --ignore=tests/test_postprocess.py
+        timeout-minutes: 8
+        run: pytest -v -o faulthandler_timeout=120 --ignore=tests/test_postprocess.py
 
       - name: Check frontend syntax
         run: |
