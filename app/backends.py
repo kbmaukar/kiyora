@@ -2,7 +2,7 @@
 
 A backend is anything that speaks the ComfyUI HTTP API. The local GPU is the
 default; a remote backend lets large models run on rented/HF infrastructure
-while Loom keeps its own queue, history and metrics.
+while Kiyora keeps its own queue, history and metrics.
 """
 from __future__ import annotations
 

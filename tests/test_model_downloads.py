@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1763,6 +1764,13 @@ def test_pause_at_zero_bytes_resumes_owned_file_on_same_attempt(tmp_path):
     assert (tmp_path / "checkpoints" / "model.safetensors").read_bytes() == content
 
 
+def _replace_file(path, data):
+    # Create the replacement before releasing the original so the inode differs.
+    swap = path.with_name(path.name + ".swap")
+    swap.write_bytes(data)
+    os.replace(swap, path)
+
+
 def test_resume_rejects_replaced_acquired_partial_before_append(service):
     manager, resolver, _, _, _ = service
     manager.install("starter", "model-v1")
@@ -1780,8 +1788,7 @@ def test_resume_rejects_replaced_acquired_partial_before_append(service):
         / "model.safetensors.part"
     )
     replacement = b"replacement"
-    partial.unlink()
-    partial.write_bytes(replacement)
+    _replace_file(partial, replacement)
 
     failed = manager.advance("op-1")
 
@@ -1811,8 +1818,7 @@ def test_publication_rejects_replaced_acquired_partial(tmp_path, monkeypatch):
             and staging.stat().st_size == len(content)
         ):
             replaced = True
-            staging.unlink()
-            staging.write_bytes(b"replacement!!")
+            _replace_file(staging, b"replacement!!")
         return original_same_device(target, staging)
 
     monkeypatch.setattr(manager, "_same_device", replace_at_publish)
@@ -1859,8 +1865,7 @@ def test_publication_commit_rejects_replacement_during_link(tmp_path, monkeypatc
         nonlocal replaced
         if target.name.endswith(".commit") and not replaced:
             replaced = True
-            source.unlink()
-            source.write_bytes(b"foreign")
+            _replace_file(source, b"foreign")
         return original_link(source, target)
 
     monkeypatch.setattr(model_downloads.os, "link", replace_before_commit_link)
@@ -1904,8 +1909,7 @@ def test_publication_preserves_replacement_after_successful_commit_link(
         result = original_link(source, target)
         if target == commit and not replaced:
             replaced = True
-            target.unlink()
-            target.write_bytes(b"foreign-commit")
+            _replace_file(target, b"foreign-commit")
         return result
 
     monkeypatch.setattr(model_downloads.os, "link", replace_after_commit_link)
@@ -2402,8 +2406,7 @@ def test_publication_preserves_owned_commit_when_rollback_cannot_restore(
 
     def fail_target_and_restore(source, target):
         if target.parent.name == "checkpoints" and target.name == "model.safetensors":
-            partial.unlink()
-            partial.write_bytes(b"foreign-staging")
+            _replace_file(partial, b"foreign-staging")
             raise OSError("injected target link failure")
         if source == commit and target == partial:
             raise OSError("injected restore failure")
@@ -2568,9 +2571,8 @@ def test_retry_rejects_replaced_acquired_regular_file(tmp_path):
         / "checkpoint"
         / "model.safetensors.part"
     )
-    partial.unlink()
     replacement = b"foreign-regular-file"
-    partial.write_bytes(replacement)
+    _replace_file(partial, replacement)
 
     with pytest.raises(ModelDownloadError, match="replaced"):
         manager.retry("retry-replaced")
@@ -2623,8 +2625,7 @@ def test_retry_trash_rejects_replacement_during_link(tmp_path, monkeypatch):
         nonlocal replaced
         if ".kiyora-trash" in target.parts and source == partial and not replaced:
             replaced = True
-            source.unlink()
-            source.write_bytes(b"foreign")
+            _replace_file(source, b"foreign")
         return original_link(source, target)
 
     monkeypatch.setattr(model_downloads.os, "link", replace_before_trash_link)

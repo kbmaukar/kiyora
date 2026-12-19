@@ -13,10 +13,12 @@ def test_app_boots_and_profiles(temp_db_for_api, monkeypatch):
         response = client.get("/")
         assert response.status_code == 200
         assert "Kiyora" in response.text
+        assert 'Kiyora v' in response.text
         assert '/static/app.js?v=' in response.text
-        assert 'id="mode-switch"' in response.text
-        assert 'id="mode-local"' in response.text
-        assert 'id="mode-paid"' in response.text
+        assert 'id="view-switch"' in response.text
+        assert 'id="mode-switch"' not in response.text
+        assert 'id="mode-local"' not in response.text
+        assert 'id="mode-paid"' not in response.text
         assert 'id="paid-backend-list"' in response.text
         assert 'id="paid-confirm"' in response.text
         assert 'id="paid-ledger"' in response.text
@@ -376,9 +378,9 @@ def test_explicit_opencode_provider_can_enhance(temp_db_for_api, monkeypatch):
     with TestClient(main.app) as client:
         saved = client.put(
             "/api/settings",
-            json={"prompt_enhance_engine": "lumi"},
+            json={"prompt_enhance_engine": "kira"},
         )
-        assert saved.json()["prompt_enhance_engine"] == "lumi"
+        assert saved.json()["prompt_enhance_engine"] == "kira"
         body = client.post(
             "/api/prompt/enhance", json={"prompt": "a fox", "style": "noir"}
         ).json()
@@ -428,16 +430,25 @@ def test_panes_use_decoupled_columns(temp_db_for_api):
 
     with TestClient(app) as client:
         html = client.get("/").text
-    assert html.count('class="layout-column"') == 2
+    assert html.count('class="pane ') == 2
     for element_id in (
         "profile",
         "result-media",
-        "create-workbench-tabs",
         "create-panel-history",
-        "metrics-panel",
+        "create-panel-metrics",
         "create-panel-recipes",
     ):
         assert f'id="{element_id}"' in html
+    assert 'id="history-page-size"' in html
+    assert 'id="create-workbench-tabs"' not in html
+    assert (
+        html.index('id="profile"')
+        < html.index('id="prompt"')
+        < html.index('class="stagecol result"')
+        < html.index('id="create-panel-history"')
+        < html.index('id="create-panel-metrics"')
+        < html.index('id="create-panel-recipes"')
+    )
 
 
 def test_result_and_metrics_controls_are_compact(temp_db_for_api):
@@ -448,15 +459,14 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
     # Result header keeps the file actions as icons beside the navigation.
     for element_id in ("btn-download", "btn-open-folder", "btn-delete", "btn-retry"):
         assert f'id="{element_id}"' in html
-    # The delete icon uses its own danger modifier so the shared danger button
-    # padding does not collapse the SVG.
-    assert 'class="icon-action icon-action-danger hidden" id="btn-delete"' in html
+    # The delete control is an icon button with its own danger modifier.
+    assert 'class="ib danger hidden" id="btn-delete"' in html
     # Settings has three inline service pills; the header keeps a read-only
     # combined status instead of the old per-service toggle buttons.
     assert 'class="stack-controls"' in html
-    assert 'class="ghost small warn" id="btn-restart-loom"' in html
-    assert 'class="ghost small danger" id="btn-stop-loom"' in html
-    assert 'id="loom-stopped"' in html
+    assert 'class="ghost small warn" id="btn-restart-kiyora"' in html
+    assert 'class="ghost small danger" id="btn-stop-kiyora"' in html
+    assert 'id="kiyora-stopped"' in html
     assert (
         html.index('id="stack-toggle"')
         < html.index('id="comfy-svc"')
@@ -464,10 +474,10 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
         < html.index('id="settings-service-status"')
     )
     assert html.index('id="settings-modal"') < html.index('id="comfy-svc"')
-    assert 'id="loom-status"' in html
-    assert 'id="loom-label">Ready' in html
+    assert 'id="kiyora-status"' in html
+    assert 'id="kiyora-label">Ready' in html
     assert '<button class="svc"' not in html
-    assert 'class="result-icon-group hidden"' in html
+    assert 'result-icon-group hidden"' in html
     # Revise lives in its own folded section with a plain Submit action.
     assert 'id="revise-block"' in html
     assert 'id="btn-revise-submit"' in html
@@ -487,7 +497,7 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
     assert 'class="badge status-chip" id="job-status"' in html
     assert 'id="settings-resources"' not in html
     assert 'id="history-pager"' in html
-    assert ">Details</summary>" in html
+    assert "<summary>Details" in html
     assert 'class="prompt-box"' in html
     assert 'class="copy-icon" id="btn-copy-prompt"' in html
     assert 'class="copy-icon" id="btn-copy-negative"' in html
@@ -530,7 +540,8 @@ def test_metrics_page_renders_detailed_metrics(temp_db_for_api):
     assert "By profile" in page.text
     assert "Last 7 days" in page.text
     assert "SDXL (Fast)" in page.text
-    assert 'href="/?job=metricsjob&amp;mode=local"' in page.text
+    assert 'href="/?job=metricsjob"' in page.text
+    assert 'aria-label="Local or Paid scope"' not in page.text
     assert '/static/metrics.css?v=' in page.text
 
 
@@ -715,18 +726,18 @@ def test_stop_refuses_an_unmanaged_process(temp_db_for_api, monkeypatch):
     assert response.status_code == 409
 
 
-def test_loom_stopped_notice_and_browser_launch(temp_db_for_api):
+def test_kiyora_stopped_notice_and_browser_launch(temp_db_for_api):
     from app import config
 
     js = (config.BASE_DIR / "static" / "app.js").read_text()
-    assert "function stopLoom" in js
-    assert "function showLoomStopped" in js
+    assert "function stopKiyora" in js
+    assert "function showKiyoraStopped" in js
     assert 'api("/api/stop"' in js
-    assert "stopLoom" in js
-    script = (config.BASE_DIR / "deploy" / "loom").read_text()
+    assert "stopKiyora" in js
+    script = (config.BASE_DIR / "deploy" / "kiyora-wsl").read_text()
     assert "ui_open_browser()" in script
     assert "ui_start --open" in script
-    assert "LOOM_NO_BROWSER" in script
+    assert "KIYORA_NO_BROWSER" in script
     assert "powershell.exe" in script
 
 
@@ -741,11 +752,11 @@ def test_chat_drawer_exposes_attachment_and_copy_controls(temp_db_for_api):
     assert "Share Kiyora view" in html
     js = (config.BASE_DIR / "static/app.js").read_text()
     assert 'class="chat-copy"' in js
-    assert "renderLoomView" in js
+    assert "renderKiyoraView" in js
     assert "foreignObject" in js
 
 
-def test_chat_catalog_is_written_for_lumi(temp_db_for_api, tmp_path, monkeypatch):
+def test_chat_catalog_is_written_for_kira(temp_db_for_api, tmp_path, monkeypatch):
     import json
 
     from app import config
@@ -763,7 +774,7 @@ def test_chat_catalog_is_written_for_lumi(temp_db_for_api, tmp_path, monkeypatch
     assert "loras" in data
     assert "recipes" in data
     assert data["studio_templates"]
-    assert any(template["id"] == "comic" for template in data["studio_templates"])
+    assert any(template["id"] == "series" for template in data["studio_templates"])
     assert "studio_projects" in data
 
 
@@ -885,9 +896,10 @@ def test_enhance_and_result_controls_are_present(temp_db_for_api):
     ):
         assert f'id="{element_id}"' in html
     assert (
-        html.index('id="create-workbench-tabs"')
+        html.index('id="prompt"')
+        < html.index('id="create-panel-history"')
+        < html.index('id="create-panel-metrics"')
         < html.index('id="create-panel-recipes"')
-        < html.index('id="recipes-tray"')
     )
 
 
@@ -948,8 +960,17 @@ def test_settings_markup_has_policy_and_no_paths(temp_db_for_api):
     assert 'id="btn-reveal-outputs"' in html
     assert 'id="path-list"' not in html
     assert '<h3>Policy</h3>' in html
-    assert html.index("<h3>Notifications</h3>") < html.index("<h3>Policy</h3>")
-    assert html.index("<h3>Policy</h3>") > html.index("<h3>Paid</h3>")
+    assert html.index("<h3>Notifications</h3>") < html.index("<h3>Workflows</h3>")
+    assert html.index("<h3>Workflows</h3>") < html.index("<h3>Policy</h3>")
+    assert 'id="settings-tab-workflows"' not in html
+    assert 'id="settings-tab-policy"' not in html
+    services_panel = html[
+        html.index('id="settings-panel-services"'):
+        html.index('id="settings-panel-models"')
+    ]
+    assert '<h3>Workflows</h3>' in services_panel
+    assert '<h3>Policy</h3>' in services_panel
+    assert 'id="settings-panel-paid"' in html
 
 
 def test_docs_route_serves_readme_and_paths(temp_db_for_api):
@@ -957,7 +978,7 @@ def test_docs_route_serves_readme_and_paths(temp_db_for_api):
 
     with TestClient(app) as client:
         data = client.get("/api/docs").json()
-    assert data["readme"].startswith("# Loom")
+    assert data["readme"].startswith("# Kiyora")
     assert "output_dir" in data["paths"]
     assert "comfy_url" in data["paths"]
 
@@ -991,7 +1012,8 @@ def test_outputs_gallery_lists_files_and_threads_the_token(temp_db_for_api, monk
     assert "/media/outputs/gallery1/frame.png?view=1" in page.text
     assert "/media/outputs/gallery1/frame.png?download=1" in page.text
     assert "/media/thumbnails/gallery1.jpg" in page.text
-    assert page.text.count('href="/?job=gallery1&amp;mode=local"') == 2
+    assert page.text.count('href="/?job=gallery1"') == 2
+    assert 'data-scope-mode' not in page.text
     assert "id=\"outputs-filter\"" in page.text
     assert '/static/outputs.js?v=' in page.text
     assert 'data-folder="gallery1"' in page.text
@@ -1004,7 +1026,7 @@ def test_outputs_gallery_lists_files_and_threads_the_token(temp_db_for_api, monk
         token_page = client.get("/outputs?token=secret")
     assert "/media/outputs/gallery1/frame.png?view=1&amp;token=secret" in token_page.text
     assert "/media/outputs/gallery1/frame.png?download=1&amp;token=secret" in token_page.text
-    assert 'href="/?job=gallery1&amp;mode=local&amp;token=secret"' in token_page.text
+    assert 'href="/?job=gallery1&amp;token=secret"' in token_page.text
 
 
 def test_output_folder_open_uses_the_folder_opener(temp_db_for_api, monkeypatch):
@@ -1100,10 +1122,9 @@ def test_mode_scoping_surfaces(temp_db_for_api):
     assert "Paid Run" not in local_page.text
     assert "Paid Run" in paid_page.text
     assert "Local Run" not in paid_page.text
-    assert "mode-option active" in local_page.text
-    assert "mode-option disabled" in local_page.text
-    assert 'href="/metrics?mode=paid"' in paid_page.text
-    assert 'href="/metrics?mode=local"' in paid_page.text
+    # The pages no longer carry a scope switch; the query still filters.
+    assert "mode-option" not in local_page.text
+    assert "mode-option" not in paid_page.text
 
 
 def test_session_actions_respect_mode(temp_db_for_api):
@@ -1177,7 +1198,43 @@ def test_modes_and_pages_offer_paid_when_a_remote_backend_exists(
         "paid": True,
         "paid_backends": ["paid-gpu"],
     }
-    assert 'href="/outputs?mode=paid"' in outputs.text
-    assert "mode-option disabled" not in outputs.text
-    assert 'href="/metrics?mode=paid"' in metrics.text
-    assert "mode-option disabled" not in metrics.text
+    assert outputs.status_code == 200
+    assert metrics.status_code == 200
+    assert "mode-option" not in outputs.text
+    assert "mode-option" not in metrics.text
+
+
+def test_mode_all_lifts_the_scope_filter(temp_db_for_api, tmp_path):
+    from app import config
+    from app.main import app
+
+    for job_id, mode in (("scope-local", "local"), ("scope-paid", "paid")):
+        out = config.OUTPUT_DIR / job_id
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "a.png").write_bytes(b"x")
+        temp_db_for_api.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": job_id,
+            "status": "succeeded",
+            "mode": mode,
+        })
+        temp_db_for_api.update_job(job_id, outputs=[f"{job_id}/a.png"])
+    with TestClient(app) as client:
+        def ids(path):
+            return {job["id"] for job in client.get(path).json()["jobs"]}
+
+        assert ids("/api/jobs") == {"scope-local"}
+        assert ids("/api/jobs?mode=paid") == {"scope-paid"}
+        assert ids("/api/jobs?mode=all") == {"scope-local", "scope-paid"}
+        assert client.get("/api/metrics?mode=all").json()["total"] == 2
+        assert client.get("/api/metrics").json()["total"] == 1
+        assert client.get("/api/jobs?mode=nope").status_code == 400
+        # Gallery edits work across scopes when no filter is applied.
+        trashed = client.post("/api/gallery/scope-paid/trash?mode=all")
+        assert trashed.status_code == 200
+        assert trashed.json()["mode"] == "all"
+        assert client.post("/api/gallery/scope-paid/restore").status_code == 404
+        # The pages default to every job.
+        assert "scope-local" in client.get("/outputs").text
+        assert client.get("/metrics").status_code == 200

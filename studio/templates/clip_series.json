@@ -1,0 +1,45 @@
+{
+  "id": "clip_series",
+  "name": "Clip Series",
+  "kind": "video",
+  "layout": "shots",
+  "description": "Lock one look, then produce a set of related clips and stitch the accepted ones together. Edit the board for a scene, a motion set or a loop.",
+  "settings": {
+    "draft_profile": "wan_t2v",
+    "produce_profile": "vace_edit",
+    "animate_profile": "wan_i2v",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "previous-first",
+    "output_media": "video",
+    "negative": "blurry, flicker, jitter, watermark, text"
+  },
+  "items": [
+    {
+      "kind": "shot",
+      "label": "Opening",
+      "prompt": "the same subject and setting, slow wide opening shot",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Action",
+      "prompt": "the same subject and setting, the subject moves through the frame, steady camera",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Close-up",
+      "prompt": "the same subject and setting, close-up on a detail, gentle camera drift",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    },
+    {
+      "kind": "shot",
+      "label": "Closing",
+      "prompt": "the same subject and setting, camera slowly pulls back as the motion settles",
+      "params": {"presets": {"quality": "draft", "aspect": "16:9"}}
+    }
+  ],
+  "export": "video",
+  "draft_prompt": "slow cinematic pan across a misty valley at dawn, birds crossing the sky"
+}

@@ -82,7 +82,7 @@ _GUIDE_MASKS = (
 )
 # The shared OpenCode state directory stays writable for the session database,
 # but its worktree/repo/snapshot/shell stores can contain project files or
-# command history. Guide must not see them, especially when Loom itself runs
+# command history. Guide must not see them, especially when Kiyora itself runs
 # from an OpenCode worktree.
 _STATE_MASKS = (
     "~/.local/share/opencode/worktree",
@@ -306,7 +306,7 @@ def _guide_sources() -> tuple[Path, ...]:
         root / "skills" / "prompt-craft",
         root / "skills" / "model-selection",
         root / "skills" / "comfy-troubleshooting",
-        root / "plugins" / "loom",
+        root / "plugins" / "kiyora",
     )
 
 
@@ -336,9 +336,9 @@ def _copy_guide_runtime(target: Path) -> None:
         source = root / "skills" / skill
         if source.is_dir():
             shutil.copytree(source, target / ".opencode" / "skills" / skill)
-    plugin = root / "plugins" / "loom"
+    plugin = root / "plugins" / "kiyora"
     if plugin.is_dir():
-        shutil.copytree(plugin, target / ".opencode" / "plugins" / "loom")
+        shutil.copytree(plugin, target / ".opencode" / "plugins" / "kiyora")
     # Guide has no repository instructions to load: the map, AGENTS.md and the
     # source tree are deliberately absent. Keep providers/compaction from the
     # project config so the paid tier still has its window and buffer.
@@ -349,7 +349,7 @@ def _copy_guide_runtime(target: Path) -> None:
             base_config.update(json.loads(source_config.read_text(encoding="utf-8")))
     base_config.pop("instructions", None)
     # Guide gets its own typed action plugin only; never inherit a project MCP
-    # server or another plugin entry. The copied `.opencode/plugins/loom`
+    # server or another plugin entry. The copied `.opencode/plugins/kiyora`
     # directory loads automatically, so no explicit path is needed (and a
     # config-relative path would resolve under `.opencode/.opencode`).
     base_config.pop("mcp", None)
@@ -515,7 +515,7 @@ def build_mounts(policy: Policy) -> list[str]:
     # The session database is writable, but its worktree/repo/snapshot/shell
     # stores are not: they can contain other checkouts or command history.
     # Sources are resolved from the host root, so the repo bind below still
-    # works when Loom itself runs from an OpenCode worktree.
+    # works when Kiyora itself runs from an OpenCode worktree.
     for raw in _STATE_MASKS:
         masked = _masked(Path(raw).expanduser())
         if masked:

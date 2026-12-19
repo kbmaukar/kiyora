@@ -91,7 +91,7 @@
   "70": {
     "class_type": "SaveImage",
     "inputs": {
-      "filename_prefix": "loom/flux3_klein",
+      "filename_prefix": "kiyora/flux3_klein",
       "images": [
         "60",
         0

@@ -23,7 +23,7 @@ These are starting points, not rules; respect the user's presets and params.
 - 1024² default (up to 4K), **16 steps**, CFG **1.0**, distilled.
 - Prompt: natural language, clear layout and text instructions. It handles
   layout text better than SDXL.
-- No negative prompt needed. Loom's Enhance is the substitute for the missing
+- No negative prompt needed. Kiyora's Enhance is the substitute for the missing
   official upsampler.
 
 ## Image edits

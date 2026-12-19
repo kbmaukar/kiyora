@@ -275,7 +275,6 @@ def test_external_chat_attachment_uses_agent_visible_path(tmp_path, monkeypatch,
     monkeypatch.setattr(chat.config, "CHAT_DIR", chat_dir)
     monkeypatch.setattr(chat.config, "BASE_DIR", tmp_path / "repo")
     monkeypatch.setattr(chat, "_opencode_bin", lambda: "/mock/opencode")
-    monkeypatch.setattr(chat, "resolve_agent_for_runtime", lambda agent, root: agent)
     policy = sandbox.Policy(
         mode=mode,
         root=root,
@@ -363,10 +362,7 @@ def test_unsandboxed_admin_prompt_uses_external_chat_path(tmp_path, monkeypatch)
     assert "live chat state: data/chat" not in prompt
 
 
-@pytest.mark.parametrize("configured_agent", ["kira-guide", "loom-guide"])
-def test_stock_guide_fallback_stages_only_permitted_chat_state(
-    tmp_path, monkeypatch, configured_agent
-):
+def test_stock_guide_fallback_stages_only_permitted_chat_state(tmp_path, monkeypatch):
     from app import chat, sandbox
 
     chat_dir = tmp_path / "state" / "chat"
@@ -377,7 +373,7 @@ def test_stock_guide_fallback_stages_only_permitted_chat_state(
     (chat_dir / "unrelated.txt").write_text("do not copy")
     monkeypatch.setattr(chat.config, "CHAT_DIR", chat_dir)
     monkeypatch.setattr(chat.config, "CHAT_GUIDE_DIR", guide_dir)
-    monkeypatch.setattr(chat.config, "CHAT_AGENT_GUIDE", configured_agent)
+    monkeypatch.setattr(chat.config, "CHAT_AGENT_GUIDE", "kira-guide")
     monkeypatch.setattr(chat, "_opencode_bin", lambda: "/mock/opencode")
     monkeypatch.setattr(sandbox, "resolve_policy", lambda **kwargs: None)
     monkeypatch.setattr(chat.actions, "issue", lambda **kwargs: "token")
@@ -571,34 +567,6 @@ def test_agent_frontmatter_uses_the_free_and_paid_defaults():
     assert "model: opencode-go/deepseek-v4.1-flash" in admin
 
 
-def test_legacy_stock_agent_overrides_resolve_to_kira_ids(monkeypatch):
-    from app import config
-
-    monkeypatch.setenv("KIYORA_CHAT_AGENT_GUIDE", "loom-guide")
-    monkeypatch.setenv("KIYORA_CHAT_AGENT_ADMIN", "custom-admin")
-    assert (
-        config.resolve_configured_agent("KIYORA_CHAT_AGENT_GUIDE", "kira-guide")
-        == "kira-guide"
-    )
-    assert (
-        config.resolve_configured_agent("KIYORA_CHAT_AGENT_ADMIN", "kira-admin")
-        == "custom-admin"
-    )
-
-
-def test_stock_agent_resolves_against_the_runtime_checkout(tmp_path):
-    from app import chat
-
-    agents = tmp_path / ".opencode" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "kira-guide.md").write_text("guide")
-    assert chat.resolve_agent_for_runtime("kira-guide", tmp_path) == "kira-guide"
-
-    (agents / "loom-admin.md").write_text("legacy admin")
-    assert chat.resolve_agent_for_runtime("kira-admin", tmp_path) == "loom-admin"
-    assert chat.resolve_agent_for_runtime("custom-admin", tmp_path) == "custom-admin"
-
-
 def test_chat_status_exposes_the_kira_identity(temp_db_for_api):
     import app.main as main
 
@@ -620,7 +588,6 @@ def test_both_agent_prompts_carry_the_kira_identity():
         text = (config.BASE_DIR / ".opencode/agents" / name).read_text()
         assert "You are **Kira**" in text
         assert "The thread through Kiyora." in text
-        assert "You are **Loom**" not in text
         assert "fenced code block" in text
 
 

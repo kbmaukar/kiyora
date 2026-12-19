@@ -62,7 +62,7 @@ def test_studio_sheet_suspends_for_cast_and_compare():
     assert "openStudioNestedDialog($(\"#studio-cast-modal\"))" in studio_js
     assert 'openStudioNestedDialog($("#compare-modal"))' in compare_js
     assert ".modal.studio-nested-dialog" in css
-    assert ".loom-stopped {\n  position: fixed; inset: 0; z-index: 90" in css
+    assert ".kiyora-stopped { position: fixed; inset: 0; z-index: 90" in css
 
 
 def test_stopped_takeover_suspends_studio_without_changing_create_compare():
@@ -96,7 +96,8 @@ def test_studio_layout_uses_two_stage_responsive_breakpoints():
 
     assert "@media (max-width: 1060px)" in css
     assert "@media (max-width: 700px)" in css
-    assert ".studio-grid {\n    grid-template-columns: minmax(210px, 250px)" in css
+    assert ".studio-grid {\n  display: grid;\n  grid-template-columns: var(--pane-a, 240px) minmax(0, 1fr) var(--pane-c, 320px)" in css
+    assert ".studio-grid { grid-template-columns: 216px minmax(0, 1fr); }" in css
     assert ".studio-inspector {" in css
     assert ".studio-inspector.sheet-open" in css
     assert "position: fixed" in css

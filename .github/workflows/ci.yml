@@ -2,27 +2,104 @@ name: CI
 
 on:
   pull_request:
-  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      run_operations:
+        description: Also run the Operations suite (install, launch, packaging, runtime)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  # Fast and required: lint, critical-path tests (`-m critical`, in parallel), JS syntax
+  # and a package build. Keep it well under a minute.
+  validate:
+    name: Validate
+    if: github.repository == 'variable-hq/kiyora'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      operations: ${{ steps.changes.outputs.operations }}
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+
+      # Decides whether the Operations job runs, and logs which area asked for it.
+      - name: Classify changed paths
+        id: changes
+        # Explicit bash runs with -eo pipefail: a failed diff or classifier fails the job
+        # instead of silently skipping Operations.
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "operations=${{ inputs.run_operations }}" | tee -a "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --no-renames -z HEAD^1 HEAD |
+              python3 scripts/ci_applicability.py | tee -a "$GITHUB_OUTPUT"
+          fi
+
+      # uv resolves the runner's Python 3.12 and installs the locked set from its cache.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements-dev.lock
-      - run: python -m pip install --requirement requirements-dev.lock
-      - run: python -m pip install --no-deps --editable .
-      - run: ruff check .
-      - run: pytest -q --ignore=tests/test_postprocess.py
-      - run: node --check static/app.js
-      - run: node --check static/studio.js
-      - run: node --check static/compare.js
-      - run: python -m build
-      - run: python -m zipfile -l dist/*.whl
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: requirements-*.lock
+
+      - run: uv pip install --no-deps --requirement requirements-dev.lock --requirement requirements-mcp.lock --editable .
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Critical tests
+        timeout-minutes: 2
+        run: pytest -q -n auto -m critical -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py
+
+      - name: Check frontend syntax
+        run: |
+          for file in static/*.js; do node --check "$file"; done
+
+      # Also checks the wheel ships the model catalog (its own test no longer builds one).
+      - name: Build package
+        run: |
+          python -m build --installer uv
+          python -m zipfile -l dist/*.whl | grep -q app/resources/models/catalog.json
+
+  # What it takes to install, launch and package Kiyora: launcher and setup scripts, the
+  # installed wheel, model handling, overlays and runtime supervision. Runs when
+  # scripts/ci_applicability.py names one of those areas for the change (its log line
+  # says which), or on demand from the Actions tab.
+  operations:
+    name: Operations
+    needs: validate
+    if: needs.validate.outputs.operations == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: requirements-*.lock
+
+      - run: uv pip install --no-deps --requirement requirements-dev.lock --editable .
+
+      - name: Operations tests
+        timeout-minutes: 2
+        # The MCP SDK suite is critical and needs the mcp extra, which only Validate installs.
+        run: pytest -q -n auto -m "not critical" -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py --ignore=tests/test_mcp_server.py

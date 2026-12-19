@@ -76,7 +76,7 @@
   "9": {
     "class_type": "SaveImage",
     "inputs": {
-      "filename_prefix": "loom/sdxl",
+      "filename_prefix": "kiyora/sdxl",
       "images": [
         "8",
         0

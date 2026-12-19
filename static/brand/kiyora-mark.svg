@@ -1,11 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Kiyora">
-  <defs>
-    <linearGradient id="kiyora-dot" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6EE7B7"/>
-      <stop offset="1" stop-color="#67E8F9"/>
-    </linearGradient>
-  </defs>
-  <rect x=".5" y=".5" width="31" height="31" rx="7.5" fill="#0E1620" stroke="#2A3B52"/>
-  <path fill="#E7EEF7" d="M9 8h4v6.4L19 8h5l-7.4 8L24 24h-5l-6-6.8V24H9z"/>
-  <circle cx="23.2" cy="16" r="2.1" fill="url(#kiyora-dot)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Kiyora">
+  <title>Kiyora</title>
+  <defs><linearGradient id="spark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6ee7b7"/><stop offset="1" stop-color="#67e8f9"/></linearGradient></defs>
+  <path d="M8 22V8h14M42 8h14v14M56 42v14H42M22 56H8V42" fill="none" stroke="#e7eef7" stroke-width="4" stroke-linecap="square"/>
+  <path d="M32 15c1.3 9.6 7.4 15.7 17 17-9.6 1.3-15.7 7.4-17 17-1.3-9.6-7.4-15.7-17-17 9.6-1.3 15.7-7.4 17-17z" fill="url(#spark)"/>
 </svg>

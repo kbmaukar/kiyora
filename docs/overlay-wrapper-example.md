@@ -98,21 +98,7 @@ The result must show the installed package under `site-packages`, exactly the
 intended synthetic/real overlay IDs and `assets_present: true`. This command
 does not start services or download models.
 
-Migration remains a separate, copy-only operation:
-
-```sh
-"$VENV/bin/python" -m app.migration \
-  --source /safe/path/to/legacy/data \
-  --legacy-config /safe/path/to/legacy/config \
-  --data-dir "/safe/path/to/new/data" \
-  --state-dir "/safe/path/to/new/state" \
-  --config-file "$KIYORA_CONFIG"
-```
-
-Run it with Kiyora stopped. It preserves the source, refuses nonempty or
-unmatched destinations, verifies SQLite fingerprints, creates owner-only config,
-and treats an identical rerun as a no-op. Do not put runtime data in this
-wrapper repository.
+Do not put runtime data in this wrapper repository.
 
 Rights and provenance remain separate from operator wiring. A preflight pass
 does not approve sample rights, model installation, publication or a release

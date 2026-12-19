@@ -190,11 +190,18 @@ let workflowDeferred = false;
 let resolveWorkflow;
 let workflowStringDetail = false;
 let batchDeferred = false;
+let batchPartialMode = false;
+let draftMode = "partial";
+let resolveDraft;
 let resolveBatch;
 let recoveryDeferred = false;
 let resolveRecovery;
 let cancelDeferred = false;
 let resolveCancel;
+let editDeferred = false;
+let resolveEdit;
+let resolveBundle;
+const lookups = {};
 const fetch = async (url, options = {}) => {
   requests.push({ url, options });
   if (url === "/api/workflows/import") {
@@ -296,7 +303,31 @@ const fetch = async (url, options = {}) => {
     }
     return response;
   }
+  if (url.endsWith("/api/studio/projects/draft-a/draft")) {
+    const response = draftMode === "partial"
+      ? jsonResponse({
+          detail: "Renderer lost (1 of 2 takes queued; the draft item and its queued takes stay on the board)",
+          partial: true, item: { id: "a-item" }, jobs: [{ id: "a-job" }], remaining: 1,
+        }, 502)
+      : jsonResponse({ item: { id: "a-item" }, jobs: [{ id: "a-job" }, { id: "a-job-2" }] });
+    return new Promise((resolve) => {
+      resolveDraft = () => resolve(response);
+    });
+  }
+  if (url.endsWith("/api/studio/projects/project-1/run-pending")) {
+    return jsonResponse({ jobs: [{ id: "resumed", status: "queued" }], project: {} });
+  }
   if (url.endsWith("/api/studio/projects/project-1/batch")) {
+    if (batchPartialMode) {
+      return jsonResponse({
+        detail: "Renderer is no longer ready (1 of 2 queued; the items stay on the board)",
+        partial: true,
+        items: [{ id: "item-1", pending: false }, { id: "item-2", pending: true }],
+        jobs: [{ id: "batch-job-1", status: "queued" }],
+        options: { profile: "flux3_klein", params: { seed: 7 } },
+        project: { id: "project-1", items: [] },
+      }, 400);
+    }
     const response = jsonResponse({
       items: [{ id: "item-1" }],
       jobs: [{
@@ -312,6 +343,38 @@ const fetch = async (url, options = {}) => {
       });
     }
     return response;
+  }
+  if (url.endsWith("/api/studio/projects/edit-a/batch-edit")) {
+    const response = jsonResponse({ items: [{ id: "edit-item" }], jobs: [], project: {} });
+    if (editDeferred) {
+      return new Promise((resolve) => {
+        resolveEdit = () => resolve(response);
+      });
+    }
+    return response;
+  }
+  if (url.endsWith("/api/studio/projects/proj-a/import-bundle")) {
+    const response = jsonResponse({
+      counts: { assets: 1, pins: 0, look: 0, skipped: 0 },
+      project: { id: "proj-a", items: [] },
+    });
+    return new Promise((resolve) => {
+      resolveBundle = () => resolve(response);
+    });
+  }
+  if (url.startsWith("/api/studio/projects/lookup-")) {
+    return new Promise((resolve) => {
+      lookups[url] = () => resolve(
+        url.endsWith("fail")
+          ? jsonResponse({ detail: "lookup A failed" }, 500)
+          : jsonResponse({
+              id: "lookup-ok",
+              assets: [{ id: "asset-1", name: "Lantern", role: "prop" }],
+              pins: [],
+              settings: {},
+            }),
+      );
+    });
   }
   if (url === "/api/jobs/deep-recovery") {
     return jsonResponse({
@@ -335,6 +398,7 @@ const context = {
   AbortController,
   EventSource,
   Headers,
+  FormData,
   TextDecoder,
   URL,
   URLSearchParams,
@@ -367,7 +431,7 @@ renderJobDetails = () => {};
 ensureRevise = () => {};
 updateReviseButton = () => {};
 updateResultNav = () => {};
-renderLoomStatus = () => {};
+renderKiyoraStatus = () => {};
 refreshResources = async () => {};
 loadHistory = async () => {};
 loadMetrics = async () => {};
@@ -395,6 +459,14 @@ globalThis.t018UiHarness = {
   batchStudioItems,
   renderStudioBatchProgress,
   syncStudioBatchControls,
+  submitStudioBatchEdit,
+  studioResumeItems,
+  draftStudioTakes,
+  runStudioPending,
+  importStudioBundle,
+  loadStudioTransferSource,
+  studioEditSources,
+  setStudioEditSources,
 };`,
   context,
   { filename: appPath },
@@ -405,6 +477,10 @@ const text = (node) => [
   node?.textContent || "",
   ...((node?.children || []).map(text)),
 ].join(" ");
+const tooltips = (node) => [
+  ...(node?.dataset?.tooltip ? [node.dataset.tooltip] : []),
+  ...((node?.children || []).flatMap(tooltips)),
+].join(" | ");
 const jobBase = () => ({
   id: "job-preview",
   status: "running",
@@ -433,8 +509,9 @@ async function main() {
     ram: {},
     sampled_at: Date.now() / 1000,
   });
-  assert.match(text(bySelector("#metrics-resources")), /Unavailable/);
-  assert.match(text(bySelector("#progress-resources")), /VRAM unavailable/);
+  assert.match(tooltips(bySelector("#metrics-resources")), /Unavailable/);
+  assert.match(tooltips(bySelector("#progress-resources")), /VRAM unavailable/);
+  assert.doesNotMatch(text(bySelector("#metrics-resources")), /Unavailable/);
   assert.doesNotMatch(text(bySelector("#metrics-resources")), /0\.0 GB/);
 
   harness.renderResources({
@@ -467,8 +544,9 @@ async function main() {
     ram: { used_mb: 4096, total_mb: 16384, used_pct: 25 },
     sampled_at: Date.now() / 1000 - 30,
   });
-  assert.match(text(bySelector("#metrics-resources")), /stale · sampled 30s ago/);
-  assert.match(text(bySelector("#progress-resources")), /stale 30s/);
+  assert.match(tooltips(bySelector("#metrics-resources")), /stale · sampled 30s ago/);
+  assert.match(tooltips(bySelector("#progress-resources")), /stale · sampled 30s ago/);
+  assert.doesNotMatch(text(bySelector("#metrics-resources")), /stale/i);
 
   bySelector("#result-media");
   bySelector("#result-empty");
@@ -679,6 +757,138 @@ async function main() {
     bySelector("#studio-batch-progress").classList.contains("hidden"),
     true,
   );
+
+  // A draft finishing for A, success or partial, must not touch B's unsaved prompt or selection.
+  for (const mode of ["partial", "success"]) {
+    draftMode = mode;
+    resolveDraft = null;
+    harness.STUDIO.project = { id: "draft-a", items: [] };
+    bySelector("#studio-draft-prompt").value = "A prompt";
+    bySelector("#studio-draft-count").value = "2";
+    bySelector("#studio-draft-profile").value = "";
+    const delayedDraft = harness.draftStudioTakes();
+    while (!resolveDraft) await new Promise((resolve) => setImmediate(resolve));
+    harness.STUDIO.project = { id: "draft-b", items: [] };
+    harness.STUDIO.selectedItemId = "b-item";
+    bySelector("#studio-draft-prompt").value = "B unsaved prompt";
+    resolveDraft();
+    await delayedDraft;
+    assert.equal(bySelector("#studio-draft-prompt").value, "B unsaved prompt", mode);
+    assert.equal(harness.STUDIO.selectedItemId, "b-item", mode);
+    assert.equal(bySelector("#btn-studio-draft").disabled, false, mode);
+    assert.equal(harness.STUDIO.draftRequests.size, 0);
+  }
+
+  // The same board still reconciles: prompt cleared when unchanged, new item selected.
+  draftMode = "partial";
+  resolveDraft = null;
+  harness.STUDIO.project = { id: "draft-a", items: [] };
+  bySelector("#studio-draft-prompt").value = "A prompt";
+  const sameBoard = harness.draftStudioTakes();
+  while (!resolveDraft) await new Promise((resolve) => setImmediate(resolve));
+  resolveDraft();
+  await sameBoard;
+  assert.equal(bySelector("#studio-draft-prompt").value, "");
+  assert.equal(harness.STUDIO.selectedItemId, "a-item");
+
+  // A batch that fails part-way keeps nothing to resubmit and offers to resume its items.
+  harness.STUDIO.project = { id: "project-1", items: [] };
+  bySelector("#studio-batch-prompts").value = "one\ntwo";
+  batchPartialMode = true;
+  await harness.batchStudioItems(true);
+  batchPartialMode = false;
+  assert.equal(bySelector("#studio-batch-prompts").value, "");
+  assert.deepEqual(harness.STUDIO.resume.get("project-1").ids, ["item-2"]);
+  harness.STUDIO.project = {
+    id: "project-1",
+    items: [
+      { id: "item-1", pending: false },
+      { id: "item-2", pending: true },
+      { id: "template-item", pending: true },
+    ],
+  };
+  assert.deepEqual(
+    harness.studioResumeItems(harness.STUDIO.project).map((item) => item.id),
+    ["item-2"],
+  );
+  // Resuming runs with the profile and params the failed request used, not the board's default.
+  await harness.runStudioPending();
+  const resumeRequest = requests.filter((entry) => entry.url.endsWith("/run-pending")).pop();
+  assert.deepEqual(JSON.parse(resumeRequest.options.body), {
+    profile: "flux3_klein", params: { seed: 7 }, item_ids: ["item-2"],
+  });
+  assert.equal(harness.STUDIO.resume.has("project-1"), false);
+  harness.STUDIO.resume.clear();
+
+  // A batch edit finishing for project A must not clear what is staged for B.
+  const staged = (id) => ({ id, name: id, url: `/media/inputs/${id}` });
+  harness.STUDIO.project = { id: "edit-a", settings: { workflow: "edit" }, items: [] };
+  harness.setStudioEditSources("edit-a", [staged("src-a")]);
+  bySelector("#studio-edit-prompt").value = "cooler tones";
+  editDeferred = true;
+  const delayedEdit = harness.submitStudioBatchEdit(false);
+  while (!resolveEdit) await new Promise((resolve) => setImmediate(resolve));
+  harness.STUDIO.project = { id: "edit-b", settings: { workflow: "edit" }, items: [] };
+  harness.setStudioEditSources("edit-b", [staged("src-b")]);
+  resolveEdit();
+  await delayedEdit;
+  editDeferred = false;
+  assert.deepEqual(harness.studioEditSources("edit-b").map((entry) => entry.id), ["src-b"]);
+  assert.equal(harness.studioEditSources("edit-a").length, 0);
+  assert.equal(harness.STUDIO.project.id, "edit-b");
+
+  // A bundle import finishing for A must not swap the open project or close B's dialog.
+  const dialogA = Symbol("dialog-a");
+  harness.STUDIO.project = { id: "proj-a", items: [] };
+  harness.STUDIO.transfer = {
+    dialog: dialogA, projectId: "proj-a", source: null, detail: null, request: null,
+  };
+  bySelector("#studio-transfer-bundle-look").checked = false;
+  const delayedBundle = harness.importStudioBundle({ name: "a.zip" });
+  while (!resolveBundle) await new Promise((resolve) => setImmediate(resolve));
+  const dialogB = Symbol("dialog-b");
+  harness.STUDIO.project = { id: "proj-b", items: [] };
+  harness.STUDIO.transfer = {
+    dialog: dialogB, projectId: "proj-b", source: null, detail: null, request: null,
+  };
+  resolveBundle();
+  await delayedBundle;
+  resolveBundle = null;
+  assert.equal(harness.STUDIO.project.id, "proj-b");
+  assert.equal(harness.STUDIO.transfer.dialog, dialogB);
+  assert.equal(harness.STUDIO.transfer.projectId, "proj-b");
+
+  // A source lookup from a closed dialog must not show its error or rows in the next one.
+  const lookupDialog = () => ({
+    dialog: Symbol("dialog"), projectId: "proj-b", source: null, detail: null, request: null,
+  });
+  for (const [id, expectsError] of [["lookup-fail", true], ["lookup-ok", false]]) {
+    harness.STUDIO.transfer = lookupDialog();
+    const staleLookup = harness.loadStudioTransferSource(id);
+    while (!lookups["/api/studio/projects/" + id]) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const reopened = lookupDialog();
+    harness.STUDIO.transfer = reopened;
+    bySelector("#studio-transfer-error").textContent = "";
+    bySelector("#studio-transfer-pick").innerHTML = "";
+    lookups["/api/studio/projects/" + id]();
+    await staleLookup;
+    assert.equal(bySelector("#studio-transfer-error").textContent, "", expectsError ? "error" : "rows");
+    assert.equal(bySelector("#studio-transfer-pick").children.length, 0);
+    assert.equal(harness.STUDIO.transfer.detail, null);
+  }
+
+  // The current lookup still renders.
+  harness.STUDIO.transfer = lookupDialog();
+  const liveLookup = harness.loadStudioTransferSource("lookup-ok");
+  while (!lookups["/api/studio/projects/lookup-ok"]) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  lookups["/api/studio/projects/lookup-ok"]();
+  await liveLookup;
+  assert.equal(harness.STUDIO.transfer.detail.id, "lookup-ok");
+  assert.equal(bySelector("#studio-transfer-pick").children.length, 1);
 
   harness.state.currentJob = {
     ...retryable,

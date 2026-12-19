@@ -33,7 +33,7 @@ class JobCreate(BaseModel):
 
 class StudioProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    template: str = "free"
+    template: str = "single"
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -118,6 +118,7 @@ class ChatActionRequest(BaseModel):
     service: str | None = Field(default=None, max_length=32)
     job_id: str | None = Field(default=None, max_length=64)
     lines: int = Field(default=80, ge=1, le=400)
+    args: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatCompactRequest(BaseModel):

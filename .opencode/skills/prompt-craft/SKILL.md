@@ -1,6 +1,6 @@
 ---
 name: prompt-craft
-description: Turn a reference, vague look or rough idea into concrete prompt directions for Loom's image and video profiles. Use for style, lighting, lens, composition, materials, palette, negative prompts or reusable prompt writing.
+description: Turn a reference, vague look or rough idea into concrete prompt directions for Kiyora's image and video profiles. Use for style, lighting, lens, composition, materials, palette, negative prompts or reusable prompt writing.
 ---
 
 # Prompt craft

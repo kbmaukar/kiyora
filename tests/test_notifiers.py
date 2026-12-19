@@ -17,7 +17,7 @@ def test_validate_discord_url():
 def test_caption_truncates():
     job = {"prompt": "x" * 500, "profile": "sdxl_fast", "duration_label": "1.2s"}
     caption = notifiers._caption(job)
-    assert "Loom" in caption
+    assert "Kiyora" in caption
     assert len(caption) < 400
 
 
@@ -28,7 +28,7 @@ def test_caption_counts_multiple_references():
         "duration_label": "194.4s",
         "inputs": ["u1", "u2"],
     }
-    assert "Loom · flux3_edit · 2 refs · 194.4s" in notifiers._caption(job)
+    assert "Kiyora · flux3_edit · 2 refs · 194.4s" in notifiers._caption(job)
     single = {**job, "inputs": ["u1"], "input_id": "u1"}
     assert "refs" not in notifiers._caption(single)
 
@@ -44,6 +44,6 @@ def test_attachment_name_matches_download_naming(tmp_path):
     path.write_bytes(b"png")
     job = {"title": "Lone Lighthouse", "created_at": "2026-01-02T03:04:05+00:00"}
     name = notifiers._attachment_name(job, path)
-    assert name.startswith("kiyora_v01_lone-lighthouse_")
+    assert name.startswith("kiyora_v1.0_media_lone-lighthouse_")
     assert name.endswith(".png")
     assert notifiers._read(path, name)[0] == name

@@ -2,7 +2,7 @@
 
 `app/assistant_providers.py` is the provider boundary used by Kiyora Chat and
 Enhance. With no explicit persisted provider, both routes resolve to keyless
-Qwen Local; legacy `lumi` or OpenCode session metadata does not change that
+Qwen Local; a stored `kira` engine or OpenCode session metadata does not change that
 default.
 
 ## Public contract

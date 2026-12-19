@@ -7,12 +7,8 @@ intentionally a starting direction while the public-share work is in progress.
 
 - Product: **Kiyora**
 - Assistant: **Kira**
-- The old names Loom/Lumi are retired from user-facing copy, assets, docs, and
-  identifiers as part of the rename pass.
-
-> **Implementation vs. brand.** The shared core renders **Kiyora** and **Kira**.
-> "Kiyora" and "Kira" are the product and assistant names; remaining `loom-*`
-> operational identifiers are compatibility details, not brand copy.
+- Use these names everywhere: UI, docs, CLI, assistant tools (`kiyora_*`), headers
+  (`X-Kiyora-*`), `KIYORA_*` variables, CSS and DOM ids, and the plugin folder.
 
 ## Direction
 
@@ -41,8 +37,8 @@ icon and a word.
 | `--inset` | Fields | `#080C12` | `#F5FAFB` |
 | `--line` / `--ctl` | Hairlines / control edges | `#1A2534` / `#5C7088` | `#B3C5CC` / `#5E7587` |
 | `--text` / `--muted` / `--faint` | Text | `#E7EEF7` / `#8A9BB0` / `#7B8EA6` | `#0C1622` / `#34495D` / `#47596C` |
-| Primary | Mint text · fill | `#6EE7B7` · `#6EE7B7→#67E8F9` | `#096048` · same fill |
-| Studio | Violet text · fill | `#8B8CF8` · `#8B8CF8→#6EE7B7` | `#4343BA` · same fill |
+| Primary | Mint text · fill | `#6EE7B7` · `#6EE7B7→#67E8F9` | `#096048` text · purple fill `#6558DC→#4F63D8` (135°) with white label (`--grad-primary`, `--cta-ink`) |
+| Studio | Violet text · fill | `#8B8CF8` · `#8B8CF8→#6EE7B7` | `#4343BA` · same fill (violet → mint, dark label) |
 | Paid | Gold text · fill | `#FDE047` · `#FDE047→#EAB308` | `#6E5000` · same fill |
 | ok / warn / danger / running | Status text | `#34D399` `#FBBF24` `#FB7185` `#67E8F9` | `#086741` `#7F4B00` `#A81D38` `#085E73` |
 
@@ -71,6 +67,10 @@ command header. Studio keeps rail │ board │ inspector, with a tree rail, sce
 numbered items with state flags, and a property-list inspector with a sticky
 "Generate next take". Kira opens as a header-toggled overlay. Below ~700 px the
 panes collapse to one column; Studio's inspector becomes a bottom sheet.
+Above 1060 px the outer panes are draggable (Create 240–520 / 260–560 px, Studio
+200–420 / 280–560 px, never leaving 360 px for the centre), also by arrow keys,
+reset by double-click, and remembered per view. The theme control is a single
+Tide ↔ Mist toggle (sun/moon swap, no system option or menu).
 
 **Mark and wordmark.** A monolithic K (vertical stem plus one diagonal aperture)
 on a navy tile, K in `#E7EEF7`; the aperture dot is the mint→cyan gradient. The
@@ -99,27 +99,37 @@ something verified in the specimens, it says so.
 
 ### Logo and wordmark usage
 
-- **Lockup.** Mark + uppercase **KIYORA** (600, +0.22 em tracking). Use the lockup
-  in the header and on public pages; use the mark alone where space is below
-  ~96 px wide (favicon, app icon, avatar, tab).
-- **Clear space:** at least one K stem-width on all sides. **Minimum size:** mark
-  16 px; lockup 80 px wide (wordmark text no smaller than 12 px).
-- **Colour:** the navy tile is fixed in both themes; the aperture dot is the
-  mint→cyan gradient. Allowed mono versions: pale `#E7EEF7` on navy, ink
-  `#0C1622` on light, and ink on the mint→cyan gradient. No other colours.
-- **Don't:** recolour the tile, put the gradient dot on a mint or cyan field,
-  outline or stretch the K, add effects (glow, shadow, bevel), set the wordmark in
-  another typeface, or write the name in all caps in running text.
+- **Lockup.** Mark + uppercase **KIYORA** set as live text in a condensed grotesk
+  (`"Avenir Next Condensed", "DIN Condensed", "Arial Narrow", sans-serif`, 700,
+  +0.32 em tracking, 16 px in the 44 px header). The full specification (geometry,
+  colour mapping, motion, don'ts) is in [docs/brand/README.md](docs/brand/README.md).
+  The mark is **Viewfinder Spark**: crop-corner brackets framing a four-point
+  spark. Use the mark alone below ~96 px wide (favicon, app icon, tab, phone
+  header).
+- **Clear space:** at least one bracket arm (14 of 64 units) on all sides.
+  **Minimum size:** mark 16 px.
+- **Colour:** the frame takes the text colour (`currentColor`). On Tide (dark)
+  the spark is the mint → cyan gradient (`#6ee7b7` → `#67e8f9`, 135°); on Mist
+  (light) it is solid Kira purple `#5b5bd6` (`--star-a`/`--star-b`). In the app the mark does
+  **not** change with a paid profile: gold is a chip on the profile and on
+  Generate only (the gold-spark file is for exports). The favicon and app icons
+  set the mark on `#0a0e14`.
+- **Don't:** recolour the frame, box the spark, rotate it, add points or
+  sparkles, use the retired K marks, or write the name in all caps in running
+  text.
 - **Prose:** always **Kiyora** and **Kira**, title case. Uppercase KIYORA appears
   only in the lockup.
 
 ### Kira
 
-- Mark: ring + gradient dot, three states (idle, thinking, speaking). Sizes 16,
-  20, 24, 32 px in the UI; 56 px for empty states. Never overlays the K; never a
-  face, avatar photo or mascot.
-- Respects reduced motion: the dot stays still and the state is carried by a text
-  label ("Thinking…").
+- Mark: the **spark on its own**, in the Kiyora star's colour: cyan `#67e8f9` on
+  Tide and purple `#5b5bd6` on Mist (`--star-kira`; `--kira` stays violet for
+  text and edges). Never gold, never inside the brackets, never a face or mascot.
+  12 px minimum; 16–20 px in the UI.
+- States: idle is static; thinking and streaming pulse the opacity (2.4 s); the
+  button shows a dashed outline and a muted spark when the assistant is
+  unavailable (never amber, which would read as Paid); error is danger-tinted.
+  Reduced motion stops the pulse and the state is carried by the text label.
 - Name in copy: "Kira" with no honorific or role suffix; the mode badge
   (guide / admin / workspace) carries capability.
 
@@ -198,9 +208,8 @@ something verified in the specimens, it says so.
 - Kira: answer first, one recommendation, exact next step, no filler or closing
   offers; warm and idea-forward for prompts, precise for operations. Reusable
   prompts and commands go in code blocks with a Copy action.
-- Replace Loom → Kiyora and Lumi → Kira everywhere users meet them (UI strings,
-  page titles, tooltips, stop notice, docs, tests, generated text). Operational
-  identifiers follow the rename checklist in the plan, not this document.
+- Say Kiyora and Kira everywhere users meet them: UI strings, page titles,
+  tooltips, the stop notice, docs, tests and generated text.
 - **Descriptor (decided):** "Kiyora is a local-first prompt-to-media studio."
   **Tagline (provisional, optional):** "Prompt in, picture out." Revisit before the
   public release; do not use it in the app UI until confirmed.
@@ -209,18 +218,19 @@ something verified in the specimens, it says so.
 
 | Asset | Path and format |
 |---|---|
-| Mark and mono variants | `static/brand/kiyora-mark.svg`, `kiyora-mark-mono-pale.svg`, `kiyora-mark-mono-ink.svg` (**exist**) |
-| Kira mark | `static/brand/kira-mark.svg` (**exists**; ring uses `currentColor`, default `#8A9BB0`) |
-| Wordmark | Live text in Geist 600, +0.22 em, uppercase. No SVG file until the font is bundled and can be outlined |
-| Favicon / app icon | `static/favicon.svg` (primary), `favicon-32.png`, `apple-touch-icon-180.png`, `icon-512.png` (**exist**); the last two export from `static/brand/app-icon-fullbleed.svg`, a full-bleed square with the K scaled 1.35× |
+| Mark | `static/brand/kiyora-mark.svg` (on dark), `kiyora-mark-on-light.svg` (purple spark), `kiyora-mark-paid-on-dark.svg` (exports only); the header uses the inline SVG (`templates/index.html`, `templates/_brand_mark.html`) so the frame follows `currentColor` |
+| Kira mark | `static/brand/kira-mark.svg` (`#67e8f9`), `kira-mark-on-light.svg` (`#5b5bd6`); in the UI an inline spark filled with `--star-kira` |
+| Wordmark | Live text, condensed grotesk 700, +0.32 em, uppercase. No SVG file and no web font |
+| Favicon / app icon | `static/favicon.svg` (primary, mark on a `#0a0e14` tile), `favicon-32.png`, `apple-touch-icon-180.png`, `icon-512.png`; the last two export from `static/brand/app-icon-fullbleed.svg` (full-bleed square, mark at 78 %) |
+| Tab icon (busy) | `static/tab-icon.js` swaps the favicon for eight pre-rendered mint → cyan spark frames with a pulsing halo while the queue is active (favicons cannot run CSS or SMIL animation); it restores the stock icons when idle and holds one mid-glow frame under `prefers-reduced-motion` |
+| Source files | [docs/brand/](docs/brand/README.md) holds the master SVGs and the usage spec |
 | Social preview | `docs/brand/social-preview-1280x640.png` (**not yet made**) |
 | Screenshots | `docs/screenshots/<view>-<theme>.png`, e.g. `create-tide.png`, `studio-mist.png`; 1440 × 900, 1×, PNG |
 
 Screenshots and previews use only committed sample media (`studio/samples/`),
 contain no personal prompts, paths or account data, and show the intended names.
-Brand assets are authored as SVG; PNGs are exports, not sources. The files are
-in the repository but **not yet referenced by the app**: wiring the favicon and
-header mark into `templates/` belongs to Stage A of the plan.
+Brand assets are authored as SVG; PNGs are exports, not sources. The favicon,
+touch icons and header mark are wired into `templates/`.
 
 ### Token migration map (for the implementation pass)
 
@@ -247,12 +257,50 @@ new names. `static/app.css` `:root` becomes the dark token set; a
 
 Sequenced in [the V1 plan](docs/kiyora-shared-core-plan.md#brand-and-ui-workstream):
 tokens, marks and type first (with the rename), then the Create/Studio layout.
-V1.0 Stage C ships Mist plus the persisted System / Dark / Light browser setting
-across Create, Studio, Outputs and Metrics. The command palette, phone tab bar and
-expanded touch targets remain deferred to V1.1. Nothing in Stage C requires a
-backend change.
+V1.0 ships Tide and Mist with the persisted System / Dark / Light browser setting
+across Create, Studio, Outputs and Metrics, the ⌘K command palette, the phone tab
+bar and 36 px touch targets at ≤ 700 px. The Local / Paid header switch is
+deliberately not part of the UI. Nothing here requires a backend change.
 
-## Current implementation baseline
+## Current implementation (Tide / Mist)
+
+Evidence: `templates/index.html`, `static/app.css`, `static/app.js`,
+`static/studio.js`, `static/palette.js`; verified in headless Chrome at 1440,
+1024, 768 and 390 px in both themes (no horizontal overflow, no duplicate ids, no
+text under 11 px on Create and Studio).
+
+- **Header (44 px).** Mark + KIYORA │ ⌘K command bar │ Create / Studio segmented
+  switch · status pill (Ready / Starting / Partial / Offline / Error, "Generating"
+  while busy) · Kira, theme, docs, settings icon buttons. The version number lives
+  in Settings. At ≤ 700 px the header keeps the mark, pill and icons; navigation
+  moves to a fixed bottom tab bar (Create, Studio, History, Kira).
+- **Create.** Three panes: composer (28 px controls, segmented Quality / Aspect /
+  Creativity presets, recipe chip, reference dropzone, Advanced group holding
+  negative prompt, LoRA and notifiers, one Generate) │ monitor stage (dark in both
+  themes, corner ticks, state chip, sampling overlay, transport bar with n / N, meta,
+  download, folder, re-run, delete, then Use as input / Upscale / Save as recipe,
+  warnings, folded Details and Revise, resource status bar) │ tabs for History,
+  Metrics and Recipes. ≤ 1060 px the third pane drops below; ≤ 700 px the order
+  is monitor, composer, tabs.
+- **Studio.** 240 px rail (projects with scene tree, start-from templates) │ board
+  (project header, locked-direction card, brief and pins, batch add, scene-numbered
+  cards with corner state flags, export row) │ 320 px inspector with a sticky
+  "Generate next take". At ≤ 700 px the inspector is a bottom sheet above the tab
+  bar.
+- **Kira.** A non-modal panel docked under the header (right, 400 px), violet
+  spark, assistant-coloured left edge on replies; on phones it fills the area
+  above the tab bar.
+- **Paid.** No scope switch. A paid profile shows a gold coin chip beside the
+  profile, and Generate carries the estimate (`≈$0.05`) in a dark pill; gold is
+  used nowhere else in the shell. Settings → Paid keeps backends and the ledger.
+  History, Metrics, the gallery and `/metrics` list every job (`mode=all`); the
+  API still defaults to Local when `mode` is absent, and `mode=local|paid` still
+  filters.
+
+## Pre-Tide baseline (historical)
+
+This section records the app before the Tide / Mist alignment pass; it is kept as
+evidence, not as a description of the current UI.
 
 Visual reference: [brand-current-state.html](docs/brand-current-state.html)
 (static, opens without a server). Evidence: `templates/index.html`,
@@ -280,8 +328,8 @@ Result viewer (prev/next, download, folder, re-run, delete). ≤1100px it reads
 composer → metrics → result → history.
 
 **Studio** is a three-column workspace for projects that go
-**draft → lock → produce**: Projects rail (Image / Video groups, "Start from"
-templates) │ Board (locked-direction card, brief and pins, batch add, item cards,
+**draft → lock → produce**: Projects rail (Image / Video groups; starter
+templates are chosen in New Project) │ Board (locked-direction card, brief and pins, batch add, item cards,
 exports) │ Inspector (label, prompt, Draft / Cast / Parameters / References,
 "Generate next take", Takes). Rail 220–260px, inspector 260–330px.
 
@@ -298,14 +346,6 @@ exports) │ Inspector (label, prompt, Draft / Cast / Parameters / References,
 | Motion | pulse 1.2s / blink 1.6s while generating, indeterminate bar 1.4s, toast pop 180ms, press 1px; `prefers-reduced-motion` disables all |
 | Voice | literal, verb-first UI copy; assistant answers first, ≤5 bullets, one recommendation, no filler; errors terse |
 | Identity | typed "◆" in a mint→cyan rounded square plus plain wordmark; no SVG logo, no favicon, no assistant mark |
-
-**Naming inconsistencies today.** README says "the product is Loom"; this file
-says Loom/Lumi are retired. The title comes from a template variable but the
-brand-home tooltip, assistant drawer, stop notice and service buttons hard-code
-"Loom"/"Lumi" (`templates/index.html`, `static/app.js`). Operational names —
-`loom` CLI, `LOOM_*`, `data/loom.db`, `loom/` output prefix, `X-Loom-*`,
-`loom-*` agents, `lumi/<session>` branches — also carry the old names. This is an
-inventory, not a rename decision.
 
 **Theme.** Tide and Mist ship in V1.0. The shared browser preference supports
 System, Dark and Light; System follows the OS while open, and manual choices
@@ -335,14 +375,14 @@ paths and token migration.
 
 What remains needs production work or a later decision, not more direction:
 
-- Review the mark at 16 px (the 32 px favicon was exported and viewed, the
-  16 px rendering was not), and make the social preview image.
+- Make the social preview image (the mark was checked at 16 and 32 px).
 - Bundle and licence-check Geist / Geist Mono.
 - Confirm or replace the provisional tagline.
 - Continue the T028 host qualification for Mist on real displays and under
   colour management; the tinted ground and brown-looking gold text remain the
   first visual review items.
-- The ⌘K command palette remains deferred to V1.1.
+- Run the Create view against a live ComfyUI host (generating, queued, failed and
+  warning states were verified from seeded data and fixtures only).
 - Final screen-reader audit of the implemented UI; the offline/browser T021
   fixture verifies keyboard focus, reduced motion and rendered pairs, not
   assistive-technology announcements.

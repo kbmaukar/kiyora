@@ -1,8 +1,10 @@
 [project]
 name = "kiyora"
-version = "0.1.0"
+version = "1.0.0"
 description = "Kiyora — a local prompt-to-media studio for ComfyUI"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
@@ -23,7 +25,11 @@ dev = [
   "build>=1.2",
   "pytest>=8",
   "pytest-asyncio>=0.24",
+  "pytest-xdist>=3.6",
   "ruff>=0.17",
+]
+mcp = [
+  "mcp>=2.4,<3",
 ]
 postprocess = [
   "opencv-python-headless>=4.10",
@@ -46,6 +52,12 @@ packages = ["app"]
 "loras" = "app/resources/loras"
 "models/catalog.json" = "app/resources/models/catalog.json"
 "docs/assistant-map.md" = "app/resources/docs/assistant-map.md"
+"docs/operations.md" = "app/resources/docs/operations.md"
+"docs/reference.md" = "app/resources/docs/reference.md"
+"docs/studio.md" = "app/resources/docs/studio.md"
+"docs/kira.md" = "app/resources/docs/kira.md"
+"docs/configuration.md" = "app/resources/docs/configuration.md"
+"docs/mcp.md" = "app/resources/docs/mcp.md"
 "AGENTS.md" = "app/resources/AGENTS.md"
 "README.md" = "app/resources/README.md"
 
@@ -60,6 +72,12 @@ include = [
   "/loras",
   "/models/catalog.json",
   "/docs/assistant-map.md",
+  "/docs/operations.md",
+  "/docs/reference.md",
+  "/docs/studio.md",
+  "/docs/kira.md",
+  "/docs/configuration.md",
+  "/docs/mcp.md",
   "/AGENTS.md",
   "/tests",
   "/README.md",
@@ -71,6 +89,7 @@ include = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = ["critical: fast critical-path tests run by CI Validate (see tests/conftest.py)"]
 
 [tool.ruff]
 line-length = 100

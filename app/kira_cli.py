@@ -5,10 +5,8 @@ no remote, so the branch never leaves the machine: this command fetches it into
 the real repository, prints the diffstat and leaves the merge to the owner.
 
 Usage:
-    loom kira list
-    loom kira land <session-id-or-clone-path> [--merge] [--force]
-
-``loom lumi ...`` remains an accepted legacy invocation.
+    kiyora kira list
+    kiyora kira land <session-id-or-clone-path> [--merge] [--force]
 """
 
 from __future__ import annotations
@@ -69,7 +67,7 @@ def resolve_clone(ref: str) -> Path:
             raise LandError(f"ambiguous workspace: {names}")
 
     raise LandError(
-        f"no workspace for {ref!r} under {root}. Try `loom kira list`."
+        f"no workspace for {ref!r} under {root}. Try `kiyora kira list`."
     )
 
 
@@ -104,10 +102,8 @@ def list_workspaces() -> int:
 def land(ref: str, *, merge: bool = False, force: bool = False) -> int:
     clone = resolve_clone(ref)
     branch = _branch(clone)
-    if not branch.startswith(("kira/", "lumi/")):
-        raise LandError(
-            f"{clone} is on {branch or 'no branch'}, not a kira/ or legacy lumi/ branch"
-        )
+    if not branch.startswith("kira/"):
+        raise LandError(f"{clone} is on {branch or 'no branch'}, not a kira/ branch")
     if not _clean(clone):
         raise LandError(
             f"{clone} has uncommitted changes. Ask Kira to commit them first; "
@@ -158,7 +154,7 @@ def land(ref: str, *, merge: bool = False, force: bool = False) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="loom kira",
+        prog="kiyora kira",
         description="List or land Kira workspace branches.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -178,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
             return list_workspaces()
         return land(args.ref, merge=args.merge, force=args.force)
     except LandError as exc:
-        print(f"loom kira: {exc}", file=sys.stderr)
+        print(f"kiyora kira: {exc}", file=sys.stderr)
         return 1
 
 

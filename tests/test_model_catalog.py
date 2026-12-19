@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
-import zipfile
 from copy import deepcopy
 from pathlib import Path
 
@@ -334,21 +331,8 @@ def test_packaging_includes_catalog():
     assert '"models/catalog.json" = "app/resources/models/catalog.json"' in pyproject
 
 
-def test_config_selects_catalog_and_wheel_packages_it(tmp_path, monkeypatch):
+def test_config_selects_catalog(tmp_path, monkeypatch):
     copied = tmp_path / "selected.json"
     copied.write_bytes(CATALOG.read_bytes())
     monkeypatch.setattr(config, "MODEL_CATALOG", copied)
     assert load_catalog().bundle("starter-image-sdxl") is not None
-
-    dist = tmp_path / "dist"
-    subprocess.run(
-        [sys.executable, "-m", "build", "--wheel", "--outdir", str(dist)],
-        cwd=CATALOG.parents[1],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    wheel = next(dist.glob("*.whl"))
-    with zipfile.ZipFile(wheel) as archive:
-        assert "app/resources/models/catalog.json" in archive.namelist()

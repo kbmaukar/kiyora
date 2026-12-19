@@ -1,4 +1,4 @@
-# Loom
+# Kiyora
 
 A local, lightweight prompt-to-media studio for ComfyUI. Prompt, drop an image or
 video, pick a profile, and get results — no node graphs.
@@ -42,6 +42,7 @@ video, pick a profile, and get results — no node graphs.
 - [Post-processing](#post-processing)
 - [Recipes and Studio](#recipes-and-studio)
 - [Assistant](#assistant)
+- [Agents (MCP)](#agents-mcp)
 - [Webhooks](#webhooks-for-remote-clients)
 - [Notifications](#notifications)
 - [Sending media in](#sending-media-in)
@@ -53,26 +54,27 @@ video, pick a profile, and get results — no node graphs.
 - [Development](#development)
 - [Troubleshooting](#troubleshooting)
 - [Known limits](#known-limits)
+- [License](#license)
 
 ---
 
 ## Quick start
 
 ```bash
-loom start
+kiyora start
 ```
 
-`loom start` opens <http://127.0.0.1:7860> in your default browser (set
-`LOOM_NO_BROWSER=1` to skip that). The header shows the **Local │ Paid** switch and
+`kiyora start` opens <http://127.0.0.1:7860> in your default browser (set
+`KIYORA_NO_BROWSER=1` to skip that). The header shows the **Local │ Paid** switch and
 one read-only status pill: **Ready** when ComfyUI and the LLM are both up,
 otherwise **Starting…**, **Partial**, **Offline** or **Error**; it switches to
 a blinking **Generating** while the queue is busy. The three service pills live in
 **Settings → Services**: **Stack** starts or stops both, and **ComfyUI** / **LLM**
-toggle one at a time. **Restart Loom** sits on the service-status row in amber
-and red **Stop Loom** sits beside it; both keep the services up and interrupt any
+toggle one at a time. **Restart Kiyora** sits on the service-status row in amber
+and red **Stop Kiyora** sits beside it; both keep the services up and interrupt any
 queued or running job. Restart reloads the page once the app is back; stopping
-covers the page with a **Loom stopped** notice so you know to close the tab
-(`loom stop` from a terminal triggers the same notice).
+covers the page with a **Kiyora stopped** notice so you know to close the tab
+(`kiyora stop` from a terminal triggers the same notice).
 
 The **Local │ Paid** switch beside the logo scopes the studio. **Local** is this
 machine's GPU; **Paid** is any remote ComfyUI backend, metered or unmetered.
@@ -83,7 +85,7 @@ budget section; the choice is kept in the address bar (`?mode=paid`) and in the
 browser. A job's scope follows the backend it actually ran on, so the two
 histories never mix. With no enabled remote backend (the shipped Vast stub is
 disabled), Paid stays disabled and **Set up Paid** opens Settings → Paid. Adding
-a backend to `backends.json` requires a Loom restart before the switch enables.
+a backend to `backends.json` requires a Kiyora restart before the switch enables.
 
 `kiyora start` starts the UI only. Use `kiyora up` when ComfyUI and LLM start
 commands are configured.
@@ -139,6 +141,7 @@ One portable command, `kiyora`.
 | `kiyora models …` | List fit choices and run install, verify or repair operations to a terminal result |
 | `kiyora free [--llm]` | Ask ComfyUI to unload cached models; `--llm` stops an owned LLM process too |
 | `kiyora ask [--admin] "…"` | Kira from the terminal |
+| `kiyora mcp [--transport stdio\|streamable-http]` | Serve Kiyora to external agents over MCP (needs `kiyora[mcp]`); see [docs/mcp.md](docs/mcp.md) |
 
 Bare `kiyora` prints help. Setup uses the same server-side fit and SFW policy
 checks as the Model Manager; `--override-exceeds-specs` requires an explicit
@@ -151,31 +154,31 @@ have to remember ports:
 
 | URL | Service |
 |---|---|
-| <http://127.0.0.1/> | Loom UI and API |
+| <http://127.0.0.1/> | Kiyora UI and API |
 | <http://127.0.0.1/llm/> | Prompt LLM chat + OpenAI-compatible API |
 | <http://127.0.0.1/comfy/> | ComfyUI node graph |
 
-WebSockets (ComfyUI) and SSE (Loom) pass through. The site config is
-`/etc/nginx/sites-available/loom` (copy of `deploy/nginx-loom.conf`); nginx
+WebSockets (ComfyUI) and SSE (Kiyora) pass through. The site config is
+`/etc/nginx/sites-available/kiyora` (copy of `deploy/nginx-kiyora.conf`); nginx
 starts with systemd. A custom
-`loom start -p PORT` changes the direct UI port only — the proxy stays on
+`kiyora start -p PORT` changes the direct UI port only — the proxy stays on
 `7860`, so use the direct URL in that case.
 
 ### Typical sessions
 
 ```bash
 # Starting work
-loom up                  # everything on
+kiyora up                  # everything on
 
 # Or: UI first, services from the header toggle
-loom start
+kiyora start
 
 # Checking
-loom status
-loom doctor
+kiyora status
+kiyora doctor
 
 # Finished
-loom down                # refuses while a job is active unless --force
+kiyora-wsl down                # refuses while a job is active unless --force
 ```
 
 ---
@@ -185,20 +188,20 @@ loom down                # refuses while a job is active unless --force
 **Header**
 
 - **Local / Paid** — scopes profiles, History, Metrics and the budget section.
-  Paid is disabled until a remote backend is configured and Loom restarted.
+  Paid is disabled until a remote backend is configured and Kiyora restarted.
 - **ComfyUI / LLM dots** — green = ready, amber = starting, grey = stopped,
   red = error. Click either one to toggle that service alone.
 - **Assistant** — opens the chat drawer.
 - **Create / Studio** — the header toggle switches between the prompt panel and
   the project workspace. The scope switch next to it picks Local or Paid.
 - **Docs** — the README rendered in-app, plus a **Paths** tab with runtime folders and service endpoints.
-- **Settings** — the global power toggle, free-memory and restart-Loom actions, live GPU/RAM usage, enhance engine and studio notes, notifications, paid budget with backend health, recent ledger and confirm-to-spend (Paid scope), and the adult/NSFW policy.
+- **Settings** — the global power toggle, free-memory and restart-Kiyora actions, live GPU/RAM usage, the assistant provider and studio notes, notifications, paid budget with backend health, recent ledger and confirm-to-spend (Paid scope), and the adult/NSFW policy.
 
 **Create panel**
 
 - **Profile** — what kind of job to run. Grouped **Image / Edit / Video / Utility**.
 - **Prompt / Negative** — the description and exclusions.
-- **Enhance prompt** — rewrites a short prompt with the local Qwen3 LLM or Lumi (Settings → Generation).
+- **Enhance prompt** — rewrites a short prompt with the assistant provider chosen in Settings → Assistant → Provider (local Qwen by default), the same one Chat uses.
 - **Drop zone** — image or video input for edit/animate profiles. It is hidden
   when the selected profile does not use an input.
 - **Presets** — quality/effort, aspect, creativity (per profile).
@@ -238,10 +241,11 @@ duration. **Re-use** loads that profile, prompt and settings into the Create
 pane in one click. This works for any job opened from History, not just the
 latest one.
 
-Downloads use a readable name: `kiyora_v01_<title>_<YYYYMMDD-HHMMSS>.<ext>`
-(for example `kiyora_v01_lone-lighthouse-dusk_20261212-183500.png`). Multiple
+Downloads use a readable name: `kiyora_<vX.Y>_<model>_<title>_<YYYYMMDD>_<HHMMSS>.<ext>`
+(for example `kiyora_v1.0_flux3_lone-lighthouse-dusk_20261212_183500.png`; the
+model tag comes from the profile, see `MODEL_SHORT` in `app/naming.py`). Multiple
 outputs get `_01`, `_02`, … before the extension. Rerun/revised jobs carry that
-marker in the filename too (for example `kiyora_v01_rerun-…`).
+marker in the filename too (for example `kiyora_v1.0_flux3_rerun-…`).
 
 The folded **Revise** section has two paths:
 
@@ -255,7 +259,11 @@ The folded **Revise** section has two paths:
 
 Leave the change empty to re-run the exact same prompt.
 
-**History** — a taller list of 12 jobs per page with thumbnails and a short
+**History** — **Select** turns each row into a checkbox for batch work:
+**Download** zips the selected outputs under their download names
+(`POST /api/jobs/archive`), **Compare** opens two selected images in the A/B
+view, and **Delete** removes the selection (running jobs are skipped). A taller
+list of 12 jobs per page with thumbnails and a short
 AI-generated title (hover for the full prompt). **Newer** / **Older** move
 between pages. Re-runs and revisions are marked in the title: **Rerun · …**,
 **Revised · …**, **Revised image · …** or **Revised video · …**. Click a job to
@@ -315,15 +323,15 @@ Re-run reproduces the same profile, params, seed and recorded LoRAs. Add text to
 
 ### Normal use
 
-- `loom start` starts the UI. Use the header toggle (or `loom up`) for services.
-- ComfyUI and the LLM are detached process groups: restarting the Loom UI does
+- `kiyora start` starts the UI. Use the header toggle (or `kiyora up`) for services.
+- ComfyUI and the LLM are detached process groups: restarting the Kiyora UI does
   **not** stop them.
-- `loom down` stops services and the UI; `loom services stop` stops only the
+- `kiyora-wsl down` stops services and the UI; `kiyora-wsl services stop` stops only the
   services and leaves the control surface up.
 - Stopping while a job is queued or running is refused. Finish/cancel the job,
   or pass `--force` / `{"force": true}`.
 - Logs: `~/.local/state/ai/comfyui.log`, `~/.local/state/ai/llm.log`,
-  `~/.local/state/ai/loom.log`.
+  `~/.local/state/ai/kiyora.log`.
 
 ### Freeing GPU and RAM between runs
 
@@ -331,14 +339,14 @@ ComfyUI keeps the models from the last job pinned in VRAM and system RAM, and
 the prompt LLM holds roughly 4-5 GB of RAM while idle. On an 8 GB card that is
 often the difference between the next run fitting and hitting an OOM.
 
-- `loom free` asks ComfyUI to unload cached models and empty its CUDA cache.
+- `kiyora free` asks ComfyUI to unload cached models and empty its CUDA cache.
   The next job reloads them from `/mnt/ai` (ext4), usually in seconds.
-- `loom free --llm` also stops the prompt LLM, returning its RAM. Enhance
+- `kiyora free --llm` also stops the prompt LLM, returning its RAM. Enhance
   prompt fails with `503` and history titles fall back to the prompt text until
-  the LLM is started again (`loom llm` or the **LLM** pill in Settings).
+  the LLM is started again (`kiyora-wsl llm` or the **LLM** pill in Settings).
 - The same action is **Free memory** in the Metrics pane. It is refused
   while a job is queued or running; the API accepts `force: true`.
-- For long idle gaps, `loom services stop` returns everything, at the cost of
+- For long idle gaps, `kiyora-wsl services stop` returns everything, at the cost of
   a cold ComfyUI start (up to ~60 s).
 - Optional ComfyUI tuning: `--cache-ram 2 6` caps how much idle model data
   stays cached in RAM (reloads cost disk time), and `--vram-headroom` keeps a
@@ -347,8 +355,8 @@ often the difference between the next run fitting and hitting an OOM.
 
 ### Windows / WSL
 
-- Services do **not** autostart with WSL. One `loom start` per session is enough.
-- The model disk is an ext4 VHDX on `E:`. `loom start` checks
+- Services do **not** autostart with WSL. One `kiyora start` per session is enough.
+- The model disk is an ext4 VHDX on `E:`. `kiyora start` checks
   `/mnt/ai` first. If it is missing or stale after a reboot or `wsl --shutdown`,
   it re-triggers the elevated `WSL-AI-ModelDisk` task and remounts the disk. The
   check is a no-op (~4 ms) when the mount is healthy.
@@ -401,7 +409,7 @@ Drop or pick them in order — **Ref 1** sets the composition and canvas — and
 use the arrows to reorder. Requests above the cap are rejected before queueing.
 On the 8 GB card a two-reference FLUX 3 edit takes about 3 minutes; three
 references OOM at 16 steps.
-Run `loom free` before switching model families or after another GPU job.
+Run `kiyora free` before switching model families or after another GPU job.
 
 `sdxl_photo` uses the standard **Juggernaut Ragnarok** checkpoint without the
 Lightning LoRA, so it uses ~30 steps.
@@ -453,7 +461,7 @@ FLUX 3 Klein ships from a gated Hugging Face repo. The one-time setup is:
    `models/vae`.
 
 The token is only a download credential; inference is local. The optional Qwen3.5
-9B prompt upsampler is not installed. Loom's **Enhance prompt** does the same job
+9B prompt upsampler is not installed. Kiyora's **Enhance prompt** does the same job
 with the local LLM. Both profiles run the distilled model at **16 steps, CFG 1**;
 the edit profile resizes each of up to two references to about 1 MP and
 samples from their latents.
@@ -517,7 +525,7 @@ Rules:
 - `filename_prefix` is always namespaced to `kiyora/<job_id>`.
 - `requires_models` paths are relative to `KIYORA_MODELS_DIR`.
 
-After adding a profile, restart Loom or reload via:
+After adding a profile, restart Kiyora or reload via:
 
 ```bash
 curl -X POST http://127.0.0.1:7860/api/profiles/reload
@@ -530,9 +538,9 @@ only refreshes service health.
 
 ## Remote backends
 
-Local is the default and stays self-contained. You can also point Loom at **any
+Local is the default and stays self-contained. You can also point Kiyora at **any
 remote ComfyUI instance** — an HF Inference Endpoint, HF Space, RunPod, or
-another machine — while Loom keeps the queue, history, metrics and notifications.
+another machine — while Kiyora keeps the queue, history, metrics and notifications.
 
 Copy `backends.example.json` to `backends.json` (gitignored). It ships the local
 backend plus the **disabled Vast.ai Paid stub**; the Paid section below covers
@@ -574,7 +582,7 @@ each job records which backend produced it.
 ### What a remote ComfyUI can and cannot do
 
 - **Works:** a GPU-backed VM/pod (Vast.ai, RunPod) or an HF Endpoint/Space
-  running ComfyUI. Loom uses `/prompt`, `/ws`, `/history`, `/view` and, for
+  running ComfyUI. Kiyora uses `/prompt`, `/ws`, `/history`, `/view` and, for
   reference inputs, `/upload/image`, so the remote side must be ComfyUI with the
   same custom nodes and models.
 - **Does not work:** task-specific serverless APIs (HF Inference Providers,
@@ -704,7 +712,7 @@ version, GPU, VRAM and latency.
 
 ## LoRAs
 
-A LoRA must match the **exact base architecture** it was trained on. Loom keeps
+A LoRA must match the **exact base architecture** it was trained on. Kiyora keeps
 a reviewed catalogue in `loras/registry.json` rather than pulling whatever is
 popular.
 
@@ -722,7 +730,7 @@ pixel-art entries also target `sdxl_fast`.
 | Speed | `sdxl-lightning-4step` | Built into `sdxl_fast`; never offered as an adapter |
 
 Most of the new SDXL entries are NTC **slider** LoRAs (MIT): positive weights
-increase the effect, negative weights reverse it. Loom appends their trigger
+increase the effect, negative weights reverse it. Kiyora appends their trigger
 words automatically. `watercolor`, `3d-render` and `logo-redmond` are full
 concept LoRAs. At most **2** adapters are applied per job.
 
@@ -747,15 +755,15 @@ layers back to CPU.
 ### Managing the catalogue
 
 ```bash
-loom lora search --base sdxl                 # licensed candidates
-loom lora search --base flux --any-license   # include other/none licences
-loom lora add nerijs/pixel-art-xl \
+kiyora lora search --base sdxl                 # licensed candidates
+kiyora lora search --base flux --any-license   # include other/none licences
+kiyora lora add nerijs/pixel-art-xl \
   --profiles sdxl_fast \
   --tags pixel-art,retro --triggers "pixel art" \
   --append-triggers --weight 0.8
-loom lora verify        # files, hashes, key format
-loom lora list
-loom lora remove pixel-art-xl
+kiyora lora verify        # files, hashes, key format
+kiyora lora list
+kiyora lora remove pixel-art-xl
 ```
 
 - **Discovery is interactive; generation never downloads.** A mid-queue fetch
@@ -763,7 +771,7 @@ loom lora remove pixel-art-xl
 - **Licence allow-list** (`apache-2.0`, `mit`, `openrail++`,
   `creativeml-openrail-m`, …). Others need `--any-license`.
 - **safetensors only.** `.pt`/`.bin`/`.ckpt` are pickles that execute code.
-- Entries pin the repo `revision` and record `sha256`; `loom lora verify` re-checks.
+- Entries pin the repo `revision` and record `sha256`; `kiyora lora verify` re-checks.
 - Search filters out ControlNets, diffusers components and files over 1.5 GB.
 
 ### Converting a diffusers-format LoRA
@@ -783,7 +791,7 @@ diffusion_model.transformer_blocks.0.attn.to_k.lora_down.weight
 Convert in place:
 
 ```bash
-loom lora convert path/to/lora.safetensors --out models/loras/name.safetensors
+kiyora lora convert path/to/lora.safetensors --out models/loras/name.safetensors
 ```
 
 It rewrites only the safetensors **header** and copies the tensor bytes
@@ -800,7 +808,7 @@ model's *architecture*:
 | 2.1 (this install) | 32 |
 
 A 60-block LoRA on a 32-block model loads the first 32 blocks and silently drops
-the rest. `loom lora verify` checks key format, not block count. After adding a
+the rest. `kiyora lora verify` checks key format, not block count. After adding a
 LoRA, generate once and confirm the ComfyUI log shows `N patches attached` with
 no `lora key not loaded` lines.
 
@@ -895,7 +903,7 @@ seed, params, references and LoRA weights back onto the selected recipe.
 
 **Studio** is a dedicated view for a workflow project, opened from the header's
 **Create │ Studio** toggle. Projects and starters are grouped under **Image**
-(Character Sprites) and **Video** (Sprite Animation). It follows three phases:
+and **Video**, collapsed until they hold projects. It follows three phases:
 
 ![Studio board with accepted takes and a cast member](docs/screenshots/studio-board.png)
 
@@ -921,6 +929,21 @@ result downloads from the board footer.
 **Batch add items** turns a list of prompts, one per line, into board items, with
 an option to queue a take for each. Drafting, batch and item takes all share the
 normal job queue, so the GPU still runs one job at a time.
+
+**Batch Edit** projects bring in existing images: **Add images** stages the
+sources, one instruction applies to all, and each image becomes a board item.
+**Add & edit all** queues them; **Run pending** retries anything without a take.
+**Assets** moves cast, pinned references and the look between projects, or
+through an exported zip bundle.
+
+The rail groups projects under **Image** and **Video**. Both start collapsed,
+open on their own when they gain a project or hold the open one, and can be
+folded by hand; the choice is remembered. In the inspector, **Area** opens a
+rectangle selector on the item's source image. The area is saved with the item
+and shown on its preview. Generating with an image-edit profile crops the area
+(plus some surrounding context), sends it with the whole image as context, then
+pastes the result back, so everything outside the box stays pixel-identical.
+Text-only profiles refuse an item that has an area.
 
 The inspector leads with the item **Label**, then folds its controls into
 collapsible **Draft**, **Cast**, **Parameters**, **References** and **Takes**
@@ -952,15 +975,19 @@ more stills. One export per format is kept, so exporting again replaces it, and
 deleting the project deletes its exports.
 
 **New Project** asks for **Image** or **Video** first, then offers a flat
-Template list: **Character Sprites** or **None** for stills, **Sprite
-Animation** or **None** for clips. The named starters open with a filled draft
-prompt and a fully configured board of labeled views or frames. The clean
+Template list. The starters are generic workflows, not subject-specific
+examples: **Canvas**, **Image Series** and **Batch Edit** for stills, and
+**Motion** and **Clip Series** for clips. **Canvas** and **Motion** start with
+an empty board; the two series starters open with a filled
+draft prompt and a board of four generic shots to rename or replace. Projects
+made from the earlier starters (`free`, `hero`, `character`, `comic`,
+`character_sheet`, `environment`, `storyboard`, `video`, `video_free`,
+`animation`, `shot_sequence`, `motion_cycle`) keep working through an alias
+table. The clean
 source and package ship no starter preview takes. An operator-configured assets
 root may supply core starter samples, and missing or outside-root files are
 omitted; overlay-origin templates intentionally do not publish preview samples.
-**None** starts with an empty
-board for your own direction and appears as **Create Your Own** on the Studio
-rail. The Studio rail no longer offers legacy session tags;
+The Studio rail no longer offers legacy session tags;
 `POST /api/studio/import-sessions` still imports them for older data. Studio
 jobs write to `data/outputs/<project-slug>-<job-id>/`, so a project's outputs
 stay together.
@@ -1013,10 +1040,13 @@ The **Assistant** button opens **Kira**, the studio assistant built into Kiyora.
 Kira wraps the local [OpenCode](https://opencode.ai) CLI with two project
 agents:
 
+The access below assumes the sandbox described under **Confinement**; without
+it, only OpenCode's permission rules apply.
+
 | Mode | Agent | Default model | Access |
 |---|---|---|---|
 | **Guide** (default) | `kira-guide` | `opencode/deepseek-v4.1-flash-free` (200k, $0) | Live UI snapshot, catalogue and typed stack tools. No repository, no shell, no logs. Web fetch limited to an allowlist of documentation sites. |
-| **Admin** | `kira-admin` | `opencode-go/deepseek-v4.1-flash` (625k, paid) | Repository (including `.git`), `data/` and models read-only, plus shell for inspection. Every write fails with `EROFS`; it returns patches. |
+| **Admin** | `kira-admin` | `opencode-go/deepseek-v4.1-flash` (500k, paid) | Repository (including `.git`), `data/` and models read-only, plus shell for inspection. Under the sandbox every write fails with `EROFS`; it returns patches. |
 | **Admin + Workspace** | `kira-admin` | same | A throwaway clone per chat is the only writable tree. Edit, test and commit there; the real repo stays read-only. |
 
 The toggles are in the drawer header. Guide mode is **enforced by OpenCode
@@ -1024,22 +1054,30 @@ permissions**, not just by a prompt, so prompt injection cannot turn it into a
 shell. A small selector next to the toggle switches between the free and paid
 Flash tier; the choice is remembered in this browser and validated server-side.
 
-**Confinement.** Every assistant run executes under
+**Confinement.** Interactive Chat runs execute under
 [bubblewrap](https://github.com/containers/bubblewrap) with
-`opencode run --standalone`, so tool calls happen inside the namespace rather
-than in OpenCode's shared background service. OpenCode's `worktree/`, `repos/`,
-`snapshot/` and `shell/` stores are masked; only its session database is
-writable. `~/.ssh`, `~/.aws`, `~/.gnupg` and the Windows drives are masked, and
-host-level commands (`sudo`, `systemctl`, `mount`, `dd`, `git push`,
-`loom stop/restart`) are denied. There is no git remote to push to.
+`opencode run --standalone` when bubblewrap is available and
+`KIYORA_CHAT_SANDBOX` is `auto` (default) or `strict`, so tool calls happen inside
+the namespace rather than in OpenCode's shared background service. Without
+bubblewrap, `auto` runs with no filesystem boundary, `strict` refuses to run, and
+`off` disables the namespace. In that state Guide runs from a staged working
+directory (not a boundary) and Admin uses the Kiyora process's own permissions with
+auto-approved tool calls. Under bubblewrap, OpenCode's `worktree/`, `repos/`,
+`snapshot/` and `shell/` stores are masked and only its session database is
+writable. `~/.ssh`, `~/.aws`, `~/.gnupg` and the Windows drives are masked, but
+repo files such as `.env` stay readable in Admin. Host-level commands (`sudo`,
+`systemctl`, `mount`, `dd`, `git push`, `kiyora stop/restart`) are denied by
+permission rules, and a Workspace clone has no git remote to push to. The one-shot
+**Enhance prompt** rewrite through OpenCode uses the tool-free `kira-prompt` agent
+(every action denied); it does not go through the sandbox or the `strict` check.
 
-**Guide** does not mount the repository at all. It runs from a staged runtime
+Under bubblewrap, **Guide** does not mount the repository at all. It runs from a staged runtime
 under `~/.local/state/kiyora/guide/<session>` with only its agent, the skills, the
 action plugin and `data/chat/` (the live snapshot and catalogue). Shell
 interpreters and network clients are masked on top, so Guide cannot inspect
 code even if a tool rule changes.
 
-**Admin** mounts the repo, `.git`, `data/` and the models read-only. Shell works
+Under bubblewrap, **Admin** mounts the repo, `.git`, `data/` and the models read-only. Shell works
 for `git log`, `rg` and similar, but an edit or commit fails with `EROFS`.
 
 **Workspace** creates a `git clone --dissociate` per chat under
@@ -1049,24 +1087,33 @@ The clone starts from `HEAD`, so uncommitted work in the real tree is not
 visible inside it. Land it from the real repo:
 
 ```bash
-loom kira list
-loom kira land <session>
+kiyora kira list
+kiyora kira land <session>
 ```
 
 The first command shows the clones and branches; the second fetches the branch,
 prints the diffstat and leaves the merge to you. Set `KIYORA_CHAT_SANDBOX=strict`
 to refuse to run without bubblewrap, or `off` to disable the namespace
 (permission rules still apply). The namespace confines the filesystem, not the
-network: Kira can still reach Loom's own API and ComfyUI on localhost.
+network: Kira can still reach Kiyora's own API and ComfyUI on localhost.
 
 **Actions.** Kira can repair the stack through typed tools, not a shell:
-`loom_status`, `loom_doctor`, `loom_logs`, `loom_start`, `loom_free` and
-`loom_retry`. `loom_start` re-attaches a detached model disk before starting
+`kiyora_status`, `kiyora_doctor`, `kiyora_logs`, `kiyora_start`, `kiyora_free` and
+`kiyora_retry`. `kiyora_start` re-attaches a detached model disk before starting
 ComfyUI, waits for the health probe and returns the new dot state. `stop` and
 `restart` remain in **Settings → Services** because they kill in-flight work.
 
-The terminal `loom ask` uses the same `kira-guide` agent, so it follows Guide's
-UI-only scope; use `loom ask --admin` when you want it to read the repository.
+Kira can also work the Studio and queue jobs when you ask: list profiles and
+jobs, generate, revise, and run draft → lock → produce (`kiyora_generate`,
+`kiyora_studio_draft`, `kiyora_studio_lock`, `kiyora_studio_generate_item`,
+`kiyora_studio_accept` and the read tools). They are the same tool definitions
+that `kiyora mcp` serves to external agents ([docs/mcp.md](docs/mcp.md)), run
+through Kiyora's own API with Kira's per-turn token, in Guide and Admin alike.
+Paid profiles are refused (start those in the UI), the queue is capped at 8
+jobs, and deleting, settings and uploads are not tools.
+
+The terminal `kiyora ask` uses the same `kira-guide` agent, so it follows Guide's
+UI-only scope; use `kiyora ask --admin` when you want it to read the repository.
 
 Kira's voice is a creative director who also knows the machinery: warm, alert
 and idea-forward on prompts and style, precise on operations. Guide and Admin
@@ -1094,7 +1141,7 @@ the right place when pasted into a new tab.
 
 **Stop** interrupts a reply in progress: the run is cancelled, the partial
 answer stays marked as stopped, and the input is immediately ready for another
-prompt. The turn is not rewound from the session history. Restarting Loom
+prompt. The turn is not rewound from the session history. Restarting Kiyora
 starts a fresh assistant session automatically.
 
 Reusable prompts, commands and snippets come back in fenced code blocks with a
@@ -1102,11 +1149,11 @@ Reusable prompts, commands and snippets come back in fenced code blocks with a
 manual copy with stray spaces is unnecessary.
 
 The drawer shows Kira's name and measured context (`context 42k / 200k` free,
-`/ 625k` paid), which turns amber from 60% and red from 85%. Hovering (or
+`/ 500k` paid), which turns amber from 60% and red from 85%. Hovering (or
 keyboard-focusing) the context reveals **Compact**. OpenCode auto-compacts at
-160k on the free 200k window and 500k on the paid 625k window; Loom's pre-flight
+160k on the free 200k window and 400k on the paid 500k window; Kiyora's pre-flight
 queues a compaction at the same thresholds before the next prompt, keeping the
-last 12k tokens and 125k of paid reserve for the in-flight request and the
+last 12k tokens and 100k of paid reserve for the in-flight request and the
 summary.
 
 Suggested prompts are capped at three and scroll horizontally when they do not
@@ -1120,8 +1167,8 @@ composer.
 ### Terminal assistant
 
 ```bash
-loom ask "Why is ComfyUI not ready?"
-loom ask --admin "Inspect the last failed job and fix it."
+kiyora ask "Why is ComfyUI not ready?"
+kiyora ask --admin "Inspect the last failed job and fix it."
 ```
 
 ### Skills and resources
@@ -1140,13 +1187,14 @@ profile fields/defaults, LoRA catalogue and saved recipes. `Settings → Generat
 Studio notes` is a short preference list (styles, aspect, negatives, hardware
 limits) that Kira applies unless the current request overrides it.
 
-### Enhance prompt engine
+### Enhance prompt
 
-`Settings → Generation → Enhance prompt engine` chooses:
-
-- **Qwen3** — the local 8B rewriter; fast, offline, no session.
-- **Kira** — the assistant's `kira-prompt` agent; adds repo/style context and
-  takes longer. If it fails, Loom falls back to Qwen3.
+**Enhance** uses the assistant provider selected in `Settings → Assistant →
+Provider`, the same provider Chat uses. With no explicit choice that is **Qwen
+Local**, the local 8B rewriter: fast, offline, no session. Choosing **OpenCode**
+sends Enhance through Kira's `kira-prompt` agent instead. If the selected provider
+fails, Enhance shows the error and keeps your prompt; it never falls back to another
+provider.
 
 The **Describe as prompt** action on an image result attaches that result to
 Kira and asks for a reusable prompt.
@@ -1170,7 +1218,7 @@ KIYORA_OPENCODE_BIN=~/.opencode/bin/opencode
 
 The wrapper shells out to `opencode run --format json` per message, streams text
 and tool events over SSE, and keeps the session id so follow-ups have context.
-Chat history also lives in `localStorage`; **Clear** drops both, and a Loom
+Chat history also lives in `localStorage`; **Clear** drops both, and a Kiyora
 restart starts a new session. The server validates the requested model against
 the curated free/paid Flash catalog.
 
@@ -1178,6 +1226,18 @@ The assistant reads the effective `settings.nsfw_enabled` value from the live
 UI state. With it off, it keeps answers non-explicit. With an explicit advanced
 opt-in, lawful adult content is allowed; it still refuses sexual content
 involving minors, non-consensual imagery and illegal content.
+
+---
+
+## Agents (MCP)
+
+`kiyora mcp` lets external agents (VS Code, Claude Desktop, Copilot and others)
+drive a running Kiyora through the Model Context Protocol: list profiles,
+generate and revise, and run the Studio draft → lock → produce flow. It is a
+thin adapter over the HTTP API, so the queue, paid budget and rating policy
+still apply. Paid profiles are off for agents unless `KIYORA_MCP_ALLOW_PAID=1`,
+the queue is capped for agents, and delete, stop, restart and settings are not
+exposed. Setup, tools and the safety model are in [docs/mcp.md](docs/mcp.md).
 
 ---
 
@@ -1192,7 +1252,7 @@ Both delivery models are supported:
 curl -X POST http://127.0.0.1:7860/api/jobs \
   -H 'Content-Type: application/json' \
   -d '{"profile":"sdxl_fast","prompt":"a lighthouse",
-       "callback_url":"https://example.com/hooks/loom"}'
+       "callback_url":"https://example.com/hooks/kiyora"}'
 ```
 
 The callback is `POST`ed as JSON when the job finishes (success **or** failure)
@@ -1233,7 +1293,7 @@ with absolute media URLs and byte sizes:
 
 1. Discord → Server Settings → **Integrations** → **Webhooks** → **New Webhook**.
 2. **Copy Webhook URL**.
-3. Loom → **Settings** → paste → **Test Discord** → **Save**.
+3. Kiyora → **Settings** → paste → **Test Discord** → **Save**.
 
 Outputs are attached directly (Discord cannot fetch `127.0.0.1`). Files over
 ~8 MB are replaced with a thumbnail plus a note. Only `discord.com` /
@@ -1250,7 +1310,7 @@ show the reference count when a job used more than one.
    curl -s "https://api.telegram.org/bot<TOKEN>/getUpdates" \
      | grep -o '"chat":{"id":[-0-9]*'
    ```
-4. Loom → **Settings** → paste token + chat ID → **Test Telegram** → **Save**.
+4. Kiyora → **Settings** → paste token + chat ID → **Test Telegram** → **Save**.
 
 Limits: photos ≤10 MB, videos ≤50 MB. Larger outputs send a thumbnail.
 
@@ -1263,7 +1323,7 @@ defaults, applied when a job does not override them.
 
 ## Sending media in
 
-Loom can receive images/videos from external bots and either **generate
+Kiyora can receive images/videos from external bots and either **generate
 immediately** or **park them in the inbox**.
 
 ### HTTP intake
@@ -1457,8 +1517,8 @@ variables below; a repository `.env` is not loaded implicitly.
 | `KIYORA_CHAT_MODEL_GUIDE` | `opencode/deepseek-v4.1-flash-free` | default guide model |
 | `KIYORA_CHAT_MODEL_ADMIN` | `opencode-go/deepseek-v4.1-flash` | default admin model |
 | `KIYORA_CHAT_VISION_MODEL` | empty | image fallback; empty uses the selected model |
-| `KIYORA_CHAT_AGENT_GUIDE` | `kira-guide` | guide agent id (`loom-guide` remains accepted) |
-| `KIYORA_CHAT_AGENT_ADMIN` | `kira-admin` | admin agent id (`loom-admin` remains accepted) |
+| `KIYORA_CHAT_AGENT_GUIDE` | `kira-guide` | guide agent id (`kiyora-guide` remains accepted) |
+| `KIYORA_CHAT_AGENT_ADMIN` | `kira-admin` | admin agent id (`kiyora-admin` remains accepted) |
 | `KIYORA_CHAT_ADMIN` | `1` | allow Admin mode; `0` forces guide |
 | `KIYORA_CHAT_TIMEOUT_S` | `300` | per-message timeout |
 | `KIYORA_CHAT_MAX_IMAGE_MB` | `10` | screenshot size limit |
@@ -1476,9 +1536,10 @@ back to the built-in default for that mode.
 
 ## Security and exposure
 
-- Loom is a **single-user, localhost tool**. It has no accounts or roles.
+- Kiyora is a **single-user, localhost tool**. It has no accounts or roles.
 - Guide mode is read-only by OpenCode permissions. Admin mode can edit files,
-  run shell commands and control the stack; only enable it when needed.
+  run shell commands and control the stack; only enable it when needed, and note
+  that without bubblewrap its filesystem access is not confined.
 - If you bind to `0.0.0.0`, set `KIYORA_UI_TOKEN` and open the UI once with
   `http://host:7860/?token=<token>` (stored in `localStorage`). Prefer a tunnel
   with its own auth over direct exposure.
@@ -1633,7 +1694,7 @@ curl -X POST http://127.0.0.1:7860/api/jobs \
 ## Development
 
 ```bash
-cd ~/projects/loom
+cd ~/projects/kiyora
 uv venv .venv --python 3.12
 uv pip install --python .venv/bin/python -e '.[dev]'
 .venv/bin/pytest -q            # 160 tests
@@ -1651,7 +1712,7 @@ app/
 ├── workflows.py        profile registry + graph templating
 ├── presets.py          quality/aspect/creativity resolution
 ├── loras.py            catalogue, deterministic selection, graph insertion
-├── lora_cli.py         `loom lora` commands + safetensors conversion
+├── lora_cli.py         `kiyora lora` commands + safetensors conversion
 ├── backends.py         local/remote backend registry
 ├── db.py               SQLite schema and queries
 ├── media.py            uploads, thumbnails, path safety
@@ -1671,7 +1732,7 @@ app/
 └── config.py           env-driven configuration
 
 workflows/<id>/         manifest.json + workflow.json per profile
-studio/templates/       project templates (free, hero, …)
+studio/templates/       project templates (single, series, …)
 templates/index.html    single-page UI
 static/app.js           core frontend logic (vanilla JS)
 static/studio.js        Studio view: projects, board, inspector
@@ -1686,23 +1747,23 @@ data/                   runtime state (gitignored)
 
 | Symptom | Fix |
 |---|---|
-| Header dots red | Open **Settings → Services** and toggle, or run `loom up` |
+| Header dots red | Open **Settings → Services** and toggle, or run `kiyora up` |
 | Toggle says `starting` for minutes | First ComfyUI cold start is slow; check `~/.local/state/ai/comfyui.log` |
 | Toggle says `model disk is not attached` | Re-attach the E: VHDX on Windows, then `sudo systemctl start mnt-ai.mount` |
-| Stop is refused / `409` | A job is queued or running. Finish/cancel it, or use `loom down --force` |
+| Stop is refused / `409` | A job is queued or running. Finish/cancel it, or use `kiyora-wsl down --force` |
 | Delete is refused / `409` | Stop a running job first; queued jobs can be removed directly |
 | Revision did not apply | Type the change in **Revise**, then use **Re-run** in the header or **Submit** |
 | Revise button is disabled | It enables only after you type a revision |
-| `loom status` shows one service down | Click its dot in the header, or `loom comfy` / `loom llm` |
+| `kiyora status` shows one service down | Click its dot in the header, or `kiyora-wsl comfy` / `kiyora-wsl llm` |
 | Assistant unavailable | Install OpenCode or set `KIYORA_OPENCODE_BIN` |
 | Assistant only explains, never acts | You are in **Guide** mode; enable **Admin** in the drawer |
 | `opencode` seems stuck | `opencode service restart`, then retry; check `~/.local/share/opencode/log/` |
-| Profile `unavailable` | Missing models; run `loom models <pack>` |
+| Profile `unavailable` | Missing models; run `kiyora models <pack>` |
 | `ComfyUI rejected the workflow` | Open the error log — usually a wrong filename or node |
 | FLUX 3: `CUDA driver version is insufficient` | The int8 attention kernel baked into the checkpoint needs a newer driver than 561.09/CUDA 12.6. The `comfyui_disable_ck_int8_attention` custom node disables that kernel; restart ComfyUI. A CUDA 13+ NVIDIA driver also fixes it. |
 | FLUX 3 edit: `missing: megapixels` | The dynamic input key is `resolution.megapixels`, not `megapixels`. |
 | Jobs stuck `queued` | ComfyUI down, or another job is running (1 at a time) |
-| Enhance prompt: 503 | Start the LLM: `loom llm` (or the header toggle) |
+| Enhance prompt: 503 | Start the LLM: `kiyora-wsl llm` (or the header toggle) |
 | Discord 401/404 | Regenerate the webhook; re-paste it |
 | Telegram `chat not found` | Message the bot first, then recheck the chat ID |
 | Uploads rejected | Check `KIYORA_MAX_UPLOAD_MB` |
@@ -1724,6 +1785,22 @@ data/                   runtime state (gitignored)
   fine detail and long text/layout work.
 - **No output moderation layer.** The rating policy gates entries, not
   generated pixels; lawful use remains your responsibility.
-- **Services do not autostart.** `loom start` is one command per WSL session.
+- **Services do not autostart.** `kiyora start` is one command per WSL session.
 - **Assistant requires OpenCode** and a configured model/provider. Guide mode is
   read-only; Admin mode changes real files and can stop services.
+
+## License
+
+Kiyora's code is released under the [Apache License 2.0](LICENSE); see
+[NOTICE](NOTICE) for the copyright line. Contributions are accepted under the
+same licence (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+- **Models and assets are separate.** The licence covers this repository's code
+  only. Model weights, LoRAs and other downloaded assets keep their own terms
+  (for example the FLUX licences), and you must follow them.
+- **Generated content is your responsibility.** Kiyora applies no output
+  moderation; use it lawfully and within each model's licence.
+- **Names and logo.** "Kiyora", "Kira" and the Viewfinder Spark logo are not
+  licensed for use as the branding of another product. Apache-2.0 grants no
+  trademark rights.
+- **No warranty.** The software is provided "as is", as the licence states.

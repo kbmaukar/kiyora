@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -403,17 +403,20 @@ def list_jobs(
 
 def list_gallery_jobs(
     *,
-    mode: str,
+    mode: str | None,
     trashed: bool = False,
     folder: str | None = None,
     tag: str | None = None,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
     sql = (
-        "SELECT * FROM jobs WHERE mode = ? "
-        "AND gallery_trashed_at IS " + ("NOT NULL" if trashed else "NULL")
+        "SELECT * FROM jobs WHERE gallery_trashed_at IS "
+        + ("NOT NULL" if trashed else "NULL")
     )
-    params: list[Any] = [mode]
+    params: list[Any] = []
+    if mode:
+        sql += " AND mode = ?"
+        params.append(mode)
     if folder is not None:
         sql += " AND gallery_folder = ?"
         params.append(folder)
@@ -437,7 +440,7 @@ def list_gallery_jobs(
 def update_gallery_job(
     job_id: str,
     *,
-    mode: str,
+    mode: str | None,
     folder: str | object | None = _MISSING,
     tags: list[str] | object = _MISSING,
     trashed: bool | object = _MISSING,
@@ -445,9 +448,11 @@ def update_gallery_job(
     """Atomically update gallery-only metadata for one scoped job."""
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        scope_sql = " AND mode = ?" if mode else ""
+        scope_args = (mode,) if mode else ()
         row = conn.execute(
-            "SELECT * FROM jobs WHERE id = ? AND mode = ?",
-            (job_id, mode),
+            "SELECT * FROM jobs WHERE id = ?" + scope_sql,
+            (job_id, *scope_args),
         ).fetchone()
         if row is None:
             return False, None
@@ -466,12 +471,12 @@ def update_gallery_job(
             return False, current
         assignments = ", ".join(f"{key} = ?" for key in updates)
         conn.execute(
-            f"UPDATE jobs SET {assignments} WHERE id = ? AND mode = ?",
-            [*updates.values(), job_id, mode],
+            f"UPDATE jobs SET {assignments} WHERE id = ?{scope_sql}",
+            [*updates.values(), job_id, *scope_args],
         )
         updated = conn.execute(
-            "SELECT * FROM jobs WHERE id = ? AND mode = ?",
-            (job_id, mode),
+            "SELECT * FROM jobs WHERE id = ?" + scope_sql,
+            (job_id, *scope_args),
         ).fetchone()
         result = _decode(updated)
         return True, result
@@ -491,6 +496,19 @@ def count_jobs(status: str | None = None, mode: str | None = None) -> int:
         sql += " WHERE " + " AND ".join(filters)
     with connect() as conn:
         return int(conn.execute(sql, params).fetchone()["n"])
+
+
+def active_queue_counts() -> dict[str, int]:
+    """Queued and running jobs across every scope: the one shared queue, cheaply."""
+    counts = {"queued": 0, "running": 0}
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM jobs "
+            "WHERE status IN ('queued', 'running') GROUP BY status"
+        ).fetchall()
+    for row in rows:
+        counts[row["status"]] = int(row["n"])
+    return counts
 
 
 def active_counts_by_mode() -> dict[str, dict[str, int]]:
@@ -895,7 +913,7 @@ def _decode_item(row: sqlite3.Row | None) -> dict[str, Any] | None:
 def create_project(project: dict[str, Any]) -> dict[str, Any]:
     payload = {
         "kind": "image",
-        "template": "free",
+        "template": "single",
         "stage": "draft",
         "anchor": {},
         "settings": {},
@@ -1117,6 +1135,16 @@ def delete_project_item(item_id: str) -> bool:
         return cur.rowcount > 0
 
 
+def active_jobs_for_item(item_id: str) -> list[dict[str, Any]]:
+    """Every queued or running take of an item, however many newer takes it has."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE item_id = ? AND status IN ('queued', 'running')",
+            (item_id,),
+        ).fetchall()
+    return [_decode(row) for row in rows]  # type: ignore[misc]
+
+
 def jobs_for_item(item_id: str, limit: int = 50) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
@@ -1150,6 +1178,66 @@ def create_project_asset(asset: dict[str, Any]) -> dict[str, Any]:
             [payload.get(c) for c in columns],
         )
     return get_project_asset(payload["id"])  # type: ignore[return-value]
+
+
+def import_project_bundle(
+    project_id: str,
+    *,
+    uploads: list[dict[str, Any]],
+    assets: list[dict[str, Any]],
+    merge_settings: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[str, int]:
+    """Add imported uploads and cast members and update the project's settings in one commit.
+
+    An asset already on the project (same name, role and upload) is skipped.
+    """
+    columns = [
+        "id", "original_name", "stored_name", "path", "mime", "size", "kind", "created_at",
+    ]
+    asset_columns = [
+        "id", "project_id", "name", "role", "prompt", "negative", "upload_id",
+        "source_job_id", "created_at", "updated_at",
+    ]
+    now = now_iso()
+    added = skipped = 0
+    with connect() as conn:
+        # Take the write lock before reading settings so a concurrent edit cannot be
+        # overwritten by the merge below.
+        conn.execute("BEGIN IMMEDIATE")
+        project = conn.execute("SELECT settings FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if project is None:
+            raise LookupError(project_id)
+        for upload in uploads:
+            conn.execute(
+                f"INSERT INTO uploads ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+                [upload.get(c) for c in columns],
+            )
+        known = {
+            (row["name"], row["role"], row["upload_id"])
+            for row in conn.execute(
+                "SELECT name, role, upload_id FROM project_assets WHERE project_id = ?",
+                (project_id,),
+            )
+        }
+        for asset in assets:
+            key = (asset["name"], asset["role"], asset.get("upload_id"))
+            if key in known:
+                skipped += 1
+                continue
+            known.add(key)
+            payload = {"source_job_id": None, "created_at": now, "updated_at": now, **asset}
+            conn.execute(
+                f"INSERT INTO project_assets ({', '.join(asset_columns)}) "
+                f"VALUES ({', '.join('?' for _ in asset_columns)})",
+                [payload.get(c) for c in asset_columns],
+            )
+            added += 1
+        settings = merge_settings(_load_json(project["settings"], {}))
+        conn.execute(
+            "UPDATE projects SET settings = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(settings), now, project_id),
+        )
+    return {"assets": added, "skipped": skipped}
 
 
 def get_project_asset(asset_id: str) -> dict[str, Any] | None:

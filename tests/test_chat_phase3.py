@@ -39,9 +39,9 @@ def test_context_info_matches_the_planned_thresholds():
         "limit": 200_000,
         "compact_at": 160_000,
     }
-    paid = chat.context_info(PAID, 500_000)
-    assert paid["limit"] == 625_000
-    assert paid["compact_at"] == 500_000
+    paid = chat.context_info(PAID, 400_000)
+    assert paid["limit"] == 500_000
+    assert paid["compact_at"] == 400_000
 
 
 def test_compaction_config_matches_the_paid_threshold():
@@ -73,8 +73,8 @@ def test_needs_compaction_uses_the_model_threshold():
 
     assert chat.needs_compaction(FREE, 159_999) is False
     assert chat.needs_compaction(FREE, 160_000) is True
-    assert chat.needs_compaction(PAID, 499_999) is False
-    assert chat.needs_compaction(PAID, 500_000) is True
+    assert chat.needs_compaction(PAID, 399_999) is False
+    assert chat.needs_compaction(PAID, 400_000) is True
     assert chat.needs_compaction(FREE, 0) is False
 
 
@@ -247,8 +247,8 @@ def test_context_endpoint_shows_the_window_before_a_session(
     assert paid["context"] == {
         "model": PAID,
         "tokens": None,
-        "limit": 625_000,
-        "compact_at": 500_000,
+        "limit": 500_000,
+        "compact_at": 400_000,
     }
 
 

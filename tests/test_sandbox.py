@@ -177,23 +177,6 @@ def test_ensure_workspace_clones_and_drops_the_remote(tmp_path, monkeypatch):
     assert not list((tmp_path / "workspaces").glob(".staging-*"))
 
 
-def test_reused_legacy_workspace_keeps_legacy_agent(tmp_path, monkeypatch):
-    from app import chat
-
-    monkeypatch.setattr(sandbox.config, "CHAT_WORKSPACE_DIR", tmp_path / "workspaces")
-    target = sandbox.workspace_dir("ses_legacy")
-    agents = target / ".opencode" / "agents"
-    agents.mkdir(parents=True)
-    (target / ".git").mkdir()
-    (agents / "loom-admin.md").write_text("legacy admin")
-
-    reused = sandbox.ensure_workspace("ses_legacy")
-
-    assert reused == target
-    assert chat.resolve_agent_for_runtime("kira-admin", reused) == "loom-admin"
-    assert not (agents / "kira-admin.md").exists()
-
-
 def test_guide_runtime_is_repository_free(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / ".opencode/agents").mkdir(parents=True)
@@ -202,7 +185,7 @@ def test_guide_runtime_is_repository_free(tmp_path, monkeypatch):
     skill = repo / ".opencode/skills/prompt-craft"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("skill")
-    plugin = repo / ".opencode/plugins/loom"
+    plugin = repo / ".opencode/plugins/kiyora"
     plugin.mkdir(parents=True)
     (plugin / "index.ts").write_text("plugin")
     monkeypatch.setattr(sandbox.config, "BASE_DIR", repo)
@@ -212,7 +195,7 @@ def test_guide_runtime_is_repository_free(tmp_path, monkeypatch):
     root = sandbox.ensure_guide_root("ses_x")
     assert (root / ".opencode/agents/kira-guide.md").read_text() == "guide"
     assert not (root / ".opencode/agents/kira-admin.md").exists()
-    assert (root / ".opencode/plugins/loom/index.ts").read_text() == "plugin"
+    assert (root / ".opencode/plugins/kiyora/index.ts").read_text() == "plugin"
     assert (root / "data/chat").is_dir()
     config = (root / ".opencode/opencode.json").read_text()
     assert "plugins" not in config

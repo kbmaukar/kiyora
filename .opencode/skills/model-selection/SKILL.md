@@ -1,6 +1,6 @@
 ---
 name: model-selection
-description: Choose a Loom profile, checkpoint, LoRA, aspect, quality preset or backend for a request. Use when asked which profile/model to use, why a result looks wrong, or how to trade speed against quality.
+description: Choose a Kiyora profile, checkpoint, LoRA, aspect, quality preset or backend for a request. Use when asked which profile/model to use, why a result looks wrong, or how to trade speed against quality.
 ---
 
 # Model selection

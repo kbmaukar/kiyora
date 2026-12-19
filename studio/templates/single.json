@@ -1,10 +1,9 @@
 {
-  "id": "free",
-  "name": "None",
-  "rail_name": "Create Your Own",
+  "id": "single",
+  "name": "Canvas",
   "kind": "image",
   "layout": "grid",
-  "description": "Start from an empty board and describe your own direction.",
+  "description": "Find the look in cheap drafts, lock the best one, then render a finished image from it.",
   "settings": {
     "draft_profile": "sdxl_fast",
     "produce_profile": "flux3_edit",
@@ -14,5 +13,5 @@
   },
   "items": [],
   "export": "image",
-  "draft_prompt": "a brass lighthouse on a basalt cliff at dusk, stormy sea, cinematic still"
+  "draft_prompt": "a ceramic teapot on a wooden table by a window, soft morning light, product photograph"
 }

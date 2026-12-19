@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import os
@@ -11,7 +12,9 @@ import subprocess
 import sys
 import time
 import uuid
+import weakref
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -35,13 +38,17 @@ from fastapi.responses import (
     FileResponse,
     JSONResponse,
     PlainTextResponse,
+    Response,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 
 from . import (
     actions,
+    agent_tools,
+    archive,
     chat,
     config,
     db,
@@ -55,9 +62,11 @@ from . import (
     postprocess,
     rating_policy,
     recipes,
+    region_edit,
     stack,
     stitch,
     studio,
+    studio_transfer,
     sysmon,
     titles,
     webhooks,
@@ -149,6 +158,8 @@ _ASSISTANT_ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 ASSISTANT_PROBE_TIMEOUT_S = 5.0
 _assistant_binding_revision = 0
 _assistant_binding_lock = asyncio.Lock()
+_ASSISTANT_TESTED_MODELS_SETTING = "assistant_tested_models_v1"
+_ASSISTANT_DEFAULT_MODEL_SETTING = "assistant_default_model"
 
 
 @dataclass
@@ -328,6 +339,110 @@ def _assistant_scope(
     return f"assistant-{digest}"
 
 
+def _assistant_tested_models(configured: dict | None = None) -> list[dict]:
+    try:
+        selected = configured or _assistant_provider_config()
+        scope = _assistant_scope(selected)
+    except AssistantProviderUnavailable:
+        return []
+    try:
+        payload = json.loads(
+            db.get_setting(_ASSISTANT_TESTED_MODELS_SETTING, "{}") or "{}"
+        )
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(payload, dict):
+        return []
+    entries = payload.get(scope)
+    if not isinstance(entries, list):
+        return []
+    models: list[dict] = []
+    seen: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        models.append(item)
+    return models
+
+
+def _remember_assistant_tested_model(configured: dict, model: dict) -> None:
+    model_id = str((model or {}).get("id") or "").strip()
+    if not model_id:
+        return
+    try:
+        scope = _assistant_scope(configured)
+    except AssistantProviderUnavailable:
+        return
+    try:
+        payload = json.loads(
+            db.get_setting(_ASSISTANT_TESTED_MODELS_SETTING, "{}") or "{}"
+        )
+    except (json.JSONDecodeError, TypeError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    entries = payload.get(scope)
+    if not isinstance(entries, list):
+        entries = []
+    provider_id = str(
+        configured.get("provider_id")
+        or configured.get("provider")
+        or DEFAULT_PROVIDER_ID
+    )
+    context = model.get("context")
+    if not isinstance(context, int) or context <= 0:
+        context = 32_768
+    compact = model.get("compact_at")
+    if not isinstance(compact, int) or compact <= 0 or compact > context:
+        compact = min(24_576, context)
+    record = {
+        "id": model_id,
+        "name": str(model.get("name") or model_id)[:200],
+        "provider": str(model.get("provider") or provider_id),
+        "context": context,
+        "compact_at": compact,
+        "tested_at": db.now_iso(),
+    }
+    updated = [
+        item for item in entries
+        if isinstance(item, dict) and str(item.get("id") or "") != model_id
+    ]
+    updated.append(record)
+    payload[scope] = updated[-24:]
+    db.set_setting(
+        _ASSISTANT_TESTED_MODELS_SETTING,
+        json.dumps(payload, separators=(",", ":")),
+    )
+
+
+def _assistant_record_model(
+    provider_id: str,
+    record: dict,
+    capabilities: ProviderCapabilities,
+) -> ProviderModel:
+    model_id = str(record.get("id") or "").strip()
+    if not model_id:
+        raise ValueError("assistant model id is required")
+    context = record.get("context")
+    if not isinstance(context, int) or context <= 0:
+        context = 32_768
+    compact = record.get("compact_at")
+    if not isinstance(compact, int) or compact <= 0 or compact > context:
+        compact = min(24_576, context)
+    return ProviderModel(
+        id=model_id,
+        name=str(record.get("name") or model_id)[:200],
+        provider=provider_id,
+        context_limit=context,
+        compact_at=compact,
+        capabilities=capabilities,
+    )
+
+
 def _provider_model_public(
     provider: AssistantProvider,
     model: ProviderModel,
@@ -344,10 +459,36 @@ def _provider_catalog(
     provider: AssistantProvider,
     *,
     pinned_model: str | None,
+    configured: dict | None = None,
 ) -> list[dict]:
-    models = list(provider.models)
+    provider_models = list(provider.models)
+    tested = _assistant_tested_models(configured) if configured is not None else []
+    tested_ids = {
+        str(item.get("id") or "").strip()
+        for item in tested
+        if str(item.get("id") or "").strip()
+    }
     if pinned_model:
-        models = [model for model in models if model.id == pinned_model]
+        allowed = {pinned_model, *tested_ids}
+        models = [model for model in provider_models if model.id in allowed]
+    else:
+        models = provider_models
+    known = {model.id for model in models}
+    if provider.provider_id != DEFAULT_PROVIDER_ID:
+        for record in tested:
+            model_id = str(record.get("id") or "").strip()
+            if not model_id or model_id in known:
+                continue
+            try:
+                model = _assistant_record_model(
+                    provider.provider_id,
+                    record,
+                    provider.capabilities,
+                )
+            except (ValueError, TypeError):
+                continue
+            models.append(model)
+            known.add(model_id)
     return [
         _provider_model_public(provider, model)
         for model in models
@@ -358,6 +499,16 @@ def _assistant_defaults(
     configured: dict,
     models: list[dict],
 ) -> dict[str, str | None]:
+    selected = str(
+        db.get_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, "") or ""
+    ).strip()
+    available_ids = {
+        str(item.get("id") or "")
+        for item in models
+        if isinstance(item, dict)
+    }
+    if selected and selected in available_ids:
+        return {"guide": selected, "admin": selected}
     pinned = configured.get("model")
     if pinned:
         return {"guide": pinned, "admin": pinned}
@@ -604,18 +755,35 @@ def _openai_provider(selection: ProviderSelection) -> OpenAICompatibleProvider:
         session_context=False,
         local_lifecycle=False,
     )
+    records = _assistant_tested_models({
+        "provider": OpenAICompatibleProvider.provider_id,
+        "provider_id": OpenAICompatibleProvider.provider_id,
+        "endpoint": endpoint,
+    })
+    records_by_id = {
+        str(record.get("id") or "").strip(): record
+        for record in records
+        if str(record.get("id") or "").strip()
+    }
+    model_ids = [model_id, *[
+        rid for rid in records_by_id if rid != model_id
+    ]]
+    models = []
+    for rid in model_ids:
+        record = records_by_id.get(rid, {"id": rid, "name": rid})
+        try:
+            models.append(_assistant_record_model(
+                OpenAICompatibleProvider.provider_id,
+                record,
+                capabilities,
+            ))
+        except (ValueError, TypeError):
+            continue
+    if not models:
+        raise AssistantProviderUnavailable("assistant model is not configured")
     return OpenAICompatibleProvider(
         base_url=endpoint,
-        models=(
-            ProviderModel(
-                id=model_id,
-                name=model_id,
-                provider=OpenAICompatibleProvider.provider_id,
-                context_limit=32_768,
-                compact_at=24_576,
-                capabilities=capabilities,
-            ),
-        ),
+        models=models,
         api_key=api_key or None,
         capabilities=capabilities,
         timeout=float(config.CHAT_TIMEOUT_S),
@@ -647,7 +815,10 @@ def _assistant_selection(
     provider = configured["provider"]
     configured_model = configured["model"]
     effective_provider = configured["provider_id"]
-    selected_model = model or configured_model
+    stored_default = str(
+        db.get_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, "") or ""
+    ).strip()
+    selected_model = model or stored_default or configured_model
     if effective_provider == DEFAULT_PROVIDER_ID and not selected_model:
         selected_model = "qwen3"
     elif effective_provider == "opencode" and not selected_model:
@@ -761,6 +932,7 @@ async def _assistant_probe(use: str) -> dict:
                 models = _provider_catalog(
                     opencode,
                     pinned_model=configured["model"],
+                    configured=configured_snapshot or configured,
                 )
                 model = next(
                     (
@@ -785,6 +957,19 @@ async def _assistant_probe(use: str) -> dict:
                 "capabilities": effective_capabilities.as_dict(),
             }
             models = [model]
+        for record in _assistant_tested_models(configured_snapshot or configured):
+            rid = str(record.get("id") or "").strip()
+            if not rid or any(item.get("id") == rid for item in models):
+                continue
+            try:
+                entry = _assistant_record_model(
+                    configured["provider_id"],
+                    record,
+                    effective_capabilities,
+                ).as_dict()
+            except (ValueError, TypeError):
+                continue
+            models.append(entry)
         defaults = _assistant_defaults(configured, models)
         return {
             "available": False,
@@ -806,6 +991,7 @@ async def _assistant_probe(use: str) -> dict:
     models = _provider_catalog(
         provider,
         pinned_model=configured_snapshot["model"],
+        configured=configured_snapshot,
     )
     defaults = _assistant_defaults(configured_snapshot, models)
     with suppress(Exception):
@@ -1131,21 +1317,89 @@ def _api_token_ok(request: Request) -> bool:
     return supplied == config.UI_TOKEN
 
 
+@dataclass(frozen=True)
+class AgentPolicy:
+    """Limits an agent client (MCP, Kira) asks the server to enforce on its requests."""
+
+    local_only: bool = False
+    queue_limit: int | None = None
+
+
+_agent_policy: ContextVar[AgentPolicy | None] = ContextVar("agent_policy", default=None)
+# Advertised on /api/health. Agent clients that rely on the server to enforce their
+# scope and queue limits refuse to write to a server that does not report it.
+AGENT_POLICY_VERSION = 1
+_admission_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _agent_policy_from(request: Request) -> AgentPolicy | None:
+    local_only = request.headers.get("x-kiyora-agent-scope") == "local"
+    raw = request.headers.get("x-kiyora-agent-queue-limit", "")
+    limit = int(raw) if raw.isdigit() and int(raw) > 0 else None
+    return AgentPolicy(local_only, limit) if local_only or limit else None
+
+
+def _require_agent_scope(profile, backend=None) -> None:
+    """Refuse the resolved execution target, not just the requested profile, for an
+    agent that may not use paid backends."""
+    policy = _agent_policy.get()
+    if (
+        policy and policy.local_only
+        and (profile.tier == "paid" or (backend is not None and not backend.is_local))
+    ):
+        raise WorkflowError(
+            f"{profile.id} runs on a paid backend. Paid generation is off for this agent."
+        )
+
+
+@asynccontextmanager
+async def _agent_admission(count: int = 1):
+    """Admit an agent's request for `count` jobs against its queue limit.
+
+    Check and enqueue happen under one lock, so overlapping agent requests cannot
+    both take the last slot, and a draft is counted in full. Depth is the shared
+    queue (every scope), read with one cheap count.
+    """
+    policy = _agent_policy.get()
+    if policy is None or policy.queue_limit is None:
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    lock = _admission_locks.setdefault(loop, asyncio.Lock())
+    async with lock:
+        counts = db.active_queue_counts()
+        depth = counts["queued"] + counts["running"]
+        if depth + count > policy.queue_limit:
+            raise HTTPException(
+                429,
+                f"The queue holds {depth} job(s) and the limit for agents is "
+                f"{policy.queue_limit}. Wait for jobs to finish or cancel some.",
+            )
+        yield
+
+
 @app.middleware("http")
 async def request_middleware(request: Request, call_next):
     if (
         config.UI_TOKEN
         and request.url.path.startswith(("/api/", "/media/"))
-        and request.url.path not in {"/api/health", "/api/chat/action"}
+        and request.url.path not in {
+            "/api/health", "/api/chat/action", "/api/chat/action/tools",
+        }
         and not _api_token_ok(request)
     ):
         return JSONResponse({"detail": "Unauthorized"}, status_code=401)
     started = time.monotonic()
+    policy_token = _agent_policy.set(_agent_policy_from(request))
     try:
         response = await call_next(request)
     except Exception:
         log.exception("unhandled_request path=%s", request.url.path)
         raise
+    finally:
+        _agent_policy.reset(policy_token)
     if not request.url.path.startswith("/static/"):
         elapsed = (time.monotonic() - started) * 1000
         log.info("%s %s -> %s %.1fms", request.method, request.url.path,
@@ -1200,7 +1454,7 @@ def _mask(value: str) -> str:
 def _asset_version() -> str:
     """A cache-busting stamp that changes when a static asset changes."""
     latest = 0
-    for name in ("app.js", "chat-scope.js", "app.css", "compare.js", "studio.js", "outputs.js", "outputs.css", "metrics.css"):
+    for name in ("app.js", "chat-scope.js", "app.css", "compare.js", "studio.js", "studio-region.js", "palette.js", "panes.js", "tab-icon.js", "outputs.js", "outputs.css", "metrics.css"):
         with suppress(OSError):
             latest = max(latest, (config.STATIC_DIR / name).stat().st_mtime_ns)
     return str(latest)
@@ -1254,18 +1508,19 @@ def settings_public() -> dict:
     }
 
 
-def _mode_scope(mode: str | None) -> str:
-    """The Local/Paid scope for a request; absent means Local.
+def _mode_scope(mode: str | None, *, default: str | None = "local") -> str | None:
+    """The Local/Paid scope for a request; ``None`` means every job.
 
-    Queries and aggregates still accept ``None`` to stay unscoped; only the
-    HTTP surface narrows the default so older clients see the same rows they
-    did before Paid existed.
+    Absent means ``default`` (Local for the API, so older clients see the same
+    rows they did before Paid existed); ``all`` lifts the filter.
     """
     value = (mode or "").strip().lower()
     if not value:
-        return "local"
+        return default
+    if value == "all":
+        return None
     if value not in {"local", "paid"}:
-        raise HTTPException(400, "mode must be 'local' or 'paid'")
+        raise HTTPException(400, "mode must be 'local', 'paid' or 'all'")
     return value
 
 
@@ -1378,8 +1633,8 @@ def _require_job(job_id: str) -> dict:
     return job
 
 
-async def _make_runtime_job(data: JobCreate) -> dict:
-    profile = registry.profiles.get(data.profile)
+async def _ensure_runtime_ready(profile) -> None:
+    """Refresh the verified-renderer gate for a runtime profile, as enqueueing would."""
     if profile is not None and profile.runtime:
         refresh = getattr(model_setup, "refresh_profile_gate", None)
         if refresh is not None:
@@ -1389,6 +1644,10 @@ async def _make_runtime_job(data: JobCreate) -> dict:
                 raise WorkflowError(
                     f"Profile {profile.id} requires a verified renderer: {exc.message}"
                 ) from exc
+
+
+async def _make_runtime_job(data: JobCreate) -> dict:
+    await _ensure_runtime_ready(registry.profiles.get(data.profile))
     return _make_job(data)
 
 
@@ -1496,14 +1755,14 @@ def _gallery_item(
 
 def _find_gallery_job(
     job_id: str,
-    mode: str,
+    mode: str | None,
     *,
     policy: rating_policy.RatingPolicy | None = None,
 ) -> dict | None:
     job = db.get_job(job_id)
     if (
         job is None
-        or job.get("mode") != mode
+        or (mode is not None and job.get("mode") != mode)
         or not _job_allowed(job, policy=policy)
         or not _existing_gallery_outputs(job)
     ):
@@ -1513,7 +1772,7 @@ def _find_gallery_job(
 
 def _require_gallery_job(
     job_id: str,
-    mode: str,
+    mode: str | None,
     *,
     policy: rating_policy.RatingPolicy | None = None,
 ) -> dict:
@@ -1523,10 +1782,10 @@ def _require_gallery_job(
     return job
 
 
-def _gallery_single_result(mode: str, changed: bool, job: dict) -> dict:
+def _gallery_single_result(mode: str | None, changed: bool, job: dict) -> dict:
     return {
         "contract": GALLERY_CONTRACT,
-        "mode": mode,
+        "mode": mode or "all",
         "changed": changed,
         "item": _gallery_item(job),
     }
@@ -1603,7 +1862,7 @@ def _allowed_recipes() -> list[dict]:
 
 
 def _studio_project_allowed(project: dict) -> bool:
-    template_id = str(project.get("template") or "free")
+    template_id = str(project.get("template") or studio.DEFAULT_TEMPLATE)
     if studio.get_template(template_id) is None:
         return False
     settings = project.get("settings") or {}
@@ -1721,11 +1980,13 @@ def _resolve_job_backend(profile, explicit: str | None) -> Backend:
 
 def _make_job(data: JobCreate) -> dict:
     profile = registry.get(data.profile, check_models=False)
+    _require_agent_scope(profile)
     backend = _resolve_job_backend(profile, data.backend)
     if profile.utility:
         backend = next(
             (item for item in backends.backends.values() if item.is_local), backend
         )
+    _require_agent_scope(profile, backend)
     if profile.tier == "paid" and backend.is_local:
         raise WorkflowError(
             f"Profile {profile.id} is a Paid profile; choose a paid backend."
@@ -2032,9 +2293,6 @@ def _kiyora_restart_command() -> list[str] | None:
     return [sys.executable, "-m", "app.cli"]
 
 
-_loom_restart_command = _kiyora_restart_command
-
-
 def _managed_cli_endpoint(request: Request) -> tuple[list[str], str, int] | None:
     from . import cli
 
@@ -2092,7 +2350,7 @@ async def restart_app(request: Request, payload: dict | None = None):
     helper_log = config.LOG_DIR / "kiyora-helper.log"
     helper_log.parent.mkdir(parents=True, exist_ok=True)
     # The shell sleeps briefly so this response reaches the browser, then
-    # replaces itself with `loom restart`. start_new_session keeps the
+    # replaces itself with `kiyora restart`. start_new_session keeps the
     # restarter alive when this process is stopped.
     log_file = helper_log.open("ab")
     subprocess.Popen(
@@ -2358,17 +2616,52 @@ async def chat_cancel(data: ChatCancelRequest):
     return {"cancelled": True, "request_id": data.request_id}
 
 
+async def _run_agent_tool(name: str, args: dict) -> dict:
+    """Run one of Kira's Studio/generation tools through the app's own public API."""
+    settings = dataclasses.replace(actions.KIRA_TOOL_SETTINGS, token=config.UI_TOKEN)
+    headers = {"X-API-Token": settings.token} if settings.token else {}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=settings.url,
+        headers=headers,
+        timeout=httpx.Timeout(30.0),
+    ) as http:
+        api = agent_tools.AgentAPI(settings, http)
+        try:
+            return await agent_tools.get_tool(name).invoke(api, args)
+        except ValidationError as exc:
+            raise HTTPException(422, f"invalid arguments for {name}: {exc.errors()[0]['msg']}") from exc
+        except agent_tools.AgentToolError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/chat/action/tools")
+async def chat_action_tools(x_kiyora_chat_token: str | None = Header(None)):
+    """The Studio/generation tools Kira's plugin registers for this turn."""
+    if actions.resolve(x_kiyora_chat_token or "") is None:
+        raise HTTPException(401, "unknown or expired assistant action token")
+    settings = actions.KIRA_TOOL_SETTINGS
+    return {"tools": [
+        {
+            "name": tool.name,
+            "description": tool.description,
+            "input_schema": tool.input_schema,
+        }
+        for tool in agent_tools.tools(settings, kira=True)
+    ]}
+
+
 @app.post("/api/chat/action")
 async def chat_action(
     data: ChatActionRequest,
-    x_loom_chat_token: str | None = Header(None),
+    x_kiyora_chat_token: str | None = Header(None),
 ):
     """Run one of Kira's typed stack actions.
 
     The tool plugin holds a per-turn token, so this is the only mutation path
     the assistant has. There is no free-form command or path in the request.
     """
-    context = actions.resolve(x_loom_chat_token or "")
+    context = actions.resolve(x_kiyora_chat_token or "")
     if context is None:
         raise HTTPException(401, "unknown or expired assistant action token")
     if not actions.allows(context, data.op):
@@ -2376,7 +2669,9 @@ async def chat_action(
 
     op = data.op
     try:
-        if op == "status":
+        if op in actions.AGENT_OPS:
+            body = await _run_agent_tool(op, data.args)
+        elif op == "status":
             body = await stack_manager.all_status()
         elif op == "doctor":
             body = await _diagnostics(await stack_manager.all_status())
@@ -2414,7 +2709,16 @@ async def chat_action(
             job = _require_job(data.job_id)
             if job["status"] in {"queued", "running"}:
                 raise HTTPException(409, "that job is still queued or running")
-            body = await retry_job(data.job_id, None)
+            # Kira's own limits (not caller headers) bind this retry like her other tools.
+            kira = actions.KIRA_TOOL_SETTINGS
+            policy_token = _agent_policy.set(
+                AgentPolicy(local_only=not kira.allow_paid, queue_limit=kira.max_queue)
+            )
+            try:
+                async with _agent_admission():
+                    body = await retry_job(data.job_id, None)
+            finally:
+                _agent_policy.reset(policy_token)
         else:  # pragma: no cover - allows() already filtered the set
             raise HTTPException(400, "unknown action")
     except stack.StackError as exc:
@@ -2424,6 +2728,7 @@ async def chat_action(
         op=op,
         service=data.service,
         job=data.job_id,
+        args=sorted(data.args),
         mode=context.mode,
         request=context.request_id,
     )
@@ -2451,7 +2756,50 @@ async def chat_provider_probe(payload: dict | None = None):
     use = str((payload or {}).get("use") or "chat").strip().lower()
     if use not in {"chat", "enhance"}:
         raise HTTPException(422, "use must be 'chat' or 'enhance'")
-    return await _assistant_probe(use)
+    result = await _assistant_probe(use)
+    if result.get("available"):
+        try:
+            configured = _assistant_provider_config()
+        except AssistantProviderUnavailable:
+            configured = None
+        model = result.get("model")
+        if configured is not None and isinstance(model, dict):
+            _remember_assistant_tested_model(configured, model)
+    return result
+
+
+@app.post("/api/chat/model")
+async def chat_model(payload: dict | None = None):
+    """Persist the model picked in the Kira pane as the default."""
+    model = str((payload or {}).get("model") or "").strip()
+    if not model or len(model) > 200:
+        raise HTTPException(422, "model is required")
+    try:
+        configured = _assistant_provider_config()
+    except AssistantProviderUnavailable as exc:
+        raise HTTPException(422, str(exc)) from None
+    provider_id = str(
+        configured.get("provider_id") or DEFAULT_PROVIDER_ID
+    )
+    known: set[str] = set()
+    if configured.get("model"):
+        known.add(str(configured["model"]).strip())
+    if provider_id == DEFAULT_PROVIDER_ID:
+        known.add(str(configured.get("model") or "qwen3").strip())
+    elif provider_id == "opencode":
+        known.update(str(item["id"]) for item in chat.list_models())
+    known.update(
+        str(item.get("id") or "").strip()
+        for item in _assistant_tested_models(configured)
+    )
+    if model not in known:
+        raise HTTPException(
+            409,
+            "model is not available for the selected assistant provider",
+        )
+    db.set_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, model)
+    event("chat_model_selected", model=model, provider=provider_id)
+    return {"model": model}
 
 
 def _studio_project_brief(project: dict) -> dict:
@@ -2563,7 +2911,7 @@ def _last_error() -> dict | None:
 
 
 async def _diagnostics(stack_state: dict) -> dict:
-    """The same facts `loom status`, `loom doctor` and `loom logs` provide.
+    """The same facts `kiyora status`, `kiyora doctor` and `kiyora logs` provide.
 
     Gathered by the app, not a shell, so Guide can diagnose without a
     filesystem or a process. Timeouts stay short: this runs before every
@@ -3356,8 +3704,9 @@ async def _preflight_editor_job(data: JobCreate) -> None:
 
 @app.post("/api/jobs")
 async def create_job(data: JobCreate):
-    await _preflight_editor_job(data)
-    return await _make_runtime_job(data)
+    async with _agent_admission():
+        await _preflight_editor_job(data)
+        return await _make_runtime_job(data)
 
 
 @app.post("/api/workflows/import")
@@ -3691,6 +4040,38 @@ async def bulk_gallery(
     return JSONResponse(result, status_code=207 if failed else 200)
 
 
+@app.post("/api/jobs/archive")
+async def archive_jobs(payload: dict):
+    """Zip the outputs of selected History jobs under their download names."""
+    ids = payload.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, "ids must be a non-empty list")
+    if len(ids) > archive.MAX_JOBS:
+        raise HTTPException(400, f"Select at most {archive.MAX_JOBS} results")
+    jobs = []
+    for value in dict.fromkeys(str(item).strip() for item in ids):
+        job = db.get_job(value)
+        if job and _job_allowed(job) and job.get("outputs"):
+            jobs.append(job)
+    if not jobs:
+        raise HTTPException(404, "None of the selected results have files to download")
+    data, count = await asyncio.to_thread(archive.build_outputs_zip, jobs)
+    if not count:
+        raise HTTPException(404, "The selected output files are missing")
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    event("jobs_archived", jobs=len(jobs), files=count)
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="kiyora_{naming.name_version()}_selection_{stamp}.zip"'
+            ),
+            "X-Kiyora-Files": str(count),
+        },
+    )
+
+
 @app.get("/api/jobs/{job_id}")
 async def get_job(job_id: str):
     job = _require_job(job_id)
@@ -3936,6 +4317,11 @@ async def revise_output(job_id: str, payload: dict | None = None):
     selected = registry.get(requested, check_models=False)
     if selected.utility:
         raise HTTPException(400, f"Utility profile {selected.id} cannot revise a result")
+    try:
+        target = _resolve_job_backend(selected, None)
+    except WorkflowError:
+        target = None  # reported when the job is made
+    _require_agent_scope(selected, target)
     if selected.kind != kind or selected.input_kind() != kind:
         raise HTTPException(400, f"Profile {selected.id} cannot revise a {kind}")
     raw_refs = data.get("reference_ids") or []
@@ -3955,21 +4341,22 @@ async def revise_output(job_id: str, payload: dict | None = None):
         if record.get("kind") != kind:
             raise HTTPException(400, f"References must be {kind} files")
 
-    upload = _register_output_as_upload(job_id, source)
-    return await _make_runtime_job(JobCreate(
-        profile=selected.id,
-        prompt=revision,
-        input_id=upload["id"],
-        inputs=[upload["id"], *reference_ids],
-        parent_id=job_id,
-        rerun_streak=int(job.get("rerun_streak") or 0) + 1,
-        session=job.get("session"),
-        notify_discord=bool(job.get("notify_discord")),
-        notify_telegram=bool(job.get("notify_telegram")),
-        source="revise-image" if kind == "image" else "revise-video",
-        project_id=job.get("project_id"),
-        item_id=job.get("item_id"),
-    ))
+    async with _agent_admission():
+        upload = _register_output_as_upload(job_id, source)
+        return await _make_runtime_job(JobCreate(
+            profile=selected.id,
+            prompt=revision,
+            input_id=upload["id"],
+            inputs=[upload["id"], *reference_ids],
+            parent_id=job_id,
+            rerun_streak=int(job.get("rerun_streak") or 0) + 1,
+            session=job.get("session"),
+            notify_discord=bool(job.get("notify_discord")),
+            notify_telegram=bool(job.get("notify_telegram")),
+            source="revise-image" if kind == "image" else "revise-video",
+            project_id=job.get("project_id"),
+            item_id=job.get("item_id"),
+        ))
 
 
 @app.post("/api/jobs/{job_id}/enhance")
@@ -4089,6 +4476,15 @@ async def uploads(limit: int = 30):
         if _upload_allowed(upload, policy=policy)
     ]
     return {"uploads": visible[:min(limit, 100)]}
+
+
+@app.get("/api/queue")
+async def queue_summary():
+    """The shared queue across every scope, from one cheap count. Also the capability probe
+    agent clients use before writing (see AGENT_POLICY_VERSION)."""
+    counts = db.active_queue_counts()
+    return {**counts, "depth": counts["queued"] + counts["running"],
+            "agent_policy": AGENT_POLICY_VERSION}
 
 
 @app.get("/api/metrics")
@@ -4232,6 +4628,10 @@ async def update_settings(data: SettingsUpdate):
     assistant_updates: dict[str, str] = {}
     if assistant_keys.intersection(updates):
         candidate = db.all_settings()
+        previous_assistant = {
+            key: str(candidate.get(key, "") or "").strip()
+            for key in assistant_keys
+        }
         for key in assistant_keys:
             if key not in updates:
                 continue
@@ -4245,6 +4645,11 @@ async def update_settings(data: SettingsUpdate):
         except AssistantProviderUnavailable as exc:
             raise HTTPException(422, str(exc)) from None
         db.set_settings(assistant_updates)
+        if any(
+            previous_assistant.get(key) != value
+            for key, value in assistant_updates.items()
+        ):
+            db.set_setting(_ASSISTANT_DEFAULT_MODEL_SETTING, "")
     booleans = {"default_notify_discord", "default_notify_telegram", "prompt_enhance_default", "chat_workspace", "paid_confirm"}
     numbers = {"paid_monthly_usd", "paid_job_cap_usd"}
     for key, value in updates.items():
@@ -4263,7 +4668,7 @@ async def update_settings(data: SettingsUpdate):
             db.set_setting(key, str(max(0.0, float(value))))
         elif key == "prompt_enhance_engine":
             engine = str(value).strip().lower()
-            db.set_setting(key, engine if engine in {"qwen3", "lumi"} else "qwen3")
+            db.set_setting(key, engine if engine in {"qwen3", "kira"} else "qwen3")
         elif key == "studio_notes":
             db.set_setting(key, str(value)[:4000])
         elif key in {"discord_webhook", "telegram_bot_token"} and not str(value).strip():
@@ -4304,8 +4709,10 @@ def _with_token(url: str, token: str) -> str:
     return f"{url}{separator}token={quote(token, safe='')}"
 
 
-def _scoped_url(path: str, mode: str, token: str) -> str:
-    """A cross-page link that keeps the Local/Paid scope and UI token."""
+def _scoped_url(path: str, mode: str | None, token: str) -> str:
+    """A cross-page link that keeps the scope filter, if any, and the UI token."""
+    if not mode:
+        return _with_token(path, token)
     separator = "&" if "?" in path else "?"
     return _with_token(f"{path}{separator}mode={mode}", token)
 
@@ -4343,7 +4750,7 @@ def _duration_label(value: int | float | None) -> str:
 async def outputs_gallery(request: Request):
     """Browser gallery of generated media, served relative to Kiyora."""
     token = request.query_params.get("token", "")
-    mode = _mode_scope(request.query_params.get("mode"))
+    mode = _mode_scope(request.query_params.get("mode"), default=None)
     names = {
         item["id"]: item.get("name") or item["id"]
         for item in registry.public_list()
@@ -4421,7 +4828,7 @@ async def outputs_gallery(request: Request):
 async def metrics_page(request: Request):
     """Detailed metrics page; the main pane keeps only the live essentials."""
     token = request.query_params.get("token", "")
-    mode = _mode_scope(request.query_params.get("mode"))
+    mode = _mode_scope(request.query_params.get("mode"), default=None)
     data = db.metrics_summary(mode=mode)
     names = {
         item["id"]: item.get("name") or item["id"]
@@ -4780,7 +5187,10 @@ def _default_profile_for(media: str) -> str:
 def _studio_profile_id(project: dict, requested: str | None, produce: bool) -> str:
     settings = project.get("settings") or {}
     anchor = project.get("anchor") or {}
-    has_anchor = bool(anchor.get("upload_id"))
+    # An edit board takes its references from each item's own source image.
+    has_anchor = bool(anchor.get("upload_id")) or (
+        produce and settings.get("workflow") == "edit"
+    )
     if requested:
         return str(requested)
     target = studio.output_media(project)
@@ -4848,13 +5258,14 @@ def _studio_item_view(item: dict) -> dict:
         (job["id"] for job in jobs if job.get("status") in {"queued", "running"}),
         None,
     )
+    view["pending"] = _studio_item_pending(item, jobs)
     return view
 
 
 def _studio_detail(project_id: str) -> dict:
     project = _require_studio_project(project_id)
     items = [_studio_item_view(item) for item in db.list_project_items(project_id)]
-    template = studio.get_template(project.get("template") or "free") or {}
+    template = studio.get_template(project.get("template") or studio.DEFAULT_TEMPLATE) or {}
     active = db.count_active_project_jobs(project_id)
     clips = 0
     for item in items:
@@ -4927,6 +5338,97 @@ def _studio_output_upload(item: dict | None, job: dict) -> dict:
     return _register_output_as_upload(job["id"], source)
 
 
+def _register_derived_upload(data: bytes, name: str, like: dict) -> dict:
+    """Store generated bytes as an input, inheriting `like`'s rating provenance."""
+    upload_id = uuid.uuid4().hex
+    stored = f"{upload_id}_{name}"
+    destination = config.INPUT_DIR / stored
+    destination.write_bytes(data)
+    return db.create_upload({
+        "id": upload_id,
+        "original_name": name,
+        "stored_name": stored,
+        "path": str(destination),
+        "mime": media.guess_mime(name),
+        "size": len(data),
+        "kind": media.classify(None, name),
+        "source_job_id": like.get("source_job_id"),
+        "source_policy_rating": like.get("source_policy_rating"),
+        "source_policy_origin": like.get("source_policy_origin"),
+        "created_at": db.now_iso(),
+    })
+
+
+async def _studio_region_inputs(
+    profile, region: dict, prompt: str, refs: list[str]
+) -> tuple[list[str], str, dict]:
+    """Turn a marked area into a crop reference plus the full image as context."""
+    if (
+        profile.id == editor_inpaint.CANDIDATE_PROFILE
+        or not profile.max_inputs()
+        or profile.input_kind() != "image"
+    ):
+        raise HTTPException(
+            400,
+            "An area can only be applied with an image-edit profile "
+            "(for example Flux 3 Klein (Ref)). Pick one, or clear the area.",
+        )
+    kind, _, ident = str(region.get("source") or "").partition(":")
+    if kind == "job":
+        job = db.get_job(ident)
+        if not job or not _job_allowed(job) or not job.get("outputs"):
+            raise HTTPException(400, "The image this area was drawn on is gone; select it again")
+        path = _registered_output_path(str(job["outputs"][0] or ""))
+        if path is None or media.classify(None, path.name) != "image":
+            raise HTTPException(400, "The image this area was drawn on is missing; select it again")
+        full = _register_output_as_upload(ident, path)
+    elif kind == "upload":
+        full = db.get_upload(ident)
+        if not full or not _upload_allowed(full) or full.get("kind") != "image":
+            raise HTTPException(400, "The image this area was drawn on is gone; select it again")
+    else:
+        raise HTTPException(400, "Select the area again so it is tied to an image")
+    try:
+        prepared = await asyncio.to_thread(region_edit.prepare, full["path"], region)
+    except region_edit.RegionEditError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    crop = _register_derived_upload(prepared.crop_png, "area-crop.png", full)
+    limit = profile.max_inputs()
+    ordered = [crop["id"], full["id"]]
+    ordered += [ref for ref in refs if ref not in ordered]
+    ordered = ordered[:limit]
+    if len(ordered) > 1:
+        hint = (
+            "Edit only the first image, which is a crop of the whole picture shown in "
+            "the second image. Use the second image for context and keep lighting, "
+            "style, perspective and the crop's edges consistent."
+        )
+    else:
+        hint = (
+            "This image is a crop of a larger picture. Keep lighting, style, "
+            "perspective and the crop's edges consistent."
+        )
+    plan = {
+        "source_upload_id": full["id"],
+        **prepared.plan,
+        "region": {key: region[key] for key in ("x", "y", "w", "h")},
+    }
+    return ordered, f"{prompt}\n\n{hint}".strip(), plan
+
+
+def _studio_check_profile(project: dict, profile) -> None:
+    if profile.utility:
+        raise HTTPException(400, f"Utility profile {profile.id} cannot make studio items")
+    target = studio.output_media(project)
+    if profile.kind != target:
+        hint = ("Make a video project to produce clips."
+                if target == "image" else "Use an image profile in an image project.")
+        raise HTTPException(
+            400,
+            f"{profile.name} makes {profile.kind}, but this project produces {target}. {hint}",
+        )
+
+
 async def _studio_job(
     project: dict,
     item: dict,
@@ -4939,16 +5441,7 @@ async def _studio_job(
         raise HTTPException(400, "profile must be a string")
     profile_id = _studio_profile_id(project, requested_profile, produce=produce)
     profile = registry.get(profile_id)
-    if profile.utility:
-        raise HTTPException(400, f"Utility profile {profile.id} cannot make studio items")
-    target = studio.output_media(project)
-    if profile.kind != target:
-        hint = ("Make a video project to produce clips."
-                if target == "image" else "Use an image profile in an image project.")
-        raise HTTPException(
-            400,
-            f"{profile.name} makes {profile.kind}, but this project produces {target}. {hint}",
-        )
+    _studio_check_profile(project, profile)
     merged_item = {
         **item,
         "params": {
@@ -4987,6 +5480,10 @@ async def _studio_job(
         # Pin produced takes too: every studio job carries the seed it used.
         params["seed"] = random.randint(0, 2**63 - 1)
     refs = resolved["reference_ids"]
+    region = (merged_item.get("params") or {}).get("region")
+    if region:
+        refs, prompt, plan = await _studio_region_inputs(profile, region, prompt, refs)
+        params["region_edit"] = plan
     job = await _make_runtime_job(JobCreate(
         profile=profile.id,
         prompt=prompt,
@@ -5103,23 +5600,40 @@ async def studio_delete_project(project_id: str, keep_jobs: bool = True):
 
 @app.post("/api/studio/projects/{project_id}/draft")
 async def studio_draft(project_id: str, data: StudioDraftRequest):
-    project = _require_studio_project(project_id)
-    try:
-        item = studio.add_items(project_id, [{
-            "kind": "draft",
-            "label": data.prompt.strip()[:60],
-            "prompt": data.prompt.strip(),
-            "params": data.params,
-        }])[0]
-    except studio.StudioError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    project = db.get_project(project_id)
-    jobs = []
-    for _ in range(data.count):
-        jobs.append(await _studio_job(project, item, {
-            "profile": data.profile,
-            "params": data.params,
-        }, produce=False))
+    _require_studio_project(project_id)
+    request = {"profile": data.profile, "params": data.params}
+    async with _agent_admission(data.count), _project_lock(project_id):
+        await _studio_preflight(project_id, request, produce=False)
+        try:
+            item = studio.add_items(project_id, [{
+                "kind": "draft",
+                "label": data.prompt.strip()[:60],
+                "prompt": data.prompt.strip(),
+                "params": data.params,
+            }])[0]
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        project = db.get_project(project_id)
+        jobs: list[dict] = []
+        try:
+            for _ in range(data.count):
+                jobs.append(await _studio_job(project, item, request, produce=False))
+        except Exception as exc:
+            # The item and the takes already queued stay; say so, with their handles.
+            status, message = _job_failure(exc)
+            event("studio_draft_partial", project=project_id, jobs=len(jobs), status=status)
+            return JSONResponse(
+                {
+                    "detail": f"{message} ({len(jobs)} of {data.count} takes queued; the draft "
+                              "item and its queued takes stay on the board)",
+                    "partial": True,
+                    "project_id": project_id,
+                    "item": _studio_item_view(db.get_project_item(item["id"])),
+                    "jobs": jobs,
+                    "remaining": data.count - len(jobs),
+                },
+                status_code=status,
+            )
     item = db.get_project_item(item["id"])
     return {
         "project_id": project_id,
@@ -5240,7 +5754,7 @@ async def studio_export(project_id: str, payload: dict | None = None):
 @app.post("/api/studio/projects/{project_id}/batch")
 async def studio_batch_items(project_id: str, payload: dict):
     """Turn a list of prompts into board items, optionally generating each."""
-    project = _require_studio_project(project_id)
+    _require_studio_project(project_id)
     raw = payload.get("prompts")
     if isinstance(raw, str):
         lines = raw.splitlines()
@@ -5258,32 +5772,288 @@ async def studio_batch_items(project_id: str, payload: dict):
         "prompt": prompt,
         "params": params,
     } for prompt in prompts]
-    try:
-        items = studio.add_items(project_id, specs)
-    except studio.StudioError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    # The lock is shared with Run pending: a board item must not be selectable as pending
+    # between being published and its first take being queued.
+    async with _project_lock(project_id):
+        if payload.get("generate"):
+            await _studio_preflight(project_id, payload)
+        try:
+            items = studio.add_items(project_id, specs)
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await _studio_batch_response(project_id, items, payload, "studio_batch")
+
+
+async def _studio_preflight(project_id: str, payload: dict, *, produce: bool = True) -> None:
+    """Check what a bulk generate can be checked for before any item is written."""
+    project = db.get_project(project_id) or {}
+    requested = payload.get("profile")
+    if requested is not None and not isinstance(requested, str):
+        raise HTTPException(400, "profile must be a string")
+    profile = registry.get(_studio_profile_id(project, requested, produce=produce))
+    _studio_check_profile(project, profile)
+    _require_agent_scope(profile)
+    await _ensure_runtime_ready(profile)
+
+
+async def _studio_batch_response(
+    project_id: str, items: list[dict], payload: dict, event_name: str,
+) -> dict | JSONResponse:
     jobs: list[dict] = []
     if payload.get("generate"):
-        profile = payload.get("profile")
-        if profile is not None and not isinstance(profile, str):
-            raise HTTPException(400, "profile must be a string")
-        project = db.get_project(project_id) or project
         try:
-            for item in items:
-                jobs.append(await _studio_job(
-                    project, item, {"profile": profile, "params": params}, produce=True,
-                ))
-        except HTTPException as exc:
-            raise HTTPException(
-                exc.status_code,
-                f"{exc.detail} ({len(items)} items stay on the board)",
-            ) from exc
-    event("studio_batch", project=project_id, items=len(items), jobs=len(jobs))
+            jobs = await _studio_run_items(project_id, items, payload)
+        except _BatchPartial as partial:
+            event(event_name + "_partial", project=project_id, items=len(items),
+                  jobs=len(partial.jobs), status=partial.status)
+            return _studio_partial_response(project_id, items, partial, payload)
+    event(event_name, project=project_id, items=len(items), jobs=len(jobs))
     return {
         "items": [_studio_item_view(item) for item in items],
         "jobs": jobs,
         "project": _studio_detail(project_id),
     }
+
+
+class _BatchPartial(Exception):
+    """Some takes of a bulk request were queued before one failed; nothing is rolled back."""
+
+    def __init__(
+        self, status: int, message: str, jobs: list[dict], total: int, profile: str,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.jobs = jobs
+        self.total = total
+        self.profile = profile
+
+
+def _job_failure(exc: Exception) -> tuple[int, str]:
+    if isinstance(exc, HTTPException):
+        return exc.status_code, str(exc.detail)
+    if isinstance(exc, WorkflowError):
+        return 400, str(exc)
+    if isinstance(exc, paid.PaidError):
+        return 409, str(exc)
+    if isinstance(exc, rating_policy.RatingPolicyError):
+        return 403, str(exc)
+    if isinstance(exc, ComfyError):
+        return 502, str(exc)
+    return 500, f"Internal error: {exc.__class__.__name__}: {exc}"
+
+
+def _studio_partial_response(
+    project_id: str, items: list[dict], partial: _BatchPartial, payload: dict,
+) -> JSONResponse:
+    """The usual error body plus what was committed, so the client can reconcile its board
+    and resume the same items (Run pending) instead of resubmitting. `options` echoes the
+    execution options this request used, so the resume runs them unchanged."""
+    return JSONResponse(
+        {
+            "detail": f"{partial} ({len(partial.jobs)} of {partial.total} queued; "
+                      "the items stay on the board)",
+            "partial": True,
+            "items": [_studio_item_view(item) for item in items],
+            "jobs": partial.jobs,
+            "options": {
+                "profile": partial.profile,
+                "params": payload.get("params") if isinstance(payload.get("params"), dict) else {},
+            },
+            "project": _studio_detail(project_id),
+        },
+        status_code=partial.status,
+    )
+
+
+def _studio_item_pending(item: dict, jobs: list[dict] | None = None) -> bool:
+    """The shared pending decision. `jobs` are the item's visible takes, newest first, when
+    the caller already has them; active work is always checked across every take."""
+    if item.get("chosen_job_id"):
+        return False
+    active = any(_job_allowed(job) for job in db.active_jobs_for_item(item["id"]))
+    if jobs is None:
+        jobs = [job for job in db.jobs_for_item(item["id"], limit=40) if _job_allowed(job)]
+    return studio.item_pending(item, jobs[0] if jobs else None, active)
+
+
+def _studio_pending_items(project_id: str) -> list[dict]:
+    return [item for item in db.list_project_items(project_id) if _studio_item_pending(item)]
+
+
+_run_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _project_lock(project_id: str) -> asyncio.Lock:
+    locks = _run_locks.setdefault(asyncio.get_running_loop(), {})
+    return locks.setdefault(project_id, asyncio.Lock())
+
+
+async def _studio_run_items(
+    project_id: str, items: list[dict], payload: dict, *, only_pending: bool = False,
+) -> list[dict]:
+    """Queue one take per item: the single enqueue path behind batch, batch edit and run pending.
+
+    A failure after some takes were queued raises `_BatchPartial` with those jobs; nothing
+    queued is undone. `only_pending` re-checks each item right before it is enqueued.
+    """
+    profile = payload.get("profile")
+    if profile is not None and not isinstance(profile, str):
+        raise HTTPException(400, "profile must be a string")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    project = db.get_project(project_id) or {}
+    # Resolve the effective profile once. Every take of this operation runs on it, and a
+    # failure reports it, so a later resume cannot pick up a changed project default.
+    effective = _studio_profile_id(project, profile, produce=True)
+    jobs: list[dict] = []
+    for item in items:
+        if only_pending:
+            fresh = db.get_project_item(item["id"])
+            if not fresh or not _studio_item_pending(fresh):
+                continue
+            item = fresh
+        try:
+            jobs.append(await _studio_job(
+                project, item, {"profile": effective, "params": params}, produce=True,
+            ))
+        except Exception as exc:
+            status, message = _job_failure(exc)
+            raise _BatchPartial(status, message, jobs, len(items), effective) from exc
+    return jobs
+
+
+@app.post("/api/studio/projects/{project_id}/batch-edit")
+async def studio_batch_edit(project_id: str, payload: dict):
+    """One board item per source image, all carrying the same edit instruction."""
+    project = _require_studio_project(project_id)
+    raw = payload.get("upload_ids")
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(400, "Add at least one source image")
+    prompt = str(payload.get("prompt") or "").strip()
+    if len(prompt) > 8000:
+        raise HTTPException(400, "Prompt is too long (max 8000 characters).")
+    params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    target = studio.output_media(project)
+    specs: list[dict] = []
+    seen: set[str] = set()
+    for value in raw:
+        upload_id = str(value).strip()
+        if not upload_id or upload_id in seen:
+            continue
+        seen.add(upload_id)
+        upload = db.get_upload(upload_id)
+        if not upload or not _upload_allowed(upload):
+            raise HTTPException(404, "Source upload not found")
+        if (upload.get("kind") or "image") != target:
+            raise HTTPException(
+                400,
+                f"{upload.get('original_name') or upload_id[:8]} is not {target}; "
+                f"this project edits {target}",
+            )
+        stem = Path(str(upload.get("original_name") or "source")).stem
+        specs.append({
+            "kind": "edit",
+            "label": stem[:60] or "source",
+            "prompt": prompt,
+            "params": params,
+            "reference_ids": [upload_id],
+        })
+    async with _project_lock(project_id):
+        if payload.get("generate"):
+            await _studio_preflight(project_id, payload)
+        try:
+            items = studio.add_items(project_id, specs)
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await _studio_batch_response(project_id, items, payload, "studio_batch_edit")
+
+
+@app.post("/api/studio/projects/{project_id}/run-pending")
+async def studio_run_pending(project_id: str, payload: dict | None = None):
+    """Queue every board item that has no take in flight and none accepted."""
+    _require_studio_project(project_id)
+    payload = payload or {}
+    # Select and enqueue under one per-project lock, and re-check each item at the
+    # moment it is enqueued, so overlapping requests cannot give one item two takes.
+    async with _project_lock(project_id):
+        items = _studio_pending_items(project_id)
+        wanted = payload.get("item_ids")
+        if wanted is not None:
+            if not isinstance(wanted, list):
+                raise HTTPException(400, "item_ids must be a list")
+            items = [item for item in items if item["id"] in {str(w) for w in wanted}]
+        if not items:
+            raise HTTPException(400, "Nothing is waiting to run")
+        await _studio_preflight(project_id, payload)
+        try:
+            jobs = await _studio_run_items(project_id, items, payload, only_pending=True)
+        except _BatchPartial as partial:
+            event("studio_run_pending_partial", project=project_id, jobs=len(partial.jobs))
+            return _studio_partial_response(project_id, items, partial, payload)
+    event("studio_run_pending", project=project_id, jobs=len(jobs))
+    return {"jobs": jobs, "project": _studio_detail(project_id)}
+
+
+@app.post("/api/studio/projects/{project_id}/import")
+async def studio_import_assets(project_id: str, payload: dict):
+    """Copy cast, pinned references and (optionally) the look from another project."""
+    _require_studio_project(project_id)
+    source_id = str(payload.get("source_project_id") or "").strip()
+    _require_studio_project(source_id)
+    asset_ids = payload.get("asset_ids")
+    if asset_ids is not None and not isinstance(asset_ids, list):
+        raise HTTPException(400, "asset_ids must be a list")
+    try:
+        counts = studio_transfer.copy_between(
+            source_id,
+            project_id,
+            asset_ids=[str(value) for value in asset_ids] if asset_ids is not None else None,
+            pins=bool(payload.get("pins", True)),
+            look=bool(payload.get("look", False)),
+            allow=_upload_allowed,
+        )
+    except studio_transfer.TransferError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    event("studio_assets_imported", project=project_id, source=source_id, **counts)
+    return {"counts": counts, "project": _studio_detail(project_id)}
+
+
+@app.get("/api/studio/projects/{project_id}/bundle")
+async def studio_export_bundle(project_id: str):
+    project = _require_studio_project(project_id)
+    try:
+        data = await asyncio.to_thread(
+            studio_transfer.build_bundle, project_id, allow=_upload_allowed
+        )
+    except studio_transfer.TransferError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    slug = re.sub(r"[^a-z0-9]+", "-", str(project["name"]).lower()).strip("-") or "project"
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{slug}-assets.zip"'},
+    )
+
+
+@app.post("/api/studio/projects/{project_id}/import-bundle")
+async def studio_import_bundle(
+    project_id: str,
+    file: UploadFile = File(...),
+    look: bool = Form(False),
+):
+    _require_studio_project(project_id)
+    data = await file.read(studio_transfer.max_bundle_bytes() + 1)
+    if len(data) > studio_transfer.max_bundle_bytes():
+        raise HTTPException(400, "Bundle is too large")
+    try:
+        counts = await asyncio.to_thread(
+            studio_transfer.read_bundle, project_id, data, look=look
+        )
+    except studio_transfer.TransferError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    event("studio_bundle_imported", project=project_id, **counts)
+    return {"counts": counts, "project": _studio_detail(project_id)}
 
 
 @app.post("/api/studio/projects/{project_id}/items")
@@ -5306,7 +6076,8 @@ async def studio_add_items(project_id: str, payload: dict):
 async def studio_generate_item(project_id: str, item_id: str, payload: dict | None = None):
     project = _require_studio_project(project_id)
     item = _studio_require_item(project_id, item_id)
-    return await _studio_job(project, item, payload or {}, produce=True)
+    async with _agent_admission():
+        return await _studio_job(project, item, payload or {}, produce=True)
 
 
 @app.post("/api/studio/projects/{project_id}/items/{item_id}/accept")
@@ -5373,6 +6144,11 @@ async def studio_update_item(project_id: str, item_id: str, payload: dict):
         raise HTTPException(400, "Nothing to update")
     if "params" in fields and not isinstance(fields["params"], dict):
         raise HTTPException(400, "params must be an object")
+    if "params" in fields:
+        try:
+            fields["params"] = studio.clean_item_params(fields["params"])
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if "reference_ids" in fields and not isinstance(fields["reference_ids"], list):
         raise HTTPException(400, "reference_ids must be a list")
     if "reference_ids" in fields:
@@ -5668,7 +6444,7 @@ async def _enhance_with_qwen3(prompt: str, style: str = "") -> dict:
             }
         return {"prompt": text, "engine": "qwen3"}
     except httpx.HTTPError as exc:
-        raise HTTPException(503, f"Prompt LLM unavailable: {exc}. Start it with 'loom llm'.") from exc
+        raise HTTPException(503, f"Prompt LLM unavailable: {exc}. Start it with 'kiyora up' or the LLM pill in Settings.") from exc
 
 
 @app.post("/api/prompt/enhance")

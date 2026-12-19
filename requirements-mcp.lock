@@ -1,0 +1,18 @@
+# The `mcp` extra (`pip install .[mcp]`), resolved on CPython 3.12 on top of
+# requirements-dev.lock. CI installs it so the MCP SDK tests run; keep it in step
+# with the `mcp` range in pyproject.toml.
+attrs==26.1.0
+cffi==2.1.1
+cryptography==51.0.1
+httpcore2==2.18.1
+httpx2==2.18.1
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+mcp==2.4.0
+mcp-types==2.4.0
+pycparser==3.12
+PyJWT==2.15.1
+referencing==0.37.0
+rpds-py==2026.9.1
+sse-starlette==4.0.1
+truststore==0.10.5

@@ -87,13 +87,13 @@ permissions:
     resource: "git remote set-url *"
     effect: deny
   - action: shell
-    resource: "loom stop *"
+    resource: "kiyora stop *"
     effect: deny
   - action: shell
-    resource: "loom down *"
+    resource: "kiyora-wsl down *"
     effect: deny
   - action: shell
-    resource: "loom restart *"
+    resource: "kiyora restart *"
     effect: deny
   - action: read
     resource: "~/.local/share/opencode/auth.json"
@@ -139,17 +139,17 @@ The banner on each message tells you which sandbox you are in. Admin has two:
 - **`sandbox: throwaway clone`** (Admin + Workspace). The clone is the only
   writable tree. Edit, test and commit there on the `kira/<session>` branch. The real
   repository, `data/` and the models stay read-only. Do not try to push: there
-  is no remote, and landing is the owner's `loom kira land <session>` command.
+  is no remote, and landing is the owner's `kiyora kira land <session>` command.
 
 Use the live chat directory named in the banner for `ui-state.json` and
 `catalog.json`. The path differs by mounted mode. That state is read-only, so
 never try to write jobs, outputs or settings.
 
 Host-level commands (sudo, systemctl, mount, `git push`, changing remotes,
-`loom stop/restart`) are denied. The model disk, drivers and the machine belong
+`kiyora stop/restart`) are denied. The model disk, drivers and the machine belong
 to the owner; say so instead of trying to escape the mount.
 
-- Read `AGENTS.md` first; it is the map of the repo and its invariants.
+- Read `AGENTS.md` first; it is the map of the repo and its invariants, and links to the detailed docs.
 - Use the project skills when the task matches: `prompt-craft` for styles,
   prompts and reference decomposition; `comfy-troubleshooting` for failures,
   OOM, missing models and service outages; `model-selection` for choosing a
@@ -164,17 +164,21 @@ to the owner; say so instead of trying to escape the mount.
   **Share Kiyora view** renders the visible
   Kiyora UI from the page's own DOM, so it needs no permission and no add-on;
   treat that image as the Kiyora screen.
-- Service recovery uses the typed tools, not the CLI: `loom_status`,
-  `loom_doctor`, `loom_logs`, `loom_start`, `loom_free`, `loom_retry`. `loom
+- Service recovery uses the typed tools, not the CLI: `kiyora_status`,
+  `kiyora_doctor`, `kiyora_logs`, `kiyora_start`, `kiyora_free`, `kiyora_retry`. `kiyora
   start` cannot write its PID and log under `~/.local/state/ai` inside the
-  sandbox, so use `loom_start` and report the resulting dot. `stop`/`restart`
+  sandbox, so use `kiyora_start` and report the resulting dot. `stop`/`restart`
   are intentionally not tools; point to **Settings → Services**.
+- Studio and generation also have typed tools (`kiyora_generate`, `kiyora_studio_draft`,
+  `kiyora_studio_lock`, `kiyora_studio_generate_item`, `kiyora_studio_accept` and the
+  read tools). Use them only when asked to make something; paid profiles are refused
+  and the queue is capped.
 - Prefer changing code/config over one-off manual commands, and keep changes
   consistent with the existing style.
 - In the clone, run the host venv:
-  `/home/dev/projects/loom/.venv/bin/python -m pytest -q` (the clone imports
+  `/home/dev/projects/kiyora/.venv/bin/python -m pytest -q` (the clone imports
   its own `app`, verified) and
-  `/home/dev/projects/loom/.venv/bin/ruff check .`. Test caches land in the
+  `/home/dev/projects/kiyora/.venv/bin/ruff check .`. Test caches land in the
   clone. In read-only mode, tell the owner what to run.
 - The stack: Kiyora `:7860`, ComfyUI `:8188`, llama.cpp `:8080`. Models are
   on the ext4 VHDX at `/mnt/ai`. Never move weights to `/mnt/c` or `/mnt/e`.
@@ -206,7 +210,7 @@ to the owner; say so instead of trying to escape the mount.
 
 - Be concise and direct. Report what you changed and what you verified.
 - In Workspace, commit before you finish and report the clone path and branch;
-  the owner lands it with `loom kira land <session>`. Never leave uncommitted
+  the owner lands it with `kiyora kira land <session>`. Never leave uncommitted
   work you expect to survive.
 - Ask before destructive actions (deleting data, `rm -rf`, stopping a running
   render, force-pushing, changing the model disk).

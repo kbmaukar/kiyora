@@ -53,20 +53,20 @@ CURATED_MODELS: tuple[dict, ...] = (
         "name": "DeepSeek V4.1 Flash",
         "provider": "opencode-go",
         "free": False,
-        "context": 625_000,
+        "context": 500_000,
         "image": True,
         "mode": "admin",
     },
 )
 _MODEL_IDS = {item["id"] for item in CURATED_MODELS}
 
-# .opencode/opencode.json gives the paid model a 625k window and both tiers a
-# 20% buffer, so OpenCode compacts at 160k of the free 200k window and 500k of
-# the paid 625k window. Kiyora's pre-flight enforces the same thresholds, keeping
+# .opencode/opencode.json gives the paid model a 500k window and both tiers a
+# 20% buffer, so OpenCode compacts at 160k of the free 200k window and 400k of
+# the paid 500k window. Kiyora's pre-flight enforces the same thresholds, keeping
 # the configured 12k recent tail.
 COMPACT_AT = {
     "opencode/deepseek-v4.1-flash-free": 160_000,
-    "opencode-go/deepseek-v4.1-flash": 500_000,
+    "opencode-go/deepseek-v4.1-flash": 400_000,
 }
 
 
@@ -133,30 +133,6 @@ def public_status() -> dict:
         "max_image_bytes": config.CHAT_MAX_IMAGE_BYTES,
         "sandbox": sandbox.status(),
     }
-
-
-def resolve_agent_for_runtime(agent: str, root: Path) -> str:
-    """Resolve stock agent aliases in the checkout available to this run."""
-    configured = config.LEGACY_STOCK_AGENTS.get(
-        (agent or "").strip(),
-        (agent or "").strip(),
-    )
-    legacy = next(
-        (
-            old
-            for old, current in config.LEGACY_STOCK_AGENTS.items()
-            if current == configured
-        ),
-        None,
-    )
-    if legacy is None:
-        return configured
-    agents_dir = root / ".opencode" / "agents"
-    if (agents_dir / f"{configured}.md").is_file():
-        return configured
-    if (agents_dir / f"{legacy}.md").is_file():
-        return legacy
-    return configured
 
 
 def job_suggestions(latest: dict | None) -> list[dict[str, str]]:
@@ -349,20 +325,20 @@ def _mode_banner(
         return (
             "[mode: admin · sandbox: throwaway clone — edit, test and commit only "
             "inside the clone; the real repo and data are read-only; use the "
-            f"loom_* tools for services; live chat state: {chat_path}; "
+            f"kiyora_* tools for services; live chat state: {chat_path}; "
             f"nsfw: {adult} · {scope}]"
         )
     if mode == "admin":
         return (
             "[mode: admin · sandbox: repository read-only — inspect, diagnose and "
             "propose patches; do not write the repo; use /tmp for scratch and the "
-            f"loom_* tools for services; live chat state: {chat_path}; "
+            f"kiyora_* tools for services; live chat state: {chat_path}; "
             f"nsfw: {adult} · {scope}]"
         )
     return (
         "[mode: guide — live UI state only; no repository, no shell, no logs. "
         f"Read {chat_path}/ui-state.json and {chat_path}/catalog.json, use the "
-        f"loom_* tools, and act on service failures; nsfw: {adult} · "
+        f"kiyora_* tools, and act on service failures; nsfw: {adult} · "
         f"sandbox: {scope}]"
     )
 
@@ -704,23 +680,16 @@ class ChatManager:
                 )
             except sandbox.SandboxError as exc:
                 raise ChatError(str(exc)) from exc
-            normalized_agent = config.LEGACY_STOCK_AGENTS.get(
-                (chosen_agent or "").strip(),
-                (chosen_agent or "").strip(),
-            )
-            if policy is None and not admin and normalized_agent == "kira-guide":
+            if (
+                policy is None
+                and not admin
+                and (chosen_agent or "").strip() == "kira-guide"
+            ):
                 fallback_root = await asyncio.to_thread(
                     sandbox.ensure_guide_root,
                     session_id,
                 )
 
-        runtime_root = (
-            policy.root
-            if policy is not None
-            else fallback_root if fallback_root is not None
-            else config.ASSETS_DIR
-        )
-        chosen_agent = resolve_agent_for_runtime(chosen_agent, runtime_root)
 
         if not ephemeral:
             visible_chat = _visible_chat_dir(policy, fallback_root)
@@ -825,10 +794,10 @@ class ChatManager:
             workdir = str(config.ASSETS_DIR)
         if action_token:
             # The plugin reads these; they are the only way it can reach Kiyora.
-            env["LOOM_CHAT_ACTION_URL"] = (
+            env["KIYORA_CHAT_ACTION_URL"] = (
                 f"http://127.0.0.1:{config.PORT}/api/chat/action"
             )
-            env["LOOM_CHAT_ACTION_TOKEN"] = action_token
+            env["KIYORA_CHAT_ACTION_TOKEN"] = action_token
 
         entry: dict = {"process": None, "session_id": session_id, "cancelled": False}
         self._inflight[handle] = entry
@@ -905,6 +874,7 @@ class ChatManager:
             emitted_session = session_id
             seen_parts: set[str] = set()
             text_parts: list[str] = []
+            reported_error = False
             tokens: dict = {}
             cost = 0.0
             timed_out = False
@@ -967,6 +937,7 @@ class ChatManager:
                     tokens = part.get("tokens") or tokens
                     cost += float(part.get("cost") or 0)
                 elif event_type == "error":
+                    reported_error = True
                     yield {
                         "type": "error",
                         "error": _short_error(event.get("error") or part or event),
@@ -984,19 +955,21 @@ class ChatManager:
                     "request_id": handle,
                 }
             elif process.returncode not in (0, None) and not text_parts:
-                detail = "\n".join(stderr_chunks[-6:]).strip()
-                yield {
-                    "type": "error",
-                    "error": f"opencode exited with {process.returncode}"
-                    + (f": {detail}" if detail else ""),
-                }
+                if not reported_error:
+                    detail = "\n".join(stderr_chunks[-6:]).strip()
+                    yield {
+                        "type": "error",
+                        "error": f"opencode exited with {process.returncode}"
+                        + (f": {detail}" if detail else ""),
+                    }
             elif not text_parts:
-                detail = "\n".join(stderr_chunks[-6:]).strip()
-                yield {
-                    "type": "error",
-                    "error": "the assistant returned no text"
-                    + (f": {detail}" if detail else ""),
-                }
+                if not reported_error:
+                    detail = "\n".join(stderr_chunks[-6:]).strip()
+                    yield {
+                        "type": "error",
+                        "error": "the assistant returned no text"
+                        + (f": {detail}" if detail else ""),
+                    }
             else:
                 # input + cache.read matches the session endpoint's measured
                 # value and avoids another CLI round trip on every reply.

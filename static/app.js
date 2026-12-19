@@ -1,6 +1,10 @@
 /* Kiyora frontend — vanilla JS, no build step. */
+
 const state = {
+  historySelecting: false,
+  historySelected: new Map(),
   mode: "local",
+  explicitMode: false,
   modes: { local: true, paid: false, paid_backends: [] },
   modeSwitching: 0,
   profiles: [],
@@ -36,6 +40,7 @@ const state = {
   historyJobs: [],
   historyPage: 0,
   historyTotal: 0,
+  historyPageSize: 5,
   latestJobId: null,
   latestJob: null,
   latestStatus: "idle",
@@ -51,8 +56,8 @@ const state = {
   poller: null,
   watchedJobId: null,
   runtimeRecoveryActionId: null,
-  loomStopping: false,
-  loomOffline: 0,
+  kiyoraStopping: false,
+  kiyoraOffline: 0,
   restarting: false,
   fields: [],
   token: "",
@@ -89,11 +94,15 @@ const state = {
     active: null,
     unread: false,
     errorNotice: false,
+    statusLoaded: false,
   },
 };
 
-const HISTORY_PAGE_SIZE = 12;
-const MODE_STORAGE = "loom_mode";
+const HISTORY_PAGE_SIZES = [5, 10, 15];
+const HISTORY_PAGE_SIZE = 5;
+const HISTORY_PAGE_STORAGE = "kiyora_history_page_size";
+const PROFILE_STORAGE = "kiyora_profile";
+const MODE_STORAGE = "kiyora_mode";
 const GALLERY_HANDOFF_KEY = "kiyora_gallery_reference";
 const RESOURCE_STALE_MS = 10000;
 
@@ -187,6 +196,18 @@ function setStatusLabel(element, status, label) {
   element.replaceChildren(statusIcon(status), text);
 }
 
+function hoverTip(status, message, { tone = "warn" } = {}) {
+  const wrap = document.createElement("span");
+  wrap.className = "hover-tip" + (tone === "error" ? " hover-tip-danger" : "");
+  wrap.dataset.tooltip = message;
+  wrap.setAttribute("data-tooltip", message);
+  wrap.setAttribute("aria-label", message);
+  wrap.setAttribute("role", "img");
+  wrap.setAttribute("tabindex", "0");
+  wrap.appendChild(statusIcon(status));
+  return wrap;
+}
+
 function uiIcon(name, className = "ui-icon") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.classList.add(className);
@@ -216,12 +237,12 @@ function initToken() {
   const params = new URLSearchParams(location.search);
   const urlToken = params.get("token");
   if (urlToken) {
-    localStorage.setItem("loom_token", urlToken);
+    localStorage.setItem("kiyora_token", urlToken);
     params.delete("token");
     const qs = params.toString();
     history.replaceState({}, "", location.pathname + (qs ? "?" + qs : ""));
   }
-  state.token = localStorage.getItem("loom_token") || "";
+  state.token = localStorage.getItem("kiyora_token") || "";
 }
 
 function updateUrl(patch) {
@@ -244,8 +265,23 @@ function initMode() {
   const params = new URLSearchParams(location.search);
   const param = params.get("mode");
   const saved = localStorage.getItem(MODE_STORAGE);
-  const wanted = param === "paid" || param === "local" ? param : saved;
+  const explicit = param === "paid" || param === "local";
+  const wanted = explicit ? param : saved;
+  state.explicitMode = explicit;
   state.mode = wanted === "paid" ? "paid" : "local";
+}
+
+function profileScope(profile) {
+  if (!profile) return "local";
+  const modes = Array.isArray(profile.modes) ? profile.modes : [];
+  if (modes.length && !modes.includes("local") && modes.includes("paid")) {
+    return "paid";
+  }
+  return profile.tier === "paid" ? "paid" : "local";
+}
+
+function profileModeAvailable(profile) {
+  return profileScope(profile) !== "paid" || Boolean(state.modes?.paid);
 }
 
 function scopedPath(path, mode = state.mode) {
@@ -268,7 +304,7 @@ function modeActive(mode) {
 function updateScopedLinks() {
   for (const link of $$("[data-token-link]")) {
     const path = link.dataset.tokenLink;
-    if (path) link.href = withToken(scopedPath(path));
+    if (path) link.href = withToken(scopedPath(path, "all"));
   }
 }
 
@@ -279,24 +315,31 @@ function renderSettingsSections() {
 }
 
 function syncThemePreference() {
-  const select = $("#theme-preference");
-  if (!select || !window.KiyoraTheme) return;
-  select.value = window.KiyoraTheme.preference;
+  const button = $("#btn-theme");
+  if (!button || !window.KiyoraTheme) return;
+  const dark = window.KiyoraTheme.resolved !== "light";
+  const label = dark ? "Switch to light theme (Mist)" : "Switch to dark theme (Tide)";
+  button.dataset.theme = dark ? "dark" : "light";
+  button.setAttribute("aria-label", label);
+  button.title = label;
 }
 
-function setThemePreference(select) {
+function setThemePreference(next) {
   if (!window.KiyoraTheme) return;
-  const result = window.KiyoraTheme.setPreference(select.value);
-  const label = select.options[select.selectedIndex]?.text || "System";
-  if (result.persisted) {
-    toast(`Theme: ${label} (${result.resolved})`, "ok");
-    return;
+  const root = document.documentElement;
+  root.classList.add("theme-shift");
+  window.setTimeout(() => root.classList.remove("theme-shift"), 450);
+  const result = window.KiyoraTheme.setPreference(next);
+  const label = next === "light" ? "Light · Mist" : "Dark · Tide";
+  if (!result.persisted) {
+    toast(`Theme: ${label} for this page only. The browser could not save this preference.`, "warn");
   }
-  toast(
-    `Theme: ${label} (${result.resolved}) for this page only. ` +
-      "The browser could not save this preference.",
-    "warn",
-  );
+  return result;
+}
+
+function toggleTheme() {
+  if (!window.KiyoraTheme) return;
+  return setThemePreference(window.KiyoraTheme.resolved === "light" ? "dark" : "light");
 }
 
 function modelFitLabel(variant) {
@@ -776,28 +819,7 @@ function formatBytes(value) {
 }
 
 function renderModeSwitch() {
-  const paidAvailable = Boolean(state.modes.paid);
   document.body.dataset.mode = state.mode;
-  const local = $("#mode-local");
-  const paid = $("#mode-paid");
-  if (local) {
-    local.classList.toggle("active", state.mode === "local");
-    local.setAttribute("aria-pressed", String(state.mode === "local"));
-  }
-  if (paid) {
-    paid.classList.toggle("active", state.mode === "paid");
-    paid.setAttribute("aria-pressed", String(state.mode === "paid"));
-    paid.disabled = !paidAvailable;
-    paid.title = paidAvailable
-      ? "Paid — remote GPU runs; metered backends draw from your pool"
-      : "No paid backend is enabled. Turn on paid-gpu in backends.json, then restart Kiyora.";
-  }
-  const setup = $("#btn-mode-setup");
-  if (setup) setup.classList.toggle("hidden", paidAvailable || state.mode === "paid");
-  const resources = document.querySelector(".metrics-subhead");
-  if (resources) {
-    resources.textContent = state.mode === "paid" ? "Resources · local" : "Resources";
-  }
   renderSettingsSections();
   updateScopedLinks();
   updateComposerHint();
@@ -820,6 +842,49 @@ async function loadModes() {
   }
   renderModeSwitch();
   updateUrl({ mode: state.mode });
+}
+
+function updateProfileMode(profile, { persist = true } = {}) {
+  const next = profileScope(profile);
+  if (next === state.mode) return false;
+  state.mode = next;
+  if (persist) localStorage.setItem(MODE_STORAGE, next);
+  renderModeSwitch();
+  applyScopeBackends();
+  updateUrl({ mode: next });
+  return true;
+}
+
+function selectProfileForMode(mode) {
+  const candidates = (state.profiles || []).filter(
+    (profile) => profile.available && profileScope(profile) === mode && !isT2VProfile(profile),
+  );
+  const preferred = candidates.find((profile) => profile.kind === "image")
+    || candidates[0]
+    || null;
+  const select = $("#profile");
+  if (!preferred || !select) return false;
+  select.value = preferred.id;
+  localStorage.setItem(PROFILE_STORAGE, preferred.id);
+  renderProfileFields();
+  if (state.activeRecipeId && activeRecipe()?.profile !== select.value) {
+    state.activeRecipeId = null;
+    renderRecipes();
+  }
+  return true;
+}
+
+async function refreshScopeData() {
+  state.modeSwitching += 1;
+  try {
+    await loadBackends(false);
+    await Promise.all([loadHistory(0), loadMetrics(), refreshPaidStatus()]);
+    checkHealth();
+  } catch (error) {
+    toast("Could not refresh scope: " + error.message, "error");
+  } finally {
+    state.modeSwitching -= 1;
+  }
 }
 
 async function setMode(next, { reload = true, keepJob = false, announce = true } = {}) {
@@ -845,7 +910,10 @@ async function setMode(next, { reload = true, keepJob = false, announce = true }
   if (!reload) return;
   state.modeSwitching += 1;
   try {
-    await loadProfiles();
+    const current = selectedProfile();
+    if (!current || profileScope(current) !== value) {
+      selectProfileForMode(value);
+    }
     await loadBackends(false);
     await Promise.all([loadHistory(0), loadMetrics(), refreshPaidStatus()]);
     checkHealth();
@@ -883,7 +951,10 @@ async function api(path, opts = {}) {
       : typeof detail === "string"
         ? detail
         : JSON.stringify(detail || data);
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
   return data;
 }
@@ -1022,6 +1093,12 @@ async function loadBackends(probe = true) {
 /* ---------- profiles ---------- */
 
 const PROFILE_GROUPS = ["Image", "Edit", "Video", "Utility"];
+const PAID_PROFILE_GROUP_LABELS = {
+  Image: "Image · Paid",
+  Edit: "Edit · Paid",
+  Video: "Video · Paid",
+  Utility: "Utility · Paid",
+};
 
 // Model filenames are only meaningful to someone swapping weights on a remote
 // host, so they hide behind a Default/Custom switch instead of sitting in the
@@ -1039,23 +1116,61 @@ function profileGroup(profile) {
   return "Image";
 }
 
-function appendProfileOptions(select, profiles, { withTier = true } = {}) {
-  const groups = new Map(PROFILE_GROUPS.map((label) => [label, []]));
-  for (const profile of profiles) {
-    const group = profileGroup(profile);
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push(profile);
+function isT2VProfile(profile) {
+  const id = String(profile?.id || "");
+  const name = String(profile?.name || "");
+  return /(^|[_-])t2v([_-]|$)/i.test(id) || /\bT2V\b/i.test(name);
+}
+
+function profileOptionName(profile) {
+  let label = String(profile?.name || profile?.id || "");
+  if (profileGroup(profile) === "Edit") {
+    label = label.replace(/\s*\(Edit\)\s*/gi, " ").trim();
   }
-  for (const [label, items] of groups) {
+  label = label.replace(/\bI2V\b/gi, "Image to Video");
+  label = label.replace(/\(Image to Video Fast\)/gi, "(Image to Video · Fast)");
+  return label;
+}
+
+function appendProfileOptions(select, profiles, { withTier = true, hideT2V = true } = {}) {
+  const localBuckets = new Map(PROFILE_GROUPS.map((label) => [label, []]));
+  const paidBuckets = new Map(PROFILE_GROUPS.map((label) => [label, []]));
+  for (const profile of profiles) {
+    if (hideT2V && isT2VProfile(profile)) continue;
+    const group = profileGroup(profile);
+    const bucket = profileScope(profile) === "paid" ? paidBuckets : localBuckets;
+    if (!bucket.has(group)) bucket.set(group, []);
+    bucket.get(group).push(profile);
+  }
+  for (const [label, items] of localBuckets) {
     if (!items.length) continue;
     const optgroup = document.createElement("optgroup");
     optgroup.label = label;
     for (const profile of items) {
       const option = document.createElement("option");
       option.value = profile.id;
+      const unavailable = !profile.available;
       const paid = withTier && profile.tier === "paid" ? " · paid" : "";
-      option.textContent = profile.name + paid + (profile.available ? "" : " · unavailable");
-      option.disabled = !profile.available;
+      option.textContent = profileOptionName(profile) + paid + (unavailable ? " · unavailable" : "");
+      option.disabled = unavailable;
+      optgroup.appendChild(option);
+    }
+    select.appendChild(optgroup);
+  }
+  for (const [label, items] of paidBuckets) {
+    if (!items.length) continue;
+    const optgroup = document.createElement("optgroup");
+    optgroup.label = PAID_PROFILE_GROUP_LABELS[label] || `${label} · Paid`;
+    for (const profile of items) {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      const unavailable = !profile.available;
+      const noPaidBackend = !state.modes?.paid;
+      let suffix = "";
+      if (unavailable) suffix = " · unavailable";
+      else if (noPaidBackend) suffix = " · no paid backend";
+      option.textContent = profileOptionName(profile) + suffix;
+      option.disabled = unavailable || noPaidBackend;
       optgroup.appendChild(option);
     }
     select.appendChild(optgroup);
@@ -1063,8 +1178,8 @@ function appendProfileOptions(select, profiles, { withTier = true } = {}) {
 }
 
 async function loadProfiles() {
-  // Fetch both scopes: the active list drives the composer, while the merged
-  // list keeps global pickers (Telegram intake, recipes) complete.
+  // Fetch both scopes so the unified profile picker can show local models
+  // first and the paid sections beneath them.
   const [local, paid] = await Promise.all([
     api("/api/profiles?mode=local"),
     api("/api/profiles?mode=paid"),
@@ -1078,32 +1193,68 @@ async function loadProfiles() {
     if (!merged.has(profile.id)) merged.set(profile.id, profile);
   }
   state.allProfiles = Array.from(merged.values());
-  state.profiles = state.profileCache[state.mode] || [];
+  state.profiles = state.allProfiles;
   const select = $("#profile");
+  const previous = (select.value || localStorage.getItem(PROFILE_STORAGE) || "").trim();
+  const explicitMode = Boolean(state.explicitMode);
   select.innerHTML = "";
   $("#btn-generate").disabled = false;
   if (!state.profiles.length) {
     const opt = document.createElement("option");
-    opt.textContent = "No " + modeLabel(state.mode).toLowerCase() + " profiles found";
+    opt.textContent = "No profiles found";
     select.appendChild(opt);
     $("#btn-generate").disabled = true;
     renderProfileFields();
     populateTelegramProfiles();
     return;
   }
-  appendProfileOptions(select, state.profiles, { withTier: state.mode !== "paid" });
-  // Price order puts the 4-step video drafts first; keep a still as the default
-  // selection, matching the Local scope where sdxl_fast leads.
-  const preferred =
-    state.profiles.find((p) => p.available && p.kind === "image") ||
-    state.profiles.find((p) => p.available);
+  appendProfileOptions(select, state.profiles, { withTier: true });
+  const usable = state.profiles.filter(
+    (profile) => profile.available && profileModeAvailable(profile) && !isT2VProfile(profile),
+  );
+  let preferred = !explicitMode
+    ? (usable.find((profile) => profile.id === previous) || null)
+    : (usable.find(
+        (profile) => profile.id === previous && profileScope(profile) === state.mode,
+      ) || null);
+  if (!preferred && state.mode === "paid") {
+    preferred = usable.find((profile) => profileScope(profile) === "paid" && profile.kind === "image")
+      || usable.find((profile) => profileScope(profile) === "paid")
+      || null;
+  }
+  if (!preferred) {
+    preferred = usable.find((profile) => profileScope(profile) === "local" && profile.kind === "image")
+      || usable.find((profile) => profileScope(profile) === "local")
+      || usable[0]
+      || null;
+  }
   select.value = preferred ? preferred.id : state.profiles[0].id;
+  localStorage.setItem(PROFILE_STORAGE, select.value);
+  updateProfileMode(selectedProfile(), { persist: true });
   if (state.activeRecipeId && activeRecipe()?.profile !== select.value) {
     state.activeRecipeId = null;
     renderRecipes();
   }
   renderProfileFields();
   populateTelegramProfiles();
+}
+
+function renderProfileHint(profile) {
+  const hint = $("#profile-hint");
+  if (!hint) return;
+  const kind = document.createElement("span");
+  kind.className = "chip sq neutral";
+  kind.textContent = String(profile.kind || "").replace(/_/g, " ");
+  const chips = [kind];
+  if (profile.tier === "paid") {
+    const paid = document.createElement("span");
+    paid.className = "chip sq paid";
+    paid.title = "Runs on a paid backend";
+    paid.append(uiIcon("coin"), document.createTextNode("Paid"));
+    chips.push(paid);
+  }
+  hint.replaceChildren(...chips);
+  hint.title = profile.description || "";
 }
 
 function renderProfileFields() {
@@ -1114,7 +1265,7 @@ function renderProfileFields() {
   state.expectedRefs = [];
   const weightWraps = [];
   if (!profile) {
-    $("#profile-hint").textContent = "";
+    $("#profile-hint").replaceChildren();
     const notes = $("#profile-notes");
     notes.textContent = "";
     notes.classList.add("hidden");
@@ -1125,7 +1276,7 @@ function renderProfileFields() {
     return;
   }
 
-  $("#profile-hint").textContent = profile.kind + " · " + profile.description;
+  renderProfileHint(profile);
   const notes = $("#profile-notes");
   const messages = [];
   if (!profile.available) messages.push("Missing models: " + (profile.missing_models || []).join(", "));
@@ -1358,8 +1509,15 @@ function renderGenerateLabel() {
   const profile = selectedProfile();
   const backend = currentBackend();
   const estimate = paidEstimate(profile, backend);
-  if (state.mode === "paid" && estimate > 0) {
-    setStatusButtonLabel(button, "paid", `Generate · ≈$${estimate.toFixed(2)}`);
+  const paidRun = profile?.tier === "paid" || backend?.tier === "paid";
+  if (paidRun && estimate > 0) {
+    const label = document.createElement("span");
+    label.textContent = "Generate";
+    const chip = document.createElement("span");
+    chip.className = "est-chip";
+    chip.title = "Estimated paid cost for this run";
+    chip.append(uiIcon("coin"), document.createTextNode(`≈$${estimate.toFixed(2)}`));
+    button.replaceChildren(label, chip);
   } else {
     setButtonLabel(button, "Generate");
   }
@@ -1368,6 +1526,8 @@ function renderGenerateLabel() {
 function updateComposerHint() {
   const profile = selectedProfile();
   const hint = $("#composer-hint");
+  const count = $("#prompt-count");
+  if (count) count.textContent = String($("#prompt").value.length);
   if (!hint) return;
   if (!profile) {
     hint.textContent = "";
@@ -1434,16 +1594,20 @@ function renderPresets(profile) {
   row.innerHTML = "";
   state.presetPicks = {};
   const axes = profile?.presets || {};
-  const order = ["aspect", "quality", "creativity"];
+  const order = ["quality", "aspect", "creativity"];
   for (const axis of order) {
     const spec = axes[axis];
     if (!spec) continue;
-    const wrap = document.createElement("label");
-    wrap.className = "field";
+    const wrap = document.createElement("div");
+    wrap.className = "field preset-field";
     const label = document.createElement("span");
+    label.className = "lbl";
+    label.id = "preset-label-" + axis;
     label.textContent = spec.label || axis;
     const select = document.createElement("select");
     select.id = "preset-" + axis;
+    select.className = "preset-native";
+    select.setAttribute("aria-labelledby", label.id);
     for (const option of spec.options) {
       const opt = document.createElement("option");
       opt.value = option.value;
@@ -1453,10 +1617,47 @@ function renderPresets(profile) {
     select.value = spec.default || spec.options[0]?.value;
     state.presetPicks[axis] = select.value;
     select.addEventListener("change", () => {
+      syncPresetSegment(axis);
       onPresetChange(axis, select.value);
     });
     wrap.append(label, select);
+    // Few options read best as a segmented control; the select stays the source of truth.
+    if (spec.options.length <= 5) {
+      const seg = document.createElement("div");
+      seg.className = "seg fill preset-seg";
+      seg.id = "preset-seg-" + axis;
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-labelledby", label.id);
+      for (const option of spec.options) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.value = option.value;
+        button.textContent = String(option.label).split(" · ")[0];
+        button.title = option.label;
+        button.addEventListener("click", () => {
+          if (select.value === option.value) return;
+          select.value = option.value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        seg.appendChild(button);
+      }
+      wrap.appendChild(seg);
+    } else {
+      select.classList.remove("preset-native");
+    }
     row.appendChild(wrap);
+    syncPresetSegment(axis);
+  }
+}
+
+function syncPresetSegment(axis) {
+  const select = document.getElementById("preset-" + axis);
+  const seg = document.getElementById("preset-seg-" + axis);
+  if (!select || !seg) return;
+  for (const button of seg.querySelectorAll("button")) {
+    const on = button.dataset.value === select.value;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-pressed", String(on));
   }
 }
 
@@ -1520,6 +1721,7 @@ function onManualSize() {
     if (select && select.value !== custom.value) {
       select.value = custom.value;
       state.presetPicks[axis] = custom.value;
+      syncPresetSegment(axis);
     }
   }
 }
@@ -1552,7 +1754,7 @@ function renderLoraPanel() {
   if (!state.loras.length) {
     const empty = document.createElement("div");
     empty.className = "lora-empty";
-    empty.textContent = "Catalogue is empty for this profile. Add one with: loom lora add …";
+    empty.textContent = "Catalogue is empty for this profile. Add one with: kiyora lora add …";
     panel.appendChild(empty);
     return;
   }
@@ -1820,11 +2022,14 @@ function maybeAutoProfile(kind) {
   const preferred = preferredEditProfile(kind);
   if (preferred) {
     $("#profile").value = preferred.id;
+    localStorage.setItem(PROFILE_STORAGE, preferred.id);
+    const changed = updateProfileMode(selectedProfile());
     if (state.activeRecipeId && activeRecipe()?.profile !== preferred.id) {
       state.activeRecipeId = null;
       renderRecipes();
     }
     renderProfileFields();
+    if (changed) refreshScopeData();
   }
 }
 
@@ -1890,6 +2095,14 @@ function consumeGalleryReference() {
     return;
   }
   $("#profile").value = profile.id;
+  try {
+    localStorage.setItem(PROFILE_STORAGE, profile.id);
+  } catch (error) {
+    /* A restricted preview may block storage; selection still applies. */
+  }
+  const changed = typeof updateProfileMode === "function"
+    ? updateProfileMode(selectedProfile())
+    : false;
   if (state.activeRecipeId && activeRecipe()?.profile !== profile.id) {
     state.activeRecipeId = null;
     renderRecipes();
@@ -1897,6 +2110,7 @@ function consumeGalleryReference() {
   state.uploads = [...base, upload].slice(0, max);
   renderProfileFields();
   renderPreview();
+  if (changed && typeof refreshScopeData === "function") refreshScopeData();
   toast(
     `${upload.original_name || kind} attached as Ref ${state.uploads.length}. ` +
       "Review the prompt, then Generate.",
@@ -2211,7 +2425,8 @@ function renderJob(job) {
     $("#progress-resources").classList.remove("hidden");
     refreshResources();
   } else if (job.status === "succeeded") {
-    progressWrap.classList.remove("hidden");
+    // The transport bar carries the duration; the overlay is for live work only.
+    progressWrap.classList.add("hidden");
     bar.classList.remove("indeterminate");
     bar.style.width = "100%";
     $("#progress-label").textContent = "complete";
@@ -2303,17 +2518,6 @@ function renderJob(job) {
         media.appendChild(link);
       }
     }
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    meta.textContent = [
-      job.profile,
-      job.recipe_name ? "Recipe: " + job.recipe_name : null,
-      job.backend && job.backend !== "local" ? "on " + job.backend : null,
-      job.loras && job.loras.length ? "LoRA: " + job.loras.map((l) => l.id).join(", ") : null,
-      job.metrics?.total_ms ? formatMs(job.metrics.total_ms) : null,
-    ].filter(Boolean).join(" · ");
-    media.appendChild(meta);
-
     const first = job.outputs[0];
     const download = $("#btn-download");
     download.href = withToken(first.url + "?download=1");
@@ -2360,6 +2564,7 @@ function renderJob(job) {
       "hidden",
       job.status === "running"
         || job.status === "queued"
+        || (job.status === "failed" && Boolean(job.error))
         || recoveryState === "recovering",
     );
     media.classList.add("hidden");
@@ -2431,10 +2636,10 @@ function renderJob(job) {
   $("#revise-block").classList.toggle("hidden", !revisable);
   if (previousId !== job.id) {
     $("#revise-input").value = "";
-    $("#result-details").open = true;
   }
   $("#btn-retry").classList.toggle("hidden", !terminal);
   renderJobDetails(job);
+  renderTransportMeta(job);
   ensureRevise(job);
   if (state.pendingCompareA && state.pendingCompareJobId === job.id) {
     if (job.status === "succeeded" && job.outputs?.length) {
@@ -2450,7 +2655,8 @@ function renderJob(job) {
     }
   }
   updateResultNav();
-  renderLoomStatus();
+  renderLatestStatus();
+  renderKiyoraStatus();
 }
 
 function updateResultNav() {
@@ -2467,6 +2673,57 @@ function updateResultNav() {
   next.disabled = !known || index <= 0;
   prev.title = prev.disabled ? "No older result in this view" : "Previous result (older)";
   next.title = next.disabled ? "No newer result in this view" : "Next result (newer)";
+  const count = $("#result-count");
+  if (count) {
+    const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
+      ? Number(state.historyPageSize)
+      : HISTORY_PAGE_SIZE;
+    const position = known ? state.historyPage * size + index + 1 : 0;
+    count.textContent = `${String(position).padStart(2, "0")} / ${state.historyTotal}`;
+  }
+  markHistorySelection();
+}
+
+function renderTransportMeta(job) {
+  const meta = $("#transport-meta");
+  const chip = $("#monitor-profile");
+  if (!meta) return;
+  if (!job) {
+    meta.textContent = "No result selected";
+    if (chip) chip.classList.add("hidden");
+    return;
+  }
+  const params = job.params || {};
+  const parts = [];
+  const add = (label, value) => {
+    if (value === null || value === undefined || value === "") return;
+    const key = document.createElement("b");
+    key.textContent = label;
+    parts.push(key, document.createTextNode(" " + value));
+  };
+  const seed = params.seed;
+  add("seed", seed === undefined ? "" : Number(seed) === -1 ? "random" : seed);
+  if (job.progress_max && !isTerminal(job.status)) {
+    add("steps", `${job.progress_value || 0}/${job.progress_max}`);
+  } else {
+    add("steps", params.steps);
+  }
+  if (params.width && params.height) add("size", `${params.width}×${params.height}`);
+  if (job.loras && job.loras.length) {
+    add("lora", job.loras.map((item) => `${item.id} ${item.weight ?? ""}`.trim()).join(", "));
+  }
+  if (job.metrics?.total_ms) add("time", formatMs(job.metrics.total_ms));
+  const nodes = [];
+  parts.forEach((node, index) => {
+    if (index > 0 && index % 2 === 0) nodes.push(document.createTextNode(" · "));
+    nodes.push(node);
+  });
+  meta.replaceChildren(...(nodes.length ? nodes : [document.createTextNode(job.profile || "")]));
+  if (chip) {
+    const profile = state.allProfiles.find((item) => item.id === job.profile);
+    chip.textContent = profile ? profile.name : job.profile || "";
+    chip.classList.toggle("hidden", !chip.textContent);
+  }
 }
 
 function openHistoryJob(job, { scroll = false } = {}) {
@@ -2530,12 +2787,12 @@ function handleCreateTabKeydown(event) {
 /* ---------- history / metrics / health ---------- */
 
 async function loadHistory(page = state.historyPage) {
-  const mode = state.mode;
   try {
-    const size = HISTORY_PAGE_SIZE;
+    const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
+      ? Number(state.historyPageSize)
+      : HISTORY_PAGE_SIZE;
     const wanted = Math.max(0, Number(page) || 0);
-    const data = await api(scopedPath(`/api/jobs?limit=${size}&offset=${wanted * size}`, mode));
-    if (mode !== state.mode) return;
+    const data = await api(scopedPath(`/api/jobs?limit=${size}&offset=${wanted * size}`, "all"));
     const total = Number(data.total ?? data.jobs.length);
     const lastPage = Math.max(0, Math.ceil(total / size) - 1);
     if (wanted > lastPage) return loadHistory(lastPage);
@@ -2546,7 +2803,7 @@ async function loadHistory(page = state.historyPage) {
     list.innerHTML = "";
     if (!data.jobs.length) {
       const p = document.createElement("p");
-      p.className = "muted tiny";
+      p.className = "muted tiny history-empty";
       p.textContent = "No jobs yet.";
       list.appendChild(p);
       renderHistoryPager();
@@ -2555,7 +2812,15 @@ async function loadHistory(page = state.historyPage) {
     }
     for (const job of data.jobs) {
       const item = document.createElement("div");
-      item.className = "history-item";
+      item.className = "history-item" + (state.currentJob?.id === job.id ? " sel" : "");
+      item.dataset.jobId = job.id;
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.className = "history-check";
+      check.checked = state.historySelected.has(job.id);
+      check.setAttribute("aria-label", "Select " + jobTitle(job));
+      check.addEventListener("change", () => toggleHistorySelected(job, check.checked));
+      item.appendChild(check);
       const open = document.createElement("button");
       open.type = "button";
       open.className = "history-open";
@@ -2600,6 +2865,8 @@ async function loadHistory(page = state.historyPage) {
 
       const tail = document.createElement("div");
       tail.className = "history-tail";
+      const actions = document.createElement("div");
+      actions.className = "history-actions";
       if (job.outputs?.length && job.outputs[0].kind === "image") {
         const compare = document.createElement("button");
         compare.type = "button";
@@ -2611,27 +2878,31 @@ async function loadHistory(page = state.historyPage) {
           event.stopPropagation();
           compareOffer(compareItemFromJob(job, job.outputs[0], 0));
         });
-        tail.appendChild(compare);
+        actions.appendChild(compare);
       }
       const action = document.createElement("button");
       action.type = "button";
       action.className = "history-action" + (job.status === "queued" ? "" : " danger");
-      action.textContent = job.status === "queued" ? "Remove" : job.status === "running" ? "Stop" : "Delete";
+      action.appendChild(uiIcon(job.status === "queued" ? "close" : job.status === "running" ? "stop" : "trash"));
       action.title = job.status === "queued"
         ? "Remove this job from the queue"
         : job.status === "running"
           ? "Stop this job"
           : "Delete this result and its output files";
+      action.setAttribute("aria-label", action.title);
       action.addEventListener("click", async (event) => {
         event.stopPropagation();
         await jobAction(job);
       });
-      tail.append(status, action);
+      actions.appendChild(action);
+      tail.append(status, actions);
       item.appendChild(tail);
 
       list.appendChild(item);
+      if (state.historySelected.has(job.id)) state.historySelected.set(job.id, job);
     }
     renderHistoryPager();
+    renderHistorySelection();
     updateResultNav();
   } catch (error) {
     console.warn("history failed", error);
@@ -2639,13 +2910,160 @@ async function loadHistory(page = state.historyPage) {
 }
 
 function renderHistoryPager() {
-  const pager = $("#history-pager");
-  if (!pager) return;
-  const pages = Math.max(1, Math.ceil(state.historyTotal / HISTORY_PAGE_SIZE));
-  $("#history-page").textContent = `Page ${state.historyPage + 1} of ${pages}`;
+  const label = $("#history-page");
+  if (!label) return;
+  const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
+    ? Number(state.historyPageSize)
+    : HISTORY_PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(state.historyTotal / size));
+  const first = state.historyTotal ? state.historyPage * size + 1 : 0;
+  const last = Math.min(state.historyTotal, (state.historyPage + 1) * size);
+  label.textContent = `${first}–${last} of ${state.historyTotal}`;
   $("#btn-history-prev").disabled = state.historyPage <= 0;
   $("#btn-history-next").disabled = state.historyPage >= pages - 1;
-  pager.classList.toggle("hidden", state.historyTotal <= HISTORY_PAGE_SIZE);
+}
+
+/* ---------- history: select + batch actions ---------- */
+
+function historySelectedJobs() {
+  return [...state.historySelected.values()];
+}
+
+function setHistorySelecting(on) {
+  state.historySelecting = Boolean(on);
+  if (!on) state.historySelected.clear();
+  renderHistorySelection();
+}
+
+function toggleHistorySelected(job, on) {
+  if (on) state.historySelected.set(job.id, job);
+  else state.historySelected.delete(job.id);
+  renderHistorySelection();
+}
+
+function historyCompareItems() {
+  const picked = historySelectedJobs().filter(
+    (job) => job.status === "succeeded" && job.outputs?.[0]?.kind === "image",
+  );
+  return picked.length === 2 && state.historySelected.size === 2 ? picked : null;
+}
+
+function renderHistorySelection() {
+  const selecting = state.historySelecting;
+  const list = $("#history-list");
+  if (!list) return;
+  list.classList.toggle("selecting", selecting);
+  $("#history-bar").classList.toggle("hidden", selecting);
+  $("#history-select-bar").classList.toggle("hidden", !selecting);
+  $("#btn-history-select").setAttribute("aria-pressed", String(selecting));
+  const count = state.historySelected.size;
+  $("#history-selected-count").textContent = count ? `${count} selected` : "Select results";
+  const rows = $$("#history-list .history-item");
+  for (const row of rows) {
+    const on = state.historySelected.has(row.dataset.jobId);
+    row.classList.toggle("picked", on);
+    const box = row.querySelector(".history-check");
+    if (box) box.checked = on;
+  }
+  const all = $("#history-select-all");
+  const onPage = rows.filter((row) => state.historySelected.has(row.dataset.jobId)).length;
+  all.checked = rows.length > 0 && onPage === rows.length;
+  all.indeterminate = onPage > 0 && onPage < rows.length;
+  const withFiles = historySelectedJobs().some((job) => job.outputs?.length);
+  $("#btn-history-download").disabled = !withFiles;
+  $("#btn-history-compare").disabled = !historyCompareItems();
+  $("#btn-history-delete").disabled = count === 0;
+}
+
+function toggleHistoryPage(on) {
+  for (const job of state.historyJobs || []) {
+    if (on) state.historySelected.set(job.id, job);
+    else state.historySelected.delete(job.id);
+  }
+  renderHistorySelection();
+}
+
+async function downloadHistorySelection() {
+  const jobs = historySelectedJobs().filter((job) => job.outputs?.length);
+  if (!jobs.length) return;
+  const button = $("#btn-history-download");
+  button.disabled = true;
+  try {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (state.token) headers.set("X-API-Token", state.token);
+    const response = await fetch("/api/jobs/archive", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ids: jobs.map((job) => job.id) }),
+    });
+    if (!response.ok) {
+      let detail = response.statusText;
+      try { detail = (await response.json()).detail || detail; } catch { /* not json */ }
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+    const match = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") || "");
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = match ? match[1] : "kiyora_selection.zip";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`Downloaded ${response.headers.get("x-kiyora-files") || jobs.length} file(s)`, "ok");
+  } catch (error) {
+    toast("Download failed: " + error.message, "error");
+  } finally {
+    renderHistorySelection();
+  }
+}
+
+function compareHistorySelection() {
+  const pair = historyCompareItems();
+  if (!pair) return;
+  state.compare.a = compareItemFromJob(pair[0], pair[0].outputs[0], 0);
+  state.compare.b = compareItemFromJob(pair[1], pair[1].outputs[0], 0);
+  renderCompareTray();
+  openCompare();
+}
+
+async function deleteHistorySelection() {
+  const jobs = historySelectedJobs();
+  const running = jobs.filter((job) => job.status === "running");
+  const doomed = jobs.filter((job) => job.status !== "running");
+  if (!doomed.length) {
+    toast("Running jobs must be stopped before they can be deleted.", "error");
+    return;
+  }
+  const skipped = running.length ? ` ${running.length} running job(s) will be skipped.` : "";
+  if (!confirm(`Delete ${doomed.length} result(s) and their output files?${skipped}`)) return;
+  const currentId = state.currentJob?.id;
+  const failed = [];
+  for (const job of doomed) {
+    try {
+      await api("/api/jobs/" + job.id, { method: "DELETE" });
+      state.historySelected.delete(job.id);
+    } catch (error) {
+      failed.push(job.id);
+    }
+  }
+  const removed = doomed.length - failed.length;
+  toast(
+    failed.length ? `Deleted ${removed}; ${failed.length} could not be deleted` : `Deleted ${removed}`,
+    failed.length ? "error" : "ok",
+  );
+  await Promise.all([loadHistory(), loadMetrics()]);
+  if (currentId && !doomed.some((job) => job.id === currentId && !failed.includes(job.id))) return;
+  const next = (state.historyJobs || [])[0] || null;
+  if (next) openHistoryJob(next);
+  else resetResult();
+}
+
+function markHistorySelection() {
+  const id = state.currentJob?.id;
+  for (const item of $$(".history-item")) {
+    item.classList.toggle("sel", Boolean(id) && item.dataset.jobId === id);
+  }
 }
 
 function placeholderThumb() {
@@ -2696,7 +3114,7 @@ async function loadMetrics() {
   const mode = state.mode;
   try {
     const [data, paid] = await Promise.all([
-      api(scopedPath("/api/metrics", mode)),
+      api(scopedPath("/api/metrics", "all")),
       mode === "paid"
         ? (state.paid?.monthly_usd !== undefined ? state.paid : refreshPaidStatus())
         : null,
@@ -2724,6 +3142,12 @@ async function loadMetrics() {
     for (const [label, value, title] of entries) {
       cards.appendChild(metricCard(label, value, title));
     }
+    state.metricsSummary = {
+      today,
+      avg: data.avg_duration_ms ? formatMs(data.avg_duration_ms) : "—",
+      success: todayRate === null || todayRate === undefined ? "—" : `${Math.round(todayRate)}%`,
+    };
+    renderCreateStatusBar();
     const latest = (data.recent || [])[0];
     state.latestJob = latest || null;
     state.latestJobId = latest ? latest.id : null;
@@ -2761,26 +3185,22 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
   const age = resourceSampleAge(sampledAt);
   const stale = age !== null
     && (unavailable || age * 1000 > RESOURCE_STALE_MS);
-  const staleSuffix = stale
-    ? age !== null
-      ? `stale · sampled ${age}s ago`
-      : "stale"
-    : "live";
+  const staleMessage = age !== null
+    ? `stale · sampled ${age}s ago`
+    : "stale";
   const rows = [];
   const gpuTotal = resourceNumber(gpu?.vram_total_mb);
   const gpuUsed = resourceNumber(gpu?.vram_used_mb);
   const gpuUtil = resourceNumber(gpu?.util_pct);
   if (gpu && gpuTotal !== null && gpuTotal > 0 && gpuUsed !== null) {
+    const meta = `${gpu.name} · VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}` +
+      (gpu.temp_c != null ? ` · ${gpu.temp_c} °C` : "");
     rows.push({
       label: "GPU",
       util: gpuUtil === null ? null : Math.max(0, Math.min(100, gpuUtil)),
-      head: stale
-        ? staleSuffix
-        : gpuUtil !== null
-          ? `${gpuUtil}%`
-          : "available",
-      meta: `${gpu.name} · VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}` +
-        (gpu.temp_c != null ? ` · ${gpu.temp_c} °C` : ""),
+      head: gpuUtil !== null ? `${gpuUtil}%` : "available",
+      meta,
+      warning: stale ? `GPU: ${staleMessage} · ${meta}` : null,
       warm: (Number(gpu.util_pct) || 0) >= 100 && gpuUtil !== null
         || (resourceNumber(gpu.temp_c) ?? 0) >= 80,
       state: stale ? "stale" : "live",
@@ -2789,8 +3209,9 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
     rows.push({
       label: "GPU",
       util: null,
-      head: "Unavailable",
+      head: "",
       meta: "No readable GPU/VRAM sample",
+      warning: "GPU: Unavailable · No readable GPU/VRAM sample",
       warm: false,
       state: "unavailable",
     });
@@ -2799,16 +3220,14 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
   const ramUsed = resourceNumber(ram?.used_mb);
   const ramPct = resourceNumber(ram?.used_pct);
   if (ram && ramTotal !== null && ramTotal > 0 && ramUsed !== null) {
+    const meta = `${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}` +
+      (ram.swap_used_mb ? ` · swap ${formatGB(ram.swap_used_mb)}` : "");
     rows.push({
       label: "RAM",
       util: ramPct === null ? null : Math.max(0, Math.min(100, ramPct)),
-      head: stale
-        ? staleSuffix
-        : ramPct !== null
-          ? `${ramPct}%`
-          : "available",
-      meta: `${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}` +
-        (ram.swap_used_mb ? ` · swap ${formatGB(ram.swap_used_mb)}` : ""),
+      head: ramPct !== null ? `${ramPct}%` : "available",
+      meta,
+      warning: stale ? `RAM: ${staleMessage} · ${meta}` : null,
       warm: (ramPct ?? 0) >= 90,
       state: stale ? "stale" : "live",
     });
@@ -2816,8 +3235,9 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
     rows.push({
       label: "RAM",
       util: null,
-      head: "Unavailable",
+      head: "",
       meta: "No readable host RAM sample",
+      warning: "RAM: Unavailable · No readable host RAM sample",
       warm: false,
       state: "unavailable",
     });
@@ -2826,14 +3246,21 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
   for (const row of rows) {
     const wrap = document.createElement("div");
     wrap.className = `resource ${row.state}`;
-    wrap.setAttribute("aria-label", `${row.label}: ${row.head}. ${row.meta}`);
+    wrap.setAttribute("aria-label", `${row.label}: ${row.warning || row.head}. ${row.meta}`);
+    if (!row.warning) wrap.title = `${row.label}: ${row.head}. ${row.meta}`;
     const head = document.createElement("div");
     head.className = "resource-head";
     const name = document.createElement("span");
     name.textContent = row.label;
-    const value = document.createElement("b");
-    value.textContent = row.head;
-    head.append(name, value);
+    const valueWrap = document.createElement("span");
+    valueWrap.className = "resource-value";
+    if (row.head) {
+      const value = document.createElement("b");
+      value.textContent = row.head;
+      valueWrap.appendChild(value);
+    }
+    if (row.warning) valueWrap.appendChild(hoverTip("warn", row.warning));
+    head.append(name, valueWrap);
     const track = document.createElement("div");
     track.className = "resource-track";
     const fill = document.createElement("div");
@@ -2852,6 +3279,7 @@ function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
   const line = $("#progress-resources");
   if (!line) return;
   const bits = [];
+  const warnings = [];
   const age = resourceSampleAge(sampledAt);
   const stale = age !== null
     && (unavailable || age * 1000 > RESOURCE_STALE_MS);
@@ -2867,17 +3295,26 @@ function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
     bits.push(`VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}`);
     if (gpu.temp_c != null) bits.push(`${gpu.temp_c} °C`);
   } else {
-    bits.push("GPU unavailable", "VRAM unavailable");
+    warnings.push("GPU unavailable", "VRAM unavailable");
   }
   if (validRam) {
     bits.push(`RAM ${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}`);
   } else {
-    bits.push("RAM unavailable");
+    warnings.push("RAM unavailable");
   }
   if (stale) {
-    bits.push(age === null ? "readings stale" : `stale ${age}s`);
+    warnings.push(
+      age === null
+        ? "readings stale"
+        : `readings stale · sampled ${age}s ago`,
+    );
   }
-  line.textContent = bits.join(" · ");
+  const text = document.createElement("span");
+  text.textContent = bits.join(" · ");
+  line.replaceChildren(text);
+  if (warnings.length) {
+    line.appendChild(hoverTip("warn", warnings.join(" · ")));
+  }
 }
 
 function renderResources(data, { unavailable = false } = {}) {
@@ -2912,8 +3349,8 @@ async function refreshResources(force = false) {
 async function checkHealth() {
   try {
     const data = await api("/api/health");
-    state.loomOffline = 0;
-    if (!state.loomStopping) hideLoomStopped();
+    state.kiyoraOffline = 0;
+    if (!state.kiyoraStopping) hideKiyoraStopped();
     state.stack = data.stack || null;
     state.queue = data.queue || {};
     state.queueModes = data.queue_modes || {};
@@ -2921,15 +3358,15 @@ async function checkHealth() {
     renderService("comfy", state.services.comfy);
     renderService("llm", state.services.llm);
   } catch (error) {
-    state.loomOffline = (Number(state.loomOffline) || 0) + 1;
-    if (!state.restarting && !state.loomStopping) {
-      if (state.loomOffline >= 2) {
-        showLoomStopped(
+    state.kiyoraOffline = (Number(state.kiyoraOffline) || 0) + 1;
+    if (!state.restarting && !state.kiyoraStopping) {
+      if (state.kiyoraOffline >= 2) {
+        showKiyoraStopped(
           "Kiyora is not responding. If you stopped it, you can close this browser tab now.",
         );
       } else {
         setTimeout(() => {
-          if (state.loomOffline > 0) checkHealth();
+          if (state.kiyoraOffline > 0) checkHealth();
         }, 1200);
       }
     }
@@ -2967,8 +3404,8 @@ function renderService(name, info) {
   button.title = base + ": " + st + (detail ? " — " + detail : "") + " · click to toggle";
 }
 
-function renderLoomStatus() {
-  const pill = $("#loom-status");
+function renderKiyoraStatus() {
+  const pill = $("#kiyora-status");
   if (!pill) return;
   for (const className of ["ready", "starting", "partial", "offline", "error", "generating"]) {
     pill.classList.remove(className);
@@ -2982,23 +3419,14 @@ function renderLoomStatus() {
     queued + running,
     state.currentJob && ["queued", "running"].includes(state.currentJob.status) ? 1 : 0,
   );
-  const dot = $("#loom-dot");
-  const text = $("#loom-label");
+  const dot = $("#kiyora-dot");
+  const text = $("#kiyora-label");
+  if (window.KiyoraTabIcon) window.KiyoraTabIcon.setBusy(active > 0);
   if (active > 0) {
-    const thisScope = modeActive(state.mode);
-    const otherScope = state.mode === "local" ? "paid" : "local";
-    const otherActive = modeActive(otherScope);
-    let label = "Generating";
-    if (otherActive > 0 && thisScope === 0) {
-      label = `Generating · ${otherActive} ${modeLabel(otherScope)} job${otherActive === 1 ? "" : "s"}`;
-    } else if (otherActive > 0 && thisScope > 0) {
-      label = "Generating · both scopes";
-    }
     pill.classList.add("generating");
     if (dot) setStatusIcon(dot, "generating");
-    if (text) text.textContent = label;
-    pill.title = `Queue busy · ${active} job${active === 1 ? "" : "s"}`
-      + ` (${modeActive("local")} local · ${modeActive("paid")} paid)`;
+    if (text) text.textContent = "Generating";
+    pill.title = `Queue busy · ${active} job${active === 1 ? "" : "s"}`;
     renderCreateStatusBar();
     return;
   }
@@ -3028,13 +3456,7 @@ function renderLoomStatus() {
   renderCreateStatusBar();
 }
 
-function renderLatestStatus() {
-  const chips = ["#job-status", "#monitor-job-status"]
-    .map((selector) => $(selector))
-    .filter(Boolean);
-  if (!chips.length) return;
-  const job = state.latestJob;
-  const status = state.latestStatus || "idle";
+function statusChipPresentation(job, status) {
   let label = "Idle";
   let title = "No results yet";
   if (job) {
@@ -3056,7 +3478,24 @@ function renderLatestStatus() {
       title = status === "failed" ? "Open the last error log" : "Open the last result";
     }
   }
-  for (const chip of chips) {
+  return { label, title };
+}
+
+function renderLatestStatus() {
+  const metricsChip = $("#job-status");
+  const monitorChip = $("#monitor-job-status");
+  if (!metricsChip && !monitorChip) return;
+  const latest = state.latestJob;
+  const latestStatus = state.latestStatus || "idle";
+  // The monitor describes the result on screen; the Metrics tab describes the latest job.
+  const shown = state.currentJob || null;
+  const targets = [
+    [metricsChip, latest, latestStatus],
+    [monitorChip, shown || latest, shown ? shown.status || "idle" : latestStatus],
+  ];
+  for (const [chip, job, status] of targets) {
+    if (!chip) continue;
+    const { label, title } = statusChipPresentation(job, status);
     setStatusLabel(chip, status, label);
     chip.className = "badge status-chip" + (status === "idle" ? "" : " " + status);
     chip.disabled = !job;
@@ -3067,28 +3506,25 @@ function renderLatestStatus() {
 }
 
 function renderCreateStatusBar() {
-  const scope = $("#create-status-scope");
-  const services = $("#create-status-services");
-  const queue = $("#create-status-queue");
-  const job = $("#create-status-job");
-  if (!scope || !services || !queue || !job) return;
-  scope.textContent = modeLabel(state.mode) + " workspace";
-  const comfy = serviceState(state.services && state.services.comfy);
-  const llm = serviceState(state.services && state.services.llm);
-  services.textContent = `ComfyUI ${comfy} · LLM ${llm}`;
-  queue.textContent = `Queue ${modeActive(state.mode)}`;
-  const current = state.currentJob;
-  const latest = state.latestJob;
-  if (current) {
-    job.textContent = `${String(current.status || "idle")} · ${jobTitle(current)}`.replace(
-      /^./,
-      (char) => char.toUpperCase(),
-    );
-  } else if (latest) {
-    job.textContent = `Latest ${String(latest.status || state.latestStatus || "idle")} · ${jobTitle(latest)}`;
-  } else {
-    job.textContent = "No jobs yet";
-  }
+  const stats = $("#statusbar-stats");
+  if (!stats) return;
+  const summary = state.metricsSummary || {};
+  const queued = Number((state.queue && state.queue.queued) || 0)
+    + Number((state.queue && state.queue.running) || 0);
+  const entries = [
+    ["jobs today", summary.today ?? "—"],
+    ["avg", summary.avg ?? "—"],
+    ["queued", queued],
+    ["success", summary.success ?? "—"],
+  ];
+  stats.replaceChildren(...entries.map(([label, value]) => {
+    const item = document.createElement("span");
+    item.className = "sb";
+    const strong = document.createElement("b");
+    strong.textContent = String(value);
+    item.append(document.createTextNode(label + " "), strong);
+    return item;
+  }));
 }
 
 async function openLatestJob() {
@@ -3151,7 +3587,7 @@ function renderStack() {
   if (detail) detail.textContent = `ComfyUI: ${comfy} · LLM: ${llm}`;
   const freeBtn = $("#btn-free-memory");
   if (freeBtn) freeBtn.disabled = comfy !== "running";
-  renderLoomStatus();
+  renderKiyoraStatus();
 }
 
 function sleep(ms) {
@@ -3276,7 +3712,7 @@ async function freeMemory() {
   }
 }
 
-async function waitForLoomRestart(previousBootId = null) {
+async function waitForKiyoraRestart(previousBootId = null) {
   await sleep(1200);
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
@@ -3293,7 +3729,7 @@ async function waitForLoomRestart(previousBootId = null) {
   throw new Error("Kiyora did not come back in time.");
 }
 
-async function restartLoom() {
+async function restartKiyora() {
   if (!window.confirm(
     "Restart Kiyora?\n\nComfyUI and the LLM keep running. "
     + "Any queued or running job will be interrupted.",
@@ -3305,7 +3741,7 @@ async function restartLoom() {
   } catch (error) {
     /* best effort; the POST still restarts Kiyora */
   }
-  const button = $("#btn-restart-loom");
+  const button = $("#btn-restart-kiyora");
   const label = button ? button.textContent : "";
   state.restarting = true;
   if (button) {
@@ -3315,7 +3751,7 @@ async function restartLoom() {
   try {
     await api("/api/restart", { method: "POST", json: { force: true } });
     toast("Kiyora is restarting. This page reloads when it is back.", "ok");
-    await waitForLoomRestart(bootId);
+    await waitForKiyoraRestart(bootId);
     location.reload();
   } catch (error) {
     state.restarting = false;
@@ -3327,47 +3763,47 @@ async function restartLoom() {
   }
 }
 
-let loomStoppedInertElements = [];
+let kiyoraStoppedInertElements = [];
 
-function setLoomStoppedBackgroundInert(active) {
+function setKiyoraStoppedBackgroundInert(active) {
   if (active) {
-    if (loomStoppedInertElements.length) return;
+    if (kiyoraStoppedInertElements.length) return;
     for (const element of Array.from(document.body.children)) {
-      if (element.id === "loom-stopped" || element.inert) continue;
+      if (element.id === "kiyora-stopped" || element.inert) continue;
       element.inert = true;
-      loomStoppedInertElements.push(element);
+      kiyoraStoppedInertElements.push(element);
     }
     return;
   }
-  for (const element of loomStoppedInertElements) element.inert = false;
-  loomStoppedInertElements = [];
+  for (const element of kiyoraStoppedInertElements) element.inert = false;
+  kiyoraStoppedInertElements = [];
 }
 
-function showLoomStopped(message = "") {
-  const overlay = $("#loom-stopped");
+function showKiyoraStopped(message = "") {
+  const overlay = $("#kiyora-stopped");
   if (!overlay) return;
   closeChat({ restoreFocus: false });
   if (typeof suspendStudioForStopped === "function") {
     suspendStudioForStopped();
   }
-  const copy = $("#loom-stopped-message");
+  const copy = $("#kiyora-stopped-message");
   if (message && copy) copy.textContent = message;
   overlay.classList.remove("hidden");
-  setLoomStoppedBackgroundInert(true);
+  setKiyoraStoppedBackgroundInert(true);
   overlay.focus();
 }
 
-function hideLoomStopped() {
-  $("#loom-stopped")?.classList.add("hidden");
-  setLoomStoppedBackgroundInert(false);
+function hideKiyoraStopped() {
+  $("#kiyora-stopped")?.classList.add("hidden");
+  setKiyoraStoppedBackgroundInert(false);
 }
 
-async function stopLoom() {
+async function stopKiyora() {
   if (!window.confirm(
     "Stop Kiyora?\n\nComfyUI and the LLM keep running. "
     + "Any queued or running job will be interrupted.",
   )) return;
-  const button = $("#btn-stop-loom");
+  const button = $("#btn-stop-kiyora");
   const label = button ? button.textContent : "";
   if (button) {
     button.disabled = true;
@@ -3375,9 +3811,9 @@ async function stopLoom() {
   }
   try {
     await api("/api/stop", { method: "POST", json: { force: true } });
-    state.loomStopping = true;
+    state.kiyoraStopping = true;
     toast("Kiyora stopped. You can close this tab.", "ok");
-    showLoomStopped("Kiyora has stopped. You can close this browser tab now.");
+    showKiyoraStopped("Kiyora has stopped. You can close this browser tab now.");
   } catch (error) {
     if (button) {
       button.disabled = false;
@@ -3798,6 +4234,10 @@ const RECIPE_ICONS = {
   delete: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
     + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
     + '<path d="M5 7h14M9 7V5h6v2m-8 0 1 12h8l1-12M10 11v5m4-5v5"/></svg>',
+  view: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>'
+    + '<circle cx="12" cy="12" r="2.7"/></svg>',
 };
 
 function activeRecipe() {
@@ -3850,12 +4290,6 @@ function buildRecipeTile(recipe) {
     refs.length ? `${refs.length} expected reference${refs.length === 1 ? "" : "s"}` : null,
   ].filter(Boolean).join(" · ");
   left.append(name, meta);
-  if (recipe.description) {
-    const desc = document.createElement("div");
-    desc.className = "tiny muted";
-    desc.textContent = recipe.description;
-    left.appendChild(desc);
-  }
   if (refs.length) {
     const refsLine = document.createElement("div");
     refsLine.className = "tiny muted";
@@ -3905,8 +4339,8 @@ function buildRecipeTile(recipe) {
     });
     pop.appendChild(button);
   };
+  addMenuItem("View", "view", () => openRecipeView(recipe));
   addMenuItem("Update from current", "update", () => updateRecipeFromCurrent(recipe));
-  addMenuItem("Edit details", "edit", () => editRecipe(recipe));
   addMenuItem("Duplicate", "duplicate", () => duplicateRecipe(recipe));
   addMenuItem("Delete", "delete", async () => {
     await api("/api/recipes/" + encodeURIComponent(recipe.id), { method: "DELETE" });
@@ -3930,15 +4364,27 @@ function buildRecipeTile(recipe) {
 function renderRecipes() {
   const list = $("#recipe-list");
   if (!list) return;
-  const tray = $("#recipes-tray");
   const activeSlot = $("#recipe-active");
   const active = activeRecipe();
   if (activeSlot) {
-    activeSlot.innerHTML = "";
-    const showActive = Boolean(active) && !tray?.open;
-    activeSlot.classList.toggle("hidden", !showActive);
-    if (showActive) activeSlot.appendChild(buildRecipeTile(active));
+    activeSlot.replaceChildren();
+    activeSlot.classList.toggle("hidden", !active);
+    if (active) {
+      const chip = document.createElement("span");
+      chip.className = "chip studio recipe-chip";
+      chip.append(uiIcon("check"), document.createTextNode(active.name));
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "recipe-chip-clear";
+      clear.title = `Unselect recipe: ${active.name}`;
+      clear.setAttribute("aria-label", clear.title);
+      clear.appendChild(uiIcon("close", "status-icon"));
+      clear.addEventListener("click", () => deselectRecipe(active));
+      activeSlot.append(chip, clear);
+    }
   }
+  const pick = $("#recipe-pick-label");
+  if (pick) pick.textContent = active ? "Change" : "Browse recipes";
   list.innerHTML = "";
   if (!state.recipes.length) {
     const empty = document.createElement("div");
@@ -3996,14 +4442,15 @@ function uploadsMatchRecipe(refs) {
 
 async function applyRecipe(recipe, { quiet = false } = {}) {
   const select = $("#profile");
-  if (![...select.options].some((o) => o.value === recipe.profile)) {
+  const option = [...select.options].find((o) => o.value === recipe.profile);
+  if (!option) {
+    return toast("Profile for this recipe is not available", "error");
+  }
+  if (option.disabled) {
     const known = state.allProfiles.find((profile) => profile.id === recipe.profile);
-    if (known) {
-      const target = known.modes?.includes("paid") && !known.modes.includes("local")
-        ? "Paid"
-        : "Local";
+    if (known && profileScope(known) === "paid" && !state.modes.paid) {
       return toast(
-        `This recipe uses ${known.name}, which lives in the ${target} scope. Switch to ${target} to apply it.`,
+        `${known.name} needs a remote paid backend. Add one to backends.json first.`,
         "error",
       );
     }
@@ -4011,13 +4458,16 @@ async function applyRecipe(recipe, { quiet = false } = {}) {
   }
   state.activeRecipeId = recipe.id || null;
   select.value = recipe.profile;
+  localStorage.setItem(PROFILE_STORAGE, recipe.profile);
+  const changed = updateProfileMode(selectedProfile());
   renderProfileFields();
+  if (changed) await refreshScopeData();
   if (Object.keys(recipe.params || {}).some((key) => WEIGHT_KEYS.has(key))) {
     setWeightsMode("custom");
   }
   for (const [axis, value] of Object.entries(recipe.presets || {})) {
     const el = document.getElementById("preset-" + axis);
-    if (el) { el.value = value; state.presetPicks[axis] = value; }
+    if (el) { el.value = value; state.presetPicks[axis] = value; syncPresetSegment(axis); }
   }
   for (const [key, value] of Object.entries(recipe.params || {})) {
     const el = document.getElementById("param-" + key);
@@ -4152,6 +4602,71 @@ async function updateRecipeFromCurrent(recipe) {
   } catch (error) {
     toast(error.message, "error");
   }
+}
+
+let recipeViewRecipeId = null;
+
+function appendRecipeViewRow(grid, label, value) {
+  if (!value) return;
+  const dt = document.createElement("dt");
+  dt.textContent = label;
+  const dd = document.createElement("dd");
+  dd.textContent = String(value);
+  grid.append(dt, dd);
+}
+
+function formatRecipeParams(values) {
+  if (!values || typeof values !== "object") return "";
+  return Object.entries(values)
+    .map(([key, value]) => `${key}: ${value}`)
+    .join(" · ");
+}
+
+function openRecipeView(recipe) {
+  recipeViewRecipeId = recipe.id;
+  $("#recipe-view-title").textContent = recipe.name || "Recipe";
+  const body = $("#recipe-view-body");
+  body.innerHTML = "";
+  if (recipe.description) {
+    const description = document.createElement("p");
+    description.className = "recipe-view-description";
+    description.textContent = recipe.description;
+    body.appendChild(description);
+  }
+  const grid = document.createElement("dl");
+  grid.className = "recipe-view-grid";
+  const profile = state.allProfiles.find((item) => item.id === recipe.profile);
+  const paidOnly = profile?.modes?.includes("paid") && !profile.modes.includes("local");
+  appendRecipeViewRow(
+    grid,
+    "Profile",
+    profile ? profile.name + (paidOnly ? " (Paid)" : "") : recipe.profile,
+  );
+  appendRecipeViewRow(grid, "Lora mode", recipe.lora_mode);
+  appendRecipeViewRow(grid, "Prompt suffix", recipe.prompt_suffix);
+  appendRecipeViewRow(grid, "Negative prompt", recipe.negative);
+  appendRecipeViewRow(grid, "Presets", formatRecipeParams(recipe.presets));
+  appendRecipeViewRow(grid, "Advanced", formatRecipeParams(recipe.params));
+  const loras = (recipe.loras || [])
+    .map((item) => `${item.id}${item.weight != null ? ` @ ${item.weight}` : ""}`)
+    .join(", ");
+  appendRecipeViewRow(grid, "LoRAs", loras);
+  const refs = Array.isArray(recipe.references) ? recipe.references : [];
+  appendRecipeViewRow(
+    grid,
+    "References",
+    refs.map((ref, index) =>
+      `Ref ${index + 1}${ref.kind ? " · " + ref.kind : ""}${ref.name ? " · " + ref.name : ""}`
+    ).join(", "),
+  );
+  body.appendChild(grid);
+  $("#recipe-view-modal").classList.remove("hidden");
+  setTimeout(() => $("#btn-close-recipe-view").focus(), 0);
+}
+
+function closeRecipeView() {
+  recipeViewRecipeId = null;
+  $("#recipe-view-modal").classList.add("hidden");
 }
 
 function editRecipe(recipe) {
@@ -4872,27 +5387,71 @@ function updateReviseButton() {
       : "Type a revision first";
 }
 
-function openSettings(tab = null) {
-  $("#docs-modal").classList.add("hidden");
-  $("#settings-modal").classList.remove("hidden");
-  updateUrl({ panel: "settings", tab });
-  checkHealth();
-  refreshResources(true);
-  if (!tab || tab.toLowerCase() === "models") loadModels();
-  if (tab && tab.toLowerCase() === "paid") {
+const SETTINGS_TAB_ALIASES = {
+  general: "services",
+  generation: "services",
+  notifications: "services",
+  workflows: "services",
+  workflow: "services",
+  policy: "services",
+  content: "services",
+  nsfw: "services",
+};
+const SETTINGS_SECTION_SCROLL = new Set([
+  "generation",
+  "notifications",
+  "workflows",
+  "policy",
+]);
+
+function setSettingsTab(name, { focus = false, scrollTo = null } = {}) {
+  const tabs = $$("[data-settings-tab]");
+  const names = tabs.map((tab) => tab.dataset.settingsTab);
+  let target = String(name || "services").trim().toLowerCase();
+  target = SETTINGS_TAB_ALIASES[target] || target;
+  if (!names.includes(target)) target = "services";
+  for (const tab of tabs) {
+    const active = tab.dataset.settingsTab === target;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    if (panel) {
+      panel.classList.toggle("hidden", !active);
+      panel.hidden = !active;
+    }
+    if (active && focus) tab.focus();
+  }
+  if (target === "models") loadModels();
+  if (target === "paid") {
     // A direct link to the budget section should open it even in Local scope.
     for (const el of $$(".settings-paid")) el.classList.remove("hidden");
     loadBackends(true);
     refreshPaidStatus();
   }
-  if (tab) {
-    const heading = $$("#settings-modal .modal-body > h3, #settings-modal .settings-paid > h3").find(
-      (item) => item.textContent.trim().toLowerCase() === tab.toLowerCase()
-    );
+  const body = $("#settings-modal .modal-body");
+  if (body) body.scrollTop = 0;
+  if (scrollTo) {
+    const heading = Array.from(
+      document.querySelectorAll("#settings-panel-" + target + " h3"),
+    ).find((item) => item.textContent.trim().toLowerCase() === scrollTo);
     if (heading) {
       setTimeout(() => heading.scrollIntoView({ block: "start", behavior: "smooth" }), 40);
     }
   }
+  return target;
+}
+
+function openSettings(tab = null) {
+  $("#docs-modal").classList.add("hidden");
+  $("#settings-modal").classList.remove("hidden");
+  const requested = tab ? String(tab).trim().toLowerCase() : "services";
+  const scrollTo = SETTINGS_SECTION_SCROLL.has(requested) ? requested : null;
+  const target = setSettingsTab(requested, { scrollTo });
+  updateUrl({ panel: "settings", tab: tab ? target : null });
+  checkHealth();
+  refreshResources(true);
+  loadModels();
 }
 
 function closeSettings() {
@@ -5122,6 +5681,8 @@ async function openResultFolder() {
 
 function syncViewSwitch() {
   const studio = !$("#view-studio").classList.contains("hidden");
+  document.body.dataset.view = studio ? "studio" : "create";
+  syncPhoneTabs();
   const create = $("#view-create-btn");
   const studioButton = $("#view-studio-btn");
   if (!create || !studioButton) return;
@@ -5129,6 +5690,44 @@ function syncViewSwitch() {
   studioButton.classList.toggle("active", studio);
   create.setAttribute("aria-pressed", String(!studio));
   studioButton.setAttribute("aria-pressed", String(studio));
+}
+
+function syncPhoneTabs() {
+  const studio = document.body.dataset.view === "studio";
+  const chatOpen = chatDrawerOpen();
+  for (const tab of $$("[data-phone-tab]")) {
+    const name = tab.dataset.phoneTab;
+    const current = name === "kira"
+      ? chatOpen
+      : name === "studio" ? studio : !studio && name === "create" && !chatOpen;
+    if (current) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+}
+
+function bindPhoneTabs() {
+  for (const tab of $$("[data-phone-tab]")) {
+    tab.addEventListener("click", async () => {
+      const name = tab.dataset.phoneTab;
+      if (name === "kira") {
+        if (chatDrawerOpen()) closeChat(); else openChat();
+      } else {
+        closeChat({ restoreFocus: false });
+        if (name === "studio") {
+          await openStudio();
+        } else {
+          closeStudio();
+          if (name === "history") {
+            setCreateTab("history");
+            document.querySelector(".pane.r")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          } else {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        }
+      }
+      syncPhoneTabs();
+    });
+  }
 }
 
 async function openStudio(projectId = null) {
@@ -5228,6 +5827,7 @@ function resetResult() {
     $("#" + id).classList.add("hidden");
   }
   $("#result-icon-group").classList.add("hidden");
+  renderTransportMeta(null);
   updateReviseButton();
   updateResultNav();
   renderLatestStatus();
@@ -5380,12 +5980,11 @@ function renderRevise(job) {
   const kind = job.outputs?.[0]?.kind;
   const candidates = kind ? reviseCandidates(kind) : [];
   select.innerHTML = "";
-  for (const profile of candidates) {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    const cap = Number(profile.max_inputs);
-    option.textContent = profile.name + (cap > 1 ? ` · up to ${cap}` : "");
-    select.appendChild(option);
+  appendProfileOptions(select, candidates, { withTier: false });
+  for (const option of select.options) {
+    const profile = candidates.find((item) => item.id === option.value);
+    const cap = Number(profile?.max_inputs || 0);
+    if (cap > 1) option.textContent += ` · up to ${cap}`;
   }
   const preferred = kind === "video" ? "vace_edit" : "flux3_edit";
   select.value = candidates.some((profile) => profile.id === preferred)
@@ -5625,7 +6224,10 @@ async function useAsInput() {  if (!state.currentJob) return;
     const preferred = preferredEditProfile(upload.kind);
     if (preferred) {
       $("#profile").value = preferred.id;
+      localStorage.setItem(PROFILE_STORAGE, preferred.id);
+      const changed = updateProfileMode(selectedProfile());
       renderProfileFields();
+      if (changed) refreshScopeData();
     }
     toast(max > 1 ? "Output added as a reference" : "Output attached as input", "ok");
   } catch (error) {
@@ -5665,13 +6267,13 @@ function compareWithReference() {
 
 /* ---------- assistant ---------- */
 
-const CHAT_STORAGE = "loom_chat_v1";
+const CHAT_STORAGE = "kiyora_chat_v1";
 const MODEL_OPERATIONS_STORAGE = "kiyora_model_operations_v1";
-const CHAT_ADMIN_STORAGE = "loom_chat_admin";
-const CHAT_WORKSPACE_STORAGE = "loom_chat_workspace";
-const CHAT_MODEL_STORAGE = "loom_chat_model";
-const CHAT_BOOT_STORAGE = "loom_chat_boot";
-const CHAT_PROVIDER_STORAGE = "loom_chat_provider";
+const CHAT_ADMIN_STORAGE = "kiyora_chat_admin";
+const CHAT_WORKSPACE_STORAGE = "kiyora_chat_workspace";
+const CHAT_MODEL_STORAGE = "kiyora_chat_model";
+const CHAT_BOOT_STORAGE = "kiyora_chat_boot";
+const CHAT_PROVIDER_STORAGE = "kiyora_chat_provider";
 const CHAT_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -5756,11 +6358,11 @@ function scrollChat(force = false) {
   if (force || nearBottom) log.scrollTop = log.scrollHeight;
 }
 
-function addChatMessage(role, content = "") {
+function addChatMessage(role, content = "", { error = false } = {}) {
   const empty = $("#chat-empty");
   if (empty) empty.remove();
   const wrap = document.createElement("div");
-  wrap.className = "chat-msg " + role;
+  wrap.className = "chat-msg " + role + (error ? " error" : "");
   const roleEl = document.createElement("div");
   roleEl.className = "chat-role";
   roleEl.textContent = role === "user" ? "You" : (state.chat.name || "Kira");
@@ -5770,7 +6372,7 @@ function addChatMessage(role, content = "") {
   tools.className = "chat-tools hidden";
   const body = document.createElement("div");
   body.className = "chat-body";
-  if (role === "user") body.textContent = content;
+  if (role === "user" || error) body.textContent = content;
   else if (content) body.innerHTML = renderMarkdown(content);
   bubble.append(tools, body);
   wrap.append(roleEl, bubble);
@@ -5820,10 +6422,7 @@ function chatEmptyMarkup() {
 }
 
 function applyAssistantIdentity(identity) {
-  const reportedName = identity && identity.name;
-  const name = reportedName && reportedName.toLowerCase() === "lumi"
-    ? "Kira"
-    : (reportedName || "Kira");
+  const name = (identity && identity.name) || "Kira";
   state.chat.name = name;
   const title = $("#chat-name");
   if (title) title.textContent = name;
@@ -5870,8 +6469,14 @@ function loadChat() {
     state.chat.messages = [];
   }
   for (const message of state.chat.messages) {
-    const item = addChatMessage(message.role, message.content);
-    if (message.role === "assistant" && message.content === "") item.body.textContent = "";
+    const item = addChatMessage(message.role, message.content, {
+      error: Boolean(message.error),
+    });
+    if (
+      message.role === "assistant"
+      && message.content === ""
+      && !message.error
+    ) item.body.textContent = "";
     if (message.stopped) markStopped(item);
   }
   updateChatMode();
@@ -5971,15 +6576,20 @@ function updateChatMode() {
       ? "Workspace mode needs bubblewrap, which is unavailable on this machine."
       : "Work on a throwaway clone of the repo. Destructive edits stay in the clone; the real repo is read-only.";
   }
-  $("#chat-warning").classList.toggle(
-    "hidden",
-    !admin || !state.chat.capabilities.repository_tools,
-  );
-  $("#chat-warning").textContent = workspace
-    ? "Admin · workspace clone: edits and commits stay in a throwaway copy; the real repo and data stay read-only."
-    : "Admin · read-only: inspect the repo and diagnose the stack; file edits are blocked. Enable Workspace for a writable clone.";
+  const warning = $("#chat-warning");
+  const warningVisible = admin && Boolean(state.chat.capabilities.repository_tools);
+  if (warning) {
+    warning.classList.toggle("hidden", !warningVisible);
+    warning.replaceChildren();
+    if (warningVisible) {
+      const message = workspace
+        ? "Admin · workspace clone: edits and commits stay in a throwaway copy; the real repo and data stay read-only."
+        : "Admin · read-only: inspect the repo and diagnose the stack; file edits are blocked. Enable Workspace for a writable clone.";
+      warning.appendChild(hoverTip("warn", message));
+    }
+  }
   $("#chat-foot").textContent = workspace
-    ? "Workspace: land this branch with loom lumi land <session>. The real repo, data and models stay read-only."
+    ? "Workspace: land this branch with kiyora kira land <session>. The real repo, data and models stay read-only."
     : admin
       ? "Admin · read-only: repo, data and models are readable; writes fail. Guide sees the live UI and stack only."
       : "Guide: live UI and stack only. Admin adds read-only repo access; Workspace edits a throwaway clone.";
@@ -6134,7 +6744,10 @@ async function loadChatStatus() {
     await refreshChatContext();
   } catch (error) {
     console.warn("chat status failed", error);
+    state.chat.statusLoaded = true;
+    state.chat.enabled = false;
     $("#chat-sub").textContent = `${state.chat.name} status unavailable.`;
+    updateChatIndicator();
   }
 }
 
@@ -6184,6 +6797,7 @@ function applyChatStatus(info) {
   state.chat.providerName = info.provider?.name || state.chat.provider;
   state.chat.capabilities = info.capabilities || {};
   state.chat.enabled = Boolean(info.available);
+  state.chat.statusLoaded = true;
   state.chat.bootId = info.boot_id || null;
   state.chat.sandbox = info.sandbox || null;
   if (info.max_image_bytes) {
@@ -6218,6 +6832,7 @@ function applyChatStatus(info) {
     : [];
   renderChatSuggestions();
   updateChatCapabilities();
+  updateChatIndicator();
   if (reconciliation.reset || reconciliation.clearMessages || bootChanged) {
     saveChat();
   }
@@ -6237,17 +6852,24 @@ function updateChatIndicator() {
   const button = $("#btn-chat");
   if (!button) return;
   const replying = Boolean(state.chat.busy && state.chat.active && state.chat.active.content);
+  const unavailable = Boolean(
+    state.chat.statusLoaded
+    && (!state.chat.enabled || !(state.chat.models || []).length)
+  );
   const mode = state.chat.busy
     ? (replying ? "speaking" : "working")
-    : state.chat.errorNotice
-      ? "error"
-      : state.chat.unread
-        ? "done"
-        : "";
+    : unavailable
+      ? "unavailable"
+      : state.chat.errorNotice
+        ? "error"
+        : state.chat.unread
+          ? "done"
+          : "";
   button.classList.toggle("chat-working", mode === "working");
   button.classList.toggle("chat-speaking", mode === "speaking");
   button.classList.toggle("chat-done", mode === "done");
   button.classList.toggle("chat-error", mode === "error");
+  button.classList.toggle("chat-unavailable", mode === "unavailable");
   const stateLabel = $("#chat-state-label");
   const visibleState = mode === "working"
     ? "Thinking…"
@@ -6261,6 +6883,8 @@ function updateChatIndicator() {
     ? "Kira is thinking…"
     : mode === "speaking"
       ? "Kira is replying…"
+    : mode === "unavailable"
+      ? "Kira is unavailable — no model is reachable"
     : mode === "error"
       ? "Kira hit an error — open to read it"
       : mode === "done"
@@ -6459,10 +7083,10 @@ function chatUiSnapshot() {
 // permission prompt, no picker and no add-on, and behaves the same in every
 // browser. A cross-origin frame or a remote stylesheet cannot be serialised and
 // is left blank; Kiyora is same-origin and self-contained, so nothing is lost.
-const LOOM_VIEW_MAX_WIDTH = 1400;
-const LOOM_VIEW_MEDIA_MAX = 800;
+const KIYORA_VIEW_MAX_WIDTH = 1400;
+const KIYORA_VIEW_MEDIA_MAX = 800;
 
-async function loomViewStyles() {
+async function kiyoraViewStyles() {
   const parts = [];
   for (const node of document.querySelectorAll('link[rel="stylesheet"], style')) {
     if (node.tagName === "STYLE") {
@@ -6479,11 +7103,11 @@ async function loomViewStyles() {
   return parts.join("\n");
 }
 
-function loomViewThumbnail(source) {
+function kiyoraViewThumbnail(source) {
   const width = source.naturalWidth || source.videoWidth || source.width || 0;
   const height = source.naturalHeight || source.videoHeight || source.height || 0;
   if (!width || !height) return "";
-  const scale = Math.min(1, LOOM_VIEW_MEDIA_MAX / Math.max(width, height));
+  const scale = Math.min(1, KIYORA_VIEW_MEDIA_MAX / Math.max(width, height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width * scale));
   canvas.height = Math.max(1, Math.round(height * scale));
@@ -6495,7 +7119,7 @@ function loomViewThumbnail(source) {
   }
 }
 
-function loomViewSwap(target, data, rect) {
+function kiyoraViewSwap(target, data, rect) {
   // Video and canvas frames become images so the copy is pure markup.
   const replacement = target.ownerDocument.createElement("img");
   replacement.className = target.className;
@@ -6510,7 +7134,7 @@ function loomViewSwap(target, data, rect) {
   target.replaceWith(replacement);
 }
 
-function loomViewInlineMedia(original, copy) {
+function kiyoraViewInlineMedia(original, copy) {
   const images = original.querySelectorAll("img");
   const imageCopies = copy.querySelectorAll("img");
   images.forEach((image, index) => {
@@ -6519,7 +7143,7 @@ function loomViewInlineMedia(original, copy) {
     target.removeAttribute("srcset");
     target.removeAttribute("loading");
     const data =
-      image.complete && image.naturalWidth ? loomViewThumbnail(image) : "";
+      image.complete && image.naturalWidth ? kiyoraViewThumbnail(image) : "";
     if (!data) {
       target.removeAttribute("src");
       target.style.visibility = "hidden";
@@ -6532,8 +7156,8 @@ function loomViewInlineMedia(original, copy) {
   [...copy.querySelectorAll("video")].forEach((target, index) => {
     const video = videos[index];
     if (!video) return;
-    const data = video.readyState >= 2 ? loomViewThumbnail(video) : "";
-    loomViewSwap(target, data, video.getBoundingClientRect());
+    const data = video.readyState >= 2 ? kiyoraViewThumbnail(video) : "";
+    kiyoraViewSwap(target, data, video.getBoundingClientRect());
   });
 
   const canvases = [...original.querySelectorAll("canvas")];
@@ -6546,11 +7170,11 @@ function loomViewInlineMedia(original, copy) {
     } catch {
       data = "";
     }
-    loomViewSwap(target, data, canvas.getBoundingClientRect());
+    kiyoraViewSwap(target, data, canvas.getBoundingClientRect());
   });
 }
 
-function loomViewFreezeFields(original, copy) {
+function kiyoraViewFreezeFields(original, copy) {
   // Typed text lives in the property, not the markup, so the copy would show
   // empty inputs without this.
   const fields = original.querySelectorAll("input, textarea, select");
@@ -6573,7 +7197,7 @@ function loomViewFreezeFields(original, copy) {
   });
 }
 
-function loomViewFreezeScroll(original, copy) {
+function kiyoraViewFreezeScroll(original, copy) {
   const nodes = [original, ...original.querySelectorAll("*")];
   const copies = [copy, ...copy.querySelectorAll("*")];
   if (nodes.length !== copies.length) return;
@@ -6596,7 +7220,7 @@ function loomViewFreezeScroll(original, copy) {
   });
 }
 
-function loomViewRaster(markup, width, height, background) {
+function kiyoraViewRaster(markup, width, height, background) {
   const blob = new Blob([markup], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const image = new Image();
@@ -6607,7 +7231,7 @@ function loomViewRaster(markup, width, height, background) {
   image.src = url;
   return loaded
     .then(() => {
-      const scale = Math.min(1, LOOM_VIEW_MAX_WIDTH / width);
+      const scale = Math.min(1, KIYORA_VIEW_MAX_WIDTH / width);
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
@@ -6620,11 +7244,11 @@ function loomViewRaster(markup, width, height, background) {
     .finally(() => URL.revokeObjectURL(url));
 }
 
-async function renderLoomView() {
+async function renderKiyoraView() {
   const width = Math.max(1, window.innerWidth);
   const height = Math.max(1, window.innerHeight);
   const background = getComputedStyle(document.body).backgroundColor || "#ffffff";
-  const styles = await loomViewStyles();
+  const styles = await kiyoraViewStyles();
   const copy = document.body.cloneNode(true);
   copy.removeAttribute("style");
   copy.style.margin = "0";
@@ -6633,10 +7257,10 @@ async function renderLoomView() {
   copy.style.overflow = "hidden";
   copy.style.background = background;
   copy.querySelectorAll("script").forEach((node) => node.remove());
-  loomViewFreezeFields(document.body, copy);
-  loomViewFreezeScroll(document.body, copy);
-  loomViewInlineMedia(document.body, copy);
-  loomViewStripAssistant(copy);
+  kiyoraViewFreezeFields(document.body, copy);
+  kiyoraViewFreezeScroll(document.body, copy);
+  kiyoraViewInlineMedia(document.body, copy);
+  kiyoraViewStripAssistant(copy);
   const scrolledX = Math.round(window.scrollX || 0);
   const scrolledY = Math.round(window.scrollY || 0);
   if (scrolledX || scrolledY) {
@@ -6662,14 +7286,14 @@ async function renderLoomView() {
   host.appendChild(copy);
   foreign.appendChild(host);
   svg.appendChild(foreign);
-  return loomViewRaster(new XMLSerializer().serializeToString(svg), width, height, background);
+  return kiyoraViewRaster(new XMLSerializer().serializeToString(svg), width, height, background);
 }
 
-function loomViewStripAssistant(copy) {
+function kiyoraViewStripAssistant(copy) {
   copy.querySelectorAll("#chat-drawer, #chat-scrim").forEach((node) => node.remove());
 }
 
-async function shareLoomView() {
+async function shareKiyoraView() {
   if (!state.chat.capabilities?.vision) {
     toast("The selected assistant model does not accept images.", "warn");
     return;
@@ -6677,7 +7301,7 @@ async function shareLoomView() {
   const button = $("#btn-chat-screen");
   button.disabled = true;
   try {
-    setChatAttachment(await renderLoomView(), "Kiyora view", "image/jpeg");
+    setChatAttachment(await renderKiyoraView(), "Kiyora view", "image/jpeg");
     toast("Kiyora view attached. It will be sent with your next message.", "ok");
   } catch (error) {
     toast("Kiyora view failed: " + ((error && error.message) || error), "error");
@@ -6830,6 +7454,7 @@ async function sendChat() {
   state.chat.active = active;
   showThinking(assistant.body);
   let content = "";
+  let errorText = "";
   let hadError = false;
   let stopped = false;
 
@@ -6855,7 +7480,14 @@ async function sendChat() {
     });
     if (!response.ok || !response.body) {
       const detail = await response.text();
-      throw new Error(detail || ("HTTP " + response.status));
+      let message = detail || ("HTTP " + response.status);
+      try {
+        const parsed = JSON.parse(detail);
+        if (typeof parsed?.detail === "string") message = parsed.detail;
+      } catch {
+        /* Non-JSON error bodies stay as plain text. */
+      }
+      throw new Error(message);
     }
 
     const reader = response.body.getReader();
@@ -6889,6 +7521,7 @@ async function sendChat() {
           } else if (event.type === "session") {
             state.chat.sessionId = event.session_id;
           } else if (event.type === "delta") {
+            if (hadError) continue;
             if (!content) assistant.body.innerHTML = "";
             content += event.text;
             active.content = content;
@@ -6908,12 +7541,13 @@ async function sendChat() {
             addToolLine(assistant.tools, "compact", event.error || "compaction failed", "error");
           } else if (event.type === "error") {
             hadError = true;
-            const note = document.createElement("div");
-            note.className = "chat-tool error";
-            note.textContent = "error: " + event.error;
-            assistant.tools.classList.remove("hidden");
-            assistant.tools.appendChild(note);
-            if (!content) assistant.body.innerHTML = renderMarkdown("**The assistant failed.** " + event.error);
+            if (!errorText) errorText = String(event.error || "The assistant failed.");
+            content = "";
+            active.content = "";
+            assistant.wrap.classList.add("error");
+            assistant.tools.innerHTML = "";
+            assistant.tools.classList.add("hidden");
+            assistant.body.textContent = errorText;
             scrollChat();
           } else if (event.type === "stopped") {
             state.chat.sessionId = event.session_id || state.chat.sessionId;
@@ -6933,18 +7567,30 @@ async function sendChat() {
     } else if (state.chat.active === active) {
       // Stop already finalized this turn if it owns a newer one now.
       state.chat.active = null;
-      if (!content && !hadError) {
-        assistant.body.innerHTML = renderMarkdown("*(no response)*");
-      }
-      state.chat.messages.push({ role: "assistant", content: content || "(no response)" });
-      saveChat();
       if (hadError) {
+        assistant.wrap.classList.add("error");
+        assistant.tools.innerHTML = "";
+        assistant.tools.classList.add("hidden");
+        assistant.body.textContent = errorText || "The assistant failed.";
+        state.chat.messages.push({
+          role: "assistant",
+          content: errorText || "The assistant failed.",
+          error: true,
+        });
         state.chat.unread = false;
         state.chat.errorNotice = true;
       } else {
+        if (!content) {
+          assistant.body.innerHTML = renderMarkdown("*(no response)*");
+        }
+        state.chat.messages.push({
+          role: "assistant",
+          content: content || "(no response)",
+        });
         state.chat.errorNotice = false;
         state.chat.unread = !chatDrawerOpen();
       }
+      saveChat();
     }
   } catch (error) {
     if (state.chat.stopping || error.name === "AbortError") {
@@ -6952,12 +7598,20 @@ async function sendChat() {
     } else if (state.chat.active === active) {
       state.chat.active = null;
       hadError = true;
+      errorText = String(error.message || "The assistant failed.");
       state.chat.unread = false;
       state.chat.errorNotice = true;
-      assistant.body.innerHTML = renderMarkdown(`**${state.chat.name} error:** ` + error.message);
-      state.chat.messages.push({ role: "assistant", content: "Error: " + error.message });
+      assistant.wrap.classList.add("error");
+      assistant.tools.innerHTML = "";
+      assistant.tools.classList.add("hidden");
+      assistant.body.textContent = errorText;
+      state.chat.messages.push({
+        role: "assistant",
+        content: errorText,
+        error: true,
+      });
       saveChat();
-      toast(`${state.chat.name} error: ` + error.message, "error");
+      toast(`${state.chat.name} error: ` + errorText, "error");
     }
   } finally {
     if (state.chat.active === active) state.chat.active = null;
@@ -6979,23 +7633,6 @@ function clearChat() {
 }
 
 let chatReturnFocus = null;
-let chatInertElements = [];
-
-function setChatBackgroundInert(active) {
-  if (active) {
-    chatInertElements = [];
-    for (const element of Array.from(document.body.children)) {
-      if (element.id === "chat-drawer" || element.id === "chat-scrim") continue;
-      if (!element.inert) {
-        element.inert = true;
-        chatInertElements.push(element);
-      }
-    }
-    return;
-  }
-  for (const element of chatInertElements) element.inert = false;
-  chatInertElements = [];
-}
 
 function chatFocusableElements() {
   const drawer = $("#chat-drawer");
@@ -7046,10 +7683,10 @@ function openChat() {
   $("#chat-scrim").classList.remove("hidden");
   $("#btn-chat").classList.add("active");
   $("#btn-chat").setAttribute("aria-expanded", "true");
-  setChatBackgroundInert(true);
   state.chat.unread = false;
   state.chat.errorNotice = false;
   updateChatIndicator();
+  syncPhoneTabs();
   updateUrl({ chat: "1" });
   $("#chat-input").focus();
   scrollChat(true);
@@ -7063,8 +7700,8 @@ function closeChat({ restoreFocus = true } = {}) {
   $("#chat-scrim").classList.add("hidden");
   $("#btn-chat").classList.remove("active");
   $("#btn-chat").setAttribute("aria-expanded", "false");
-  setChatBackgroundInert(false);
   updateChatIndicator();
+  syncPhoneTabs();
   updateUrl({ chat: null });
   const returnTarget = chatReturnFocus && chatReturnFocus.isConnected
     ? chatReturnFocus
@@ -7080,9 +7717,6 @@ function bind() {
     event.preventDefault();
     goHome();
   });
-  $("#mode-local").addEventListener("click", () => setMode("local"));
-  $("#mode-paid").addEventListener("click", () => setMode("paid"));
-  $("#btn-mode-setup").addEventListener("click", () => openSettings("paid"));
   $("#backend").addEventListener("change", updateComposerHint);
   $("#btn-generate").addEventListener("click", generate);
   $("#btn-enhance").addEventListener("click", enhancePrompt);
@@ -7126,24 +7760,60 @@ function bind() {
   $("#btn-use-input").addEventListener("click", useAsInput);
   $("#btn-upscale-2").addEventListener("click", () => upscale(2));
   $("#btn-refresh").addEventListener("click", loadHistory);
+  // In select mode a row click toggles the row instead of opening it.
+  $("#history-list").addEventListener("click", (event) => {
+    if (!state.historySelecting || event.target.closest(".history-check")) return;
+    const row = event.target.closest(".history-item");
+    if (!row) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const job = (state.historyJobs || []).find((entry) => entry.id === row.dataset.jobId);
+    if (job) toggleHistorySelected(job, !state.historySelected.has(job.id));
+  }, true);
+  $("#btn-history-select").addEventListener("click", () => setHistorySelecting(true));
+  $("#btn-history-select-done").addEventListener("click", () => setHistorySelecting(false));
+  $("#history-select-all").addEventListener("change", (event) => toggleHistoryPage(event.target.checked));
+  $("#btn-history-download").addEventListener("click", downloadHistorySelection);
+  $("#btn-history-compare").addEventListener("click", compareHistorySelection);
+  $("#btn-history-delete").addEventListener("click", deleteHistorySelection);
   $("#btn-history-prev").addEventListener("click", () => loadHistory(state.historyPage - 1));
   $("#btn-history-next").addEventListener("click", () => loadHistory(state.historyPage + 1));
+  $("#history-page-size").addEventListener("change", (event) => {
+    const size = Number(event.target.value);
+    state.historyPageSize = HISTORY_PAGE_SIZES.includes(size) ? size : HISTORY_PAGE_SIZE;
+    localStorage.setItem(HISTORY_PAGE_STORAGE, String(state.historyPageSize));
+    loadHistory(0);
+  });
   for (const tab of $$("[data-create-tab]")) {
     tab.addEventListener("click", () => setCreateTab(tab.dataset.createTab));
     tab.addEventListener("keydown", handleCreateTabKeydown);
   }
+  $("#btn-recipes-tab").addEventListener("click", () => {
+    setCreateTab("recipes");
+    document.querySelector(".pane.r")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  const promptBox = $("#prompt");
+  const updatePromptCount = () => {
+    $("#prompt-count").textContent = String(promptBox.value.length);
+  };
+  promptBox.addEventListener("input", updatePromptCount);
+  updatePromptCount();
+  bindPhoneTabs();
   $("#stack-toggle").addEventListener("click", toggleStack);
   $("#btn-free-memory").addEventListener("click", freeMemory);
-  $("#btn-restart-loom").addEventListener("click", restartLoom);
-  $("#btn-stop-loom").addEventListener("click", stopLoom);
+  $("#btn-restart-kiyora").addEventListener("click", restartKiyora);
+  $("#btn-stop-kiyora").addEventListener("click", stopKiyora);
   $("#comfy-svc").addEventListener("click", () => toggleService("comfy"));
   $("#llm-svc").addEventListener("click", () => toggleService("llm"));
-  $("#profile").addEventListener("change", () => {
+  $("#profile").addEventListener("change", async () => {
+    localStorage.setItem(PROFILE_STORAGE, $("#profile").value);
+    const changed = updateProfileMode(selectedProfile());
     if (state.activeRecipeId && activeRecipe()?.profile !== $("#profile").value) {
       state.activeRecipeId = null;
     }
     renderProfileFields();
     renderRecipes();
+    if (changed) await refreshScopeData();
   });
   document.addEventListener("click", (event) => {
     for (const menu of $$(".recipe-menu[open]")) {
@@ -7183,11 +7853,28 @@ function bind() {
   dropzone.addEventListener("drop", (event) => uploadFiles(event.dataTransfer.files));
 
   $("#btn-settings").addEventListener("click", () => openSettings());
-  $("#theme-preference").addEventListener("change", (event) => {
-    setThemePreference(event.target);
-  });
+  $("#btn-theme").addEventListener("click", toggleTheme);
   window.addEventListener("kiyora:themechange", syncThemePreference);
   syncThemePreference();
+  for (const tab of $$("[data-settings-tab]")) {
+    tab.addEventListener("click", () => {
+      const target = setSettingsTab(tab.dataset.settingsTab, { focus: true });
+      updateUrl({ panel: "settings", tab: target });
+    });
+    tab.addEventListener("keydown", (event) => {
+      const tabs = $$("[data-settings-tab]");
+      const index = tabs.indexOf(tab);
+      let next = null;
+      if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+      else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = tabs.length - 1;
+      if (next === null) return;
+      event.preventDefault();
+      const target = setSettingsTab(tabs[next].dataset.settingsTab, { focus: true });
+      updateUrl({ panel: "settings", tab: target });
+    });
+  }
   $("#paid-backend-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-probe]");
     if (button) probePaidBackend(button.dataset.probe);
@@ -7232,9 +7919,15 @@ function bind() {
   $("#recipe-form-modal").addEventListener("click", (event) => {
     if (event.target === $("#recipe-form-modal")) closeRecipeForm();
   });
-  $("#recipes-tray").addEventListener("toggle", () => {
-    if ($("#recipes-tray").open) loadRecipes();
-    else renderRecipes();
+  $("#btn-close-recipe-view").addEventListener("click", closeRecipeView);
+  $("#btn-cancel-recipe-view").addEventListener("click", closeRecipeView);
+  $("#btn-edit-recipe-view").addEventListener("click", () => {
+    const recipe = state.recipes.find((item) => item.id === recipeViewRecipeId);
+    closeRecipeView();
+    if (recipe) editRecipe(recipe);
+  });
+  $("#recipe-view-modal").addEventListener("click", (event) => {
+    if (event.target === $("#recipe-view-modal")) closeRecipeView();
   });
   $("#btn-close-settings").addEventListener("click", closeSettings);
   $("#btn-cancel-settings").addEventListener("click", closeSettings);
@@ -7303,6 +7996,13 @@ function bind() {
     if ($("#chat-drawer").classList.contains("hidden")) openChat();
     else closeChat();
   });
+  document.addEventListener("click", (event) => {
+    if (!chatDrawerOpen()) return;
+    const drawer = $("#chat-drawer");
+    if (drawer.contains(event.target)) return;
+    if (event.target.closest?.("#btn-chat")) return;
+    closeChat({ restoreFocus: false });
+  }, true);
   $("#chat-scrim").addEventListener("click", closeChat);
   $("#btn-chat-close").addEventListener("click", closeChat);
   document.addEventListener("keydown", handleChatKeyboard);
@@ -7311,15 +8011,23 @@ function bind() {
   $("#btn-chat-stop").addEventListener("click", stopChat);
   $("#btn-chat-compact").addEventListener("click", compactChat);
   $("#btn-chat-clear").addEventListener("click", clearChat);
-  $("#chat-model").addEventListener("change", () => {
+  $("#chat-model").addEventListener("change", async () => {
     state.chat.model = $("#chat-model").value;
     localStorage.setItem(CHAT_MODEL_STORAGE, state.chat.model);
     applySelectedModelCapabilities();
     updateChatCapabilities();
     updateChatMode();
     refreshChatContext();
+    try {
+      await api("/api/chat/model", {
+        method: "POST",
+        json: { model: state.chat.model },
+      });
+    } catch (error) {
+      console.warn("chat model default save failed", error);
+    }
   });
-  $("#btn-chat-screen").addEventListener("click", shareLoomView);
+  $("#btn-chat-screen").addEventListener("click", shareKiyoraView);
   $("#btn-chat-attach-remove").addEventListener("click", clearAttachment);
   $("#chat-attach-img").addEventListener("click", (event) => {
     event.stopPropagation();
@@ -7415,6 +8123,12 @@ function bind() {
 async function init() {
   initToken();
   initMode();
+  const savedHistorySize = Number(localStorage.getItem(HISTORY_PAGE_STORAGE));
+  if (HISTORY_PAGE_SIZES.includes(savedHistorySize)) {
+    state.historyPageSize = savedHistorySize;
+  }
+  const historySize = $("#history-page-size");
+  if (historySize) historySize.value = String(state.historyPageSize);
   bind();
   setCreateTab(state.createTab);
   loadChat();
@@ -7435,6 +8149,7 @@ async function init() {
   setInterval(checkHealth, 6000);
   setInterval(loadMetrics, 15000);
   setInterval(refreshResources, 5000);
+  setInterval(loadChatStatus, 30000);
   setInterval(() => {
     if (!state.currentJob || isTerminal(state.currentJob.status)) loadHistory();
   }, 20000);

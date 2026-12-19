@@ -41,7 +41,7 @@ def test_gallery_contract_fixture_declares_scoped_endpoints():
 
     assert fixture["contract"] == "kiyora-gallery-v1"
     assert fixture["scope"]["default"] == "local"
-    assert fixture["scope"]["values"] == ["local", "paid"]
+    assert fixture["scope"]["values"] == ["local", "paid", "all"]
     assert {
         (endpoint["method"], endpoint["path"])
         for endpoint in fixture["endpoints"]
@@ -83,7 +83,7 @@ def test_gallery_contract_fixture_matches_representative_list_response(
     assert response.status_code == 200
     actual = response.json()
     assert actual["items"][0]["outputs"][0]["label"].startswith(
-        "kiyora_v01_fixture-card_"
+        "kiyora_v1.0_sdxl_fixture-card_"
     )
     actual["items"][0]["outputs"][0]["label"] = "<download-name>"
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -249,9 +249,10 @@ def test_gallery_hydrates_only_the_requested_page_once(
 ):
     import app.main as main
 
-    _job("page-one")
-    _job("page-two")
-    _job("page-three")
+    # Explicit timestamps: three jobs created back to back can share a millisecond.
+    _job("page-one", created_at="2026-01-01T00:00:01.000+00:00")
+    _job("page-two", created_at="2026-01-01T00:00:02.000+00:00")
+    _job("page-three", created_at="2026-01-01T00:00:03.000+00:00")
     original_hydrate = main._gallery_item
     original_resolve = main._registered_output_path
     hydrated: list[str] = []

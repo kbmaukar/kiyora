@@ -20,7 +20,7 @@ Last updated: 2026-12-13
 2. Let the UI interrupt an in-flight prompt so the assistant is immediately free
    for the next one.
 3. Enforce compaction at a sane threshold.
-4. Guarantee a fresh assistant session after a Loom restart.
+4. Guarantee a fresh assistant session after a Kiyora restart.
 5. Allow model switching; guide mode defaults to DeepSeek V4.1 Flash Free.
 6. Let the assistant point at, and link to, UI locations quickly.
 
@@ -32,23 +32,23 @@ Last updated: 2026-12-13
 - The guide mode banner currently says *“no file paths, code, endpoints or repo
   internals”*, which works against repo-grounded answers.
 - Session ID and the last 40 messages persist in `localStorage`; OpenCode keeps
-  the session server-side. **A Loom restart does not start a fresh session.**
+  the session server-side. **A Kiyora restart does not start a fresh session.**
 - `ChatManager` runs `opencode run --format json --agent … --model …` per
   message, kills the process group in `finally`, but exposes no cancel route.
-- OpenCode auto-compaction is on by default but Loom configures nothing and
+- OpenCode auto-compaction is on by default but Kiyora configures nothing and
   shows nothing.
 - Model catalog (local): free `opencode/deepseek-v4.1-flash-free` — 200k context,
   text+image input, tools, $0 — and paid `opencode-go/deepseek-v4.1-flash` —
-  1M catalog window, capped to 625k in config. A paid `--model` is already
+  1M catalog window, capped to 500k in config. A paid `--model` is already
   passed per run.
 
 ## Locked decisions
 
-- **Compaction:** fire at **160k tokens (free)** and **500k (paid)**, with the
+- **Compaction:** fire at **160k tokens (free)** and **400k (paid)**, with the
   last **12k tokens** kept beside the summary. `.opencode/opencode.json` gives
-  the paid model a 625k window and sets `buffer: "20%"`, so OpenCode compacts
-  both tiers at 80% of their window (160k of 200k, 500k of 625k). Loom's
-  pre-flight enforces the same triggers, leaving 125k of paid reserve for the
+  the paid model a 500k window and sets `buffer: "20%"`, so OpenCode compacts
+  both tiers at 80% of their window (160k of 200k, 400k of 500k). Kiyora's
+  pre-flight enforces the same triggers, leaving 100k of paid reserve for the
   in-flight prompt and the summary request.
 - **Un-send = interrupt only.** No session revert, no context rewind. Stop the
   run, keep the partial reply marked as stopped, and free the assistant
@@ -58,7 +58,7 @@ Last updated: 2026-12-13
   full catalog.
 - **Guide model:** `opencode/deepseek-v4.1-flash-free`.
 - **Admin model:** `opencode-go/deepseek-v4.1-flash`.
-- **Sessions:** new session whenever Loom’s server restarts.
+- **Sessions:** new session whenever Kiyora’s server restarts.
 
 ---
 
@@ -109,12 +109,12 @@ Also revise the guide banner in `app/chat.py` to allow repo specifics:
 - `ChatRequest.model: str | None`; validated against the curated ids. Unknown
   ids fail with an SSE error rather than reaching the CLI.
 - Defaults: guide = free, admin = paid. Remember the user’s choice in
-  `localStorage` (`loom_chat_model`), not the DB.
+  `localStorage` (`kiyora_chat_model`), not the DB.
 - Drawer header: compact `<select id="chat-model">`, populated from the endpoint;
   show `free`/context in the option label. Pass `--model` per run.
 - Screenshots: use the selected model when it accepts images; otherwise fall back
-  to a validated `LOOM_CHAT_VISION_MODEL`, then the mode default.
-- Update `kira-guide.md` frontmatter to the free model so terminal `loom ask`
+  to a validated `KIYORA_CHAT_VISION_MODEL`, then the mode default.
+- Update `kira-guide.md` frontmatter to the free model so terminal `kiyora ask`
   matches the in-app guide.
 
 ### 1.3 Fresh session after restart
@@ -123,7 +123,7 @@ Also revise the guide banner in `app/chat.py` to allow repo specifics:
 - `/api/chat/status` returns `boot_id`.
 - Frontend stores it with the chat snapshot; on load **and before each send**,
   compare. On mismatch: clear `sessionId`, transcript and stopped markers.
-- Add `--archived` to app-spawned `opencode run` so Loom chats stay out of TUI
+- Add `--archived` to app-spawned `opencode run` so Kiyora chats stay out of TUI
   session lists.
 
 ### 1.4 Stop / interrupt
@@ -218,12 +218,12 @@ OpenCode config lives in `.opencode/opencode.json`; the paid threshold lives
 in `COMPACT_AT` in `app/chat.py`.
 
 - Free (200k): compact at **160k**, leaving 40k of reserve.
-- Paid (625k): compact at **500k**, leaving 125k of reserve.
+- Paid (500k): compact at **400k**, leaving 100k of reserve.
 - Keep **12k** recent tokens beside the summary; background summaries on.
 
-`.opencode/opencode.json` gives the paid model a 625k window and sets
-`buffer: "20%"`, so one percentage produces both triggers. Loom's pre-flight
-repeats the same 500k threshold, so a paid prompt never waits for a larger
+`.opencode/opencode.json` gives the paid model a 500k window and sets
+`buffer: "20%"`, so one percentage produces both triggers. Kiyora's pre-flight
+repeats the same 400k threshold, so a paid prompt never waits for a larger
 default. The remaining reserve absorbs the in-flight prompt and the summary
 request.
 
@@ -247,7 +247,7 @@ context to drop.
 Before sending a message with an existing session:
 
 1. Read the last known usage (or the session usage endpoint).
-2. If free ≥ 160k or paid ≥ 500k and the session is idle, request compaction and
+2. If free ≥ 160k or paid ≥ 400k and the session is idle, request compaction and
    let the queued prompt run after it.
 3. The prompt still sends; OpenCode serialises compaction before pending work.
 
@@ -258,16 +258,16 @@ the conversation continues without a provider “too long” error.
 
 ## Phase 4 — persistent identity (implemented)
 
-- **Name:** Lumi — Loom's studio assistant. Tagline: “The thread through Loom.”
-  Loom stays the product; Lumi is the assistant.
+- **Name:** Kira — Kiyora's studio assistant. Tagline: “The thread through Kiyora.”
+  Kiyora is the product; Kira is the assistant.
 - **Voice:** Creative Director who also knows the machinery. Warm, alert and
   idea-forward for prompts and style; precise for operations. Creative asks use
   2–3 named directions with starter prompts, one pick, and one narrowing
   question. Guide and Admin share the personality.
 - **Persistence:** the name/role/tagline live in `ASSISTANT_IDENTITY`
   (`app/chat.py`) and are exposed by `GET /api/chat/status`; both agent prompts
-  repeat the identity and voice. A fresh session after a Loom restart still
-  starts as Lumi.
+  repeat the identity and voice. A fresh session after a Kiyora restart still
+  starts as Kira.
 - **UI:** the drawer header, message role label, empty state, placeholder and
   status line use the name. The header button stays **Assistant** for
   discoverability.
@@ -279,15 +279,15 @@ the conversation continues without a provider “too long” error.
 - **Attachments:** **Attach image** opens a file picker for JPEG/PNG/WebP;
   pasting an image into the composer or dropping one on the drawer also works.
   One image rides with the next message and reuses the existing `ChatRequest.image`
-  path and `LOOM_CHAT_MAX_IMAGE_MB` limit. Screen capture shares the same preview.
+  path and `KIYORA_CHAT_MAX_IMAGE_MB` limit. Screen capture shares the same preview.
 - **Copy:** fenced code blocks render a **Copy** button. It writes the exact
   `textContent`, preserving spacing and newlines, with a textarea fallback when
-  the Clipboard API is unavailable. Lumi is instructed to put reusable prompts
+  the Clipboard API is unavailable. Kira is instructed to put reusable prompts
   and snippets in fenced blocks.
 
 ---
 
-## Phase 6 — skills, catalog and Enhance engine (implemented)
+## Phase 6 — skills, catalog and Enhance provider (implemented)
 
 - **Skills:** `prompt-craft`, `comfy-troubleshooting`, `model-selection` under
   `.opencode/skills/`; the guide allows all three.
@@ -296,11 +296,12 @@ the conversation continues without a provider “too long” error.
   `ui-state.json` also carries compact recipes, the catalog path and studio
   notes.
 - **Studio notes:** `Settings → Content` stores up to 4k of stable preferences
-  that Lumi applies unless the request overrides them.
-- **Enhance engine:** `prompt_enhance_engine` selects `qwen3` (local, default) or
-  `lumi` (`kira-prompt` agent via `ChatManager.rewrite_prompt`, ephemeral).
-  Lumi failure falls back to Qwen3.
-- **Describe as prompt:** an image result can be attached to Lumi with one
+  that Kira applies unless the request overrides them.
+- **Enhance:** uses the shared assistant provider (Settings → Assistant → Provider),
+  the same as Chat. The default is Qwen Local; a provider failure returns an error
+  and keeps the prompt, with no automatic fallback. `prompt_enhance_engine` is stored
+  metadata only.
+- **Describe as prompt:** an image result can be attached to Kira with one
   click for a reusable prompt.
 
 ---
@@ -310,7 +311,7 @@ the conversation continues without a provider “too long” error.
 - `pytest`: model parsing/validation, boot-id reset logic, cancel helper with a
   fake process, compaction threshold selection, existing chat tests.
 - Manual: guide answers repo/UI questions in one or two tool calls; Stop frees
-  the composer; restart Loom and confirm a new session; switch free ↔ paid;
+  the composer; restart Kiyora and confirm a new session; switch free ↔ paid;
   drive a session past the free threshold and confirm compaction.
 - `ruff check .` stays clean.
 

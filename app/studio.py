@@ -47,6 +47,25 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
+DEFAULT_TEMPLATE = "single"
+
+# Ids of the earlier, subject-specific starters, so existing projects keep resolving.
+LEGACY_TEMPLATE_IDS = {
+    "free": "single",
+    "hero": "single",
+    "character": "series",
+    "comic": "series",
+    "character_sheet": "series",
+    "environment": "series",
+    "storyboard": "series",
+    "video_free": "clip",
+    "video": "clip_series",
+    "animation": "clip_series",
+    "shot_sequence": "clip_series",
+    "motion_cycle": "clip_series",
+}
+
+
 class StudioError(ValueError):
     """A studio request that cannot be honoured."""
 
@@ -143,6 +162,7 @@ def get_template(
     *,
     policy: rating_policy.RatingPolicy | None = None,
 ) -> dict[str, Any] | None:
+    template_id = LEGACY_TEMPLATE_IDS.get(template_id, template_id)
     return next(
         (item for item in load_templates(policy=policy) if item["id"] == template_id),
         None,
@@ -189,7 +209,7 @@ def _locked_media(job: dict[str, Any], upload: dict[str, Any]) -> str:
 
 def create_project(
     name: str,
-    template_id: str = "free",
+    template_id: str = DEFAULT_TEMPLATE,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     template = get_template(template_id)
@@ -408,6 +428,39 @@ def _portable_presets(presets: dict[str, Any], profile: Any) -> dict[str, Any]:
     return kept
 
 
+def normalize_region(raw: Any) -> dict[str, Any]:
+    """Validate a rectangular area stored as fractions of the source image."""
+    if not isinstance(raw, dict) or raw.get("shape", "rect") != "rect":
+        raise StudioError("region must be a rectangle")
+    try:
+        x, y, w, h = (float(raw[key]) for key in ("x", "y", "w", "h"))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StudioError("region needs numeric x, y, w and h") from exc
+    if not all(0.0 <= value <= 1.0 for value in (x, y, w, h)):
+        raise StudioError("region values must be between 0 and 1")
+    if w < 0.01 or h < 0.01 or x + w > 1.0001 or y + h > 1.0001:
+        raise StudioError("region must be at least 1% wide and tall and stay inside the image")
+    return {
+        "shape": "rect",
+        "x": round(x, 4),
+        "y": round(y, 4),
+        "w": round(min(w, 1.0 - x), 4),
+        "h": round(min(h, 1.0 - y), 4),
+        "source": str(raw.get("source") or "")[:120],
+    }
+
+
+def clean_item_params(params: dict[str, Any]) -> dict[str, Any]:
+    """Item params as stored: a `region` is validated, or dropped when empty."""
+    cleaned = dict(params)
+    if "region" in cleaned:
+        if cleaned["region"] in (None, {}):
+            del cleaned["region"]
+        else:
+            cleaned["region"] = normalize_region(cleaned["region"])
+    return cleaned
+
+
 def resolve_generation(
     project: dict[str, Any],
     item: dict[str, Any],
@@ -419,6 +472,8 @@ def resolve_generation(
     settings = project.get("settings") or {}
     item_params = dict(item.get("params") or {})
     explicit_seed = item_params.get("seed") if "seed" in item_params else None
+    # The marked area is applied by the caller (crop, edit, composite), not by a workflow param.
+    item_params.pop("region", None)
 
     presets = item_params.pop("presets", None)
     if not isinstance(presets, dict):
@@ -541,6 +596,18 @@ def resolve_generation(
     }
 
 
+def item_pending(item: dict[str, Any], latest: dict[str, Any] | None, active: bool) -> bool:
+    """Whether a board item still needs a take.
+
+    An item waits when nothing is accepted, no take is queued or running (`active`,
+    judged over all of the item's takes), and it has no take or its latest failed.
+    This is the one decision behind Run pending and the board's pending count.
+    """
+    if item.get("chosen_job_id") or active:
+        return False
+    return latest is None or latest.get("status") in {"failed", "cancelled", "interrupted"}
+
+
 def stitch_job_ids(project_id: str) -> list[str]:
     """Accepted takes in board order that produced a clip, ready to join."""
     return [job["id"] for job in accepted_jobs(project_id, "video")]
@@ -593,7 +660,7 @@ def import_sessions() -> dict[str, Any]:
         jobs = session.get("items") or []
         project = create_project(
             name,
-            template_id="free",
+            template_id=DEFAULT_TEMPLATE,
             settings={"legacy_session": name},
         )
         db.update_project(project["id"], kind=project_kind(jobs))

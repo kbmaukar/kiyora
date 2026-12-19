@@ -14,31 +14,22 @@ def test_theme_bootstrap_precedes_styles_on_every_app_route():
         assert 'name="color-scheme"' in html
 
 
-def test_settings_exposes_persisted_system_dark_and_light_choices():
+def test_header_toggles_only_between_dark_and_light():
     html = (ROOT / "templates/index.html").read_text()
     js = (ROOT / "static/app.js").read_text()
 
-    assert 'id="theme-preference"' in html
-    assert '<option value="system">System</option>' in html
-    assert '<option value="dark">Dark · Tide</option>' in html
-    assert '<option value="light">Light · Mist</option>' in html
-    assert "setThemePreference(event.target)" in js
+    assert 'id="btn-theme"' in html
+    assert 'id="theme-preference"' not in html
+    assert "<select" not in html[html.index('id="btn-theme"'):html.index('id="btn-docs"')]
+    assert 'addEventListener("click", toggleTheme)' in js
     assert "The browser could not save this preference." in js
     assert 'addEventListener("kiyora:themechange", syncThemePreference)' in js
 
 
 def test_theme_scope_is_browser_only_and_stage_c_scope_is_documented():
-    changed = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
-    assert not any(path.startswith(("app/", "data/")) for path in changed)
     brands = (ROOT / "BRANDS.md").read_text()
-    assert "V1.0 Stage C ships Mist" in brands
-    assert "remain deferred to V1.1" in brands
+    assert "V1.0 ships Tide and Mist" in brands
+    assert "Local / Paid header switch is" in brands
 
 
 def test_theme_tokens_keep_required_text_and_control_contrast():

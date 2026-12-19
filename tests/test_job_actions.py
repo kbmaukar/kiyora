@@ -162,7 +162,7 @@ def test_media_download_sets_friendly_content_disposition(temp_db_for_api):
         assert response.status_code == 200
         disposition = response.headers["content-disposition"]
         assert disposition.startswith("attachment;")
-        assert "kiyora_v01_harbour-dawn_" in disposition
+        assert "kiyora_v1.0_sdxl_harbour-dawn_" in disposition
         assert disposition.endswith('.png"')
 
 
@@ -465,7 +465,7 @@ def test_comfy_client_uploads_inputs_to_remote(tmp_path):
         seen["content_type"] = request.headers.get("content-type", "")
         return httpx.Response(
             200,
-            json={"name": "stored.png", "subfolder": "loom", "type": "input"},
+            json={"name": "stored.png", "subfolder": "kiyora", "type": "input"},
         )
 
     async def run():
@@ -483,7 +483,7 @@ def test_comfy_client_uploads_inputs_to_remote(tmp_path):
     stored = asyncio.run(run())
     assert seen["path"] == "/upload/image"
     assert seen["content_type"].startswith("multipart/form-data")
-    assert stored == "loom/stored.png"
+    assert stored == "kiyora/stored.png"
 
 
 def test_startup_stops_orphaned_prompts(monkeypatch):
@@ -736,3 +736,31 @@ def test_orphan_cleanup_routes_each_prompt_to_its_backend(monkeypatch):
 
     assert local.deleted == ["pid-local"]
     assert paid.deleted == ["pid-paid"]
+
+
+def test_archive_zips_selected_outputs_under_download_names(temp_db_for_api):
+    import io
+    import zipfile
+
+    from app import config, db
+    from app.main import app
+
+    ids = ["a" * 32, "b" * 32]
+    with TestClient(app) as client:
+        for index, job_id in enumerate(ids):
+            _job(job_id, status="succeeded", title=f"Take {index}")
+            folder = config.OUTPUT_DIR / job_id
+            folder.mkdir(parents=True)
+            (folder / "out.png").write_bytes(b"png")
+            db.update_job(job_id, outputs=[f"{job_id}/out.png"])
+
+        response = client.post("/api/jobs/archive", json={"ids": [*ids, "missing"]})
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/zip"
+        assert response.headers["x-kiyora-files"] == "2"
+        names = zipfile.ZipFile(io.BytesIO(response.content)).namelist()
+        assert len(names) == 2
+        assert all(name.startswith("kiyora_v1.0_sdxl_take-") for name in names)
+
+        assert client.post("/api/jobs/archive", json={"ids": []}).status_code == 400
+        assert client.post("/api/jobs/archive", json={"ids": ["nope"]}).status_code == 404

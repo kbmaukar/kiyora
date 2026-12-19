@@ -54,7 +54,7 @@ def _caption(job: dict) -> str:
         input_ids = [job["input_id"]]
     refs = f" · {len(input_ids)} refs" if len(input_ids) > 1 else ""
     return (
-        f"Loom · {job.get('profile')}{refs} · {job.get('duration_label', '')}\n"
+        f"Kiyora · {job.get('profile')}{refs} · {job.get('duration_label', '')}\n"
         f"{prompt}"
     )
 
@@ -93,7 +93,7 @@ async def send_discord(job: dict, settings: dict) -> dict:
             chosen = candidate
         else:
             chosen = _thumbnail(candidate, job["id"])
-            caption += "\n(thumbnail; full file is in Loom)"
+            caption += "\n(thumbnail; full file is in Kiyora)"
     payload = {"content": caption}
     files = None
     if chosen and chosen.is_file():
@@ -141,7 +141,7 @@ async def send_telegram(job: dict, settings: dict) -> dict:
                 method = "sendPhoto"
                 name, payload, mime = _read(thumb, _attachment_name(job, thumb))
                 files = {"photo": (name, payload, mime)}
-                data["caption"] = caption + "\n(thumbnail; full file is in Loom)"
+                data["caption"] = caption + "\n(thumbnail; full file is in Kiyora)"
             else:
                 method = "sendDocument"
                 name, payload, mime = _read(candidate, _attachment_name(job, candidate))
@@ -192,7 +192,7 @@ async def test_discord(url: str) -> dict:
     validate_discord_url(url)
     async with httpx.AsyncClient(timeout=30) as client:
         response = await client.post(
-            url, json={"content": "Loom test — Discord webhook is working."}
+            url, json={"content": "Kiyora test — Discord webhook is working."}
         )
     if not response.is_success:
         raise NotifyError(f"Discord returned {response.status_code}: {response.text[:300]}")
@@ -206,7 +206,7 @@ async def test_telegram(token: str, chat_id: str) -> dict:
     async with httpx.AsyncClient(timeout=30) as client:
         response = await client.post(
             f"https://{TELEGRAM_HOST}/bot{token}/sendMessage",
-            data={"chat_id": chat_id, "text": "Loom test — Telegram is working."},
+            data={"chat_id": chat_id, "text": "Kiyora test — Telegram is working."},
         )
     if not response.is_success:
         raise NotifyError(f"Telegram returned {response.status_code}: {response.text[:300]}")

@@ -177,7 +177,7 @@ def test_default_selection_is_qwen_despite_legacy_metadata(
         main,
         {"qwen-local": qwen, "opencode": opencode},
     )
-    db.set_setting("prompt_enhance_engine", "lumi")
+    db.set_setting("prompt_enhance_engine", "kira")
 
     with TestClient(main.app) as client:
         if use == "chat":
@@ -392,7 +392,7 @@ def test_enhance_failure_has_no_hidden_legacy_fallback(
         main,
         {"qwen-local": failing, "opencode": opencode},
     )
-    db.set_setting("prompt_enhance_engine", "lumi")
+    db.set_setting("prompt_enhance_engine", "kira")
 
     with TestClient(main.app) as client:
         response = client.post("/api/prompt/enhance", json={"prompt": "a fox"})

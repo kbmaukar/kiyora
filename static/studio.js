@@ -1,6 +1,7 @@
 /* Studio view — projects, draft → lock → produce. Vanilla JS, no build step. */
 const STUDIO = {
   projects: [],
+  labelEdit: null,
   templates: [],
   project: null,
   selectedItemId: null,
@@ -20,13 +21,18 @@ const STUDIO = {
   nestedReturnKey: null,
   batchJobs: new Map(),
   batchRequests: new Map(),
+  draftRequests: new Set(),
   projectRequest: 0,
+  resume: new Map(),
+  editSources: new Map(),
+  editProjectId: null,
+  transfer: { projectId: null, source: null, detail: null, request: null },
 };
 window.STUDIO = STUDIO;
 
 const STUDIO_TEMPLATE_GROUPS = [
-  { label: "Image", ids: ["character", "free"] },
-  { label: "Video", ids: ["animation", "video_free"] },
+  { label: "Image", ids: ["single", "series", "edit"] },
+  { label: "Video", ids: ["clip", "clip_series"] },
 ];
 
 const STUDIO_ACTION_ICONS = {
@@ -36,6 +42,30 @@ const STUDIO_ACTION_ICONS = {
   save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>',
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6Z"/><path d="M12 12v9"/></svg>',
 };
+
+const STUDIO_RAIL_STORAGE = "kiyora_studio_rail";
+
+function studioRailState() {
+  if (!STUDIO.rail) {
+    try {
+      STUDIO.rail = JSON.parse(localStorage.getItem(STUDIO_RAIL_STORAGE) || "{}") || {};
+    } catch {
+      STUDIO.rail = {};
+    }
+  }
+  return STUDIO.rail;
+}
+
+function studioRailOpen(key) {
+  return studioRailState()[key] === true;
+}
+
+function studioRailSet(key, open) {
+  studioRailState()[key] = open;
+  try {
+    localStorage.setItem(STUDIO_RAIL_STORAGE, JSON.stringify(STUDIO.rail));
+  } catch { /* storage unavailable: the choice lasts for this page only */ }
+}
 
 function studioTemplateGroups(media = null) {
   const byId = Object.fromEntries((STUDIO.templates || []).map((item) => [item.id, item]));
@@ -156,7 +186,11 @@ function studioItemCover(item) {
   const jobs = (item.jobs || []).filter((job) => job.status === "succeeded" && job.outputs?.length);
   const chosen = jobs.find((job) => job.id === item.chosen_job_id);
   const job = chosen || jobs[0];
-  return job ? studioJobThumb(job) : "";
+  if (job) return studioJobThumb(job);
+  // An edit item shows its source image until a take replaces it.
+  const source = item.kind === "edit" && studioTargetMedia() === "image"
+    ? (item.reference_ids || [])[0] : null;
+  return source ? withToken("/media/inputs/" + source) : "";
 }
 
 function studioStartPolling() {
@@ -183,57 +217,7 @@ async function loadStudioTemplates() {
     console.warn("studio templates failed", error);
     STUDIO.templates = [];
   }
-  renderStudioTemplates();
   renderStudioProjectTemplates();
-}
-
-function renderStudioTemplates() {
-  const list = $("#studio-template-list");
-  if (!list) return;
-  list.innerHTML = "";
-  const groups = studioTemplateGroups();
-  if (!groups.length) {
-    const empty = document.createElement("p");
-    empty.className = "tiny muted";
-    empty.textContent = "No starters available.";
-    list.appendChild(empty);
-    return;
-  }
-  for (const group of groups) {
-    const box = document.createElement("div");
-    box.className = "studio-template-group";
-    const head = document.createElement("h4");
-    head.className = "studio-subhead";
-    head.textContent = group.label;
-    const grid = document.createElement("div");
-    grid.className = "studio-template-list";
-    for (const template of group.templates) {
-      const button = document.createElement("button");
-      button.className = "studio-template";
-      button.type = "button";
-      button.title = template.description || template.name;
-      const sample = (template.samples || [])[0];
-      if (sample) {
-        button.classList.add("has-sample");
-        const thumb = document.createElement("img");
-        thumb.className = "studio-template-thumb";
-        thumb.src = withToken(sample.poster_url || sample.url);
-        thumb.alt = "";
-        thumb.loading = "lazy";
-        button.appendChild(thumb);
-      }
-      const name = document.createElement("strong");
-      name.textContent = template.rail_name || template.name;
-      const note = document.createElement("span");
-      note.className = "tiny muted";
-      note.textContent = template.description || template.kind;
-      button.append(name, note);
-      button.addEventListener("click", () => openStudioProjectModal(template.id));
-      grid.appendChild(button);
-    }
-    box.append(head, grid);
-    list.appendChild(box);
-  }
 }
 
 function renderStudioProjectTemplates(media = null) {
@@ -289,27 +273,53 @@ function renderStudioProjects() {
   if (!list) return;
   const focusKey = studioNavigationFocusKey(list);
   list.innerHTML = "";
-  if (!STUDIO.projects.length) {
-    const empty = document.createElement("div");
-    empty.className = "studio-empty";
-    empty.textContent = "No projects yet. Start from a template.";
-    list.appendChild(empty);
-    return;
-  }
   const groups = [
-    { label: "Image", projects: [] },
-    { label: "Video", projects: [] },
+    { key: "image", label: "Image", projects: [] },
+    { key: "video", label: "Video", projects: [] },
   ];
   for (const project of STUDIO.projects) {
     const video = project.output_media === "video" || project.kind === "video";
     groups[video ? 1 : 0].projects.push(project);
   }
+  const activeKey = STUDIO.project
+    ? (studioTargetMedia(STUDIO.project) === "video" ? "video" : "image")
+    : null;
   for (const group of groups) {
-    if (!group.projects.length) continue;
-    const head = document.createElement("h4");
-    head.className = "studio-subhead studio-project-group";
-    head.textContent = group.label;
+    // A group opens by itself when it gains a project or holds the open one.
+    const before = STUDIO.railCounts?.[group.key];
+    if (before !== undefined && group.projects.length > before) studioRailSet(group.key, true);
+    if (STUDIO.project && group.key === activeKey && STUDIO.railAutoOpen !== STUDIO.project.id) {
+      studioRailSet(group.key, true);
+    }
+    (STUDIO.railCounts ||= {})[group.key] = group.projects.length;
+    const open = studioRailOpen(group.key);
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "studio-subhead studio-project-group" + (open ? " open" : "");
+    head.setAttribute("aria-expanded", String(open));
+    const caret = document.createElement("span");
+    caret.className = "studio-group-caret";
+    caret.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.className = "studio-group-label";
+    label.textContent = group.label;
+    const count = document.createElement("span");
+    count.className = "studio-group-count";
+    count.textContent = String(group.projects.length);
+    head.append(caret, label, count);
+    head.addEventListener("click", () => {
+      studioRailSet(group.key, !studioRailOpen(group.key));
+      renderStudioProjects();
+    });
     list.appendChild(head);
+    if (!open) continue;
+    if (!group.projects.length) {
+      const empty = document.createElement("div");
+      empty.className = "studio-empty";
+      empty.textContent = `No ${group.label.toLowerCase()} projects yet.`;
+      list.appendChild(empty);
+      continue;
+    }
     for (const project of group.projects) {
       const tile = document.createElement("div");
       tile.className = "studio-project" +
@@ -327,6 +337,9 @@ function renderStudioProjects() {
       const name = document.createElement("span");
       name.className = "studio-project-name";
       name.textContent = project.name;
+      heading.append(name);
+      const meta = document.createElement("span");
+      meta.className = "studio-project-meta";
       const stage = document.createElement("span");
       stage.className = "studio-project-stage " + (project.stage || "draft");
       setStatusLabel(
@@ -337,14 +350,13 @@ function renderStudioProjects() {
               : "idle",
         studioStageLabel(project.stage),
       );
-      heading.append(name, stage);
-      const meta = document.createElement("span");
-      meta.className = "studio-project-meta tiny muted";
-      meta.textContent = [
-        studioStageLabel(project.stage),
+      const counts = document.createElement("span");
+      counts.className = "tiny muted";
+      counts.textContent = [
         `${project.item_count || 0} item${project.item_count === 1 ? "" : "s"}`,
         project.job_count ? `${project.job_count} job${project.job_count === 1 ? "" : "s"}` : null,
       ].filter(Boolean).join(" · ");
+      meta.append(stage, counts);
       open.append(heading, meta);
       open.addEventListener("click", () => openStudioProject(project.id));
 
@@ -383,7 +395,10 @@ function renderStudioProjects() {
           const state = studioItemState(item);
           const stateLabel = document.createElement("span");
           stateLabel.className = "studio-state " + state.tone;
-          setStatusLabel(stateLabel, state.icon, state.label);
+          const srState = document.createElement("span");
+          srState.className = "sr-only";
+          srState.textContent = state.label;
+          stateLabel.replaceChildren(statusIcon(state.icon), srState);
           scene.append(number, label, stateLabel);
           scene.title = `Scene ${itemIndex + 1}: ${label.textContent} · ${state.label}`;
           scene.addEventListener("click", (event) => selectStudioItem(item.id, {
@@ -397,6 +412,7 @@ function renderStudioProjects() {
       list.appendChild(tile);
     }
   }
+  STUDIO.railAutoOpen = STUDIO.project?.id || null;
   restoreStudioNavigationFocus(list, focusKey);
 }
 
@@ -635,7 +651,7 @@ function handleStudioSheetKeyboard(event) {
   if (
     !STUDIO.sheetOpen
     || !studioSheetLayout()
-    || !$("#loom-stopped")?.classList.contains("hidden")
+    || !$("#kiyora-stopped")?.classList.contains("hidden")
   ) return;
   if (STUDIO.nestedDialog && !STUDIO.nestedDialog.classList.contains("hidden")) return;
   if (event.key === "Escape") {
@@ -746,12 +762,13 @@ function handleStudioNestedDialogKeyboard(event) {
   if (
     !dialog
     || dialog.classList.contains("hidden")
-    || !$("#loom-stopped")?.classList.contains("hidden")
+    || !$("#kiyora-stopped")?.classList.contains("hidden")
   ) return;
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (dialog.id === "studio-cast-modal") closeStudioCastModal();
+    else if (dialog.id === "studio-transfer-modal") closeStudioTransfer();
     else if (dialog.id === "compare-modal" && typeof closeCompare === "function") closeCompare();
     else dialog.classList.add("hidden");
     return;
@@ -786,7 +803,7 @@ function renderStudio({ preserveEditor = false } = {}) {
         project.active ? `${project.active} running` : null,
         project.template_meta?.name || project.template,
       ].filter(Boolean).join(" · ")
-    : "Pick a project or start from a template.";
+    : "Pick a project or create one from a template.";
   $("#studio-status").textContent = project?.active
     ? `${project.active} job${project.active === 1 ? "" : "s"} running`
     : "";
@@ -795,7 +812,18 @@ function renderStudio({ preserveEditor = false } = {}) {
     !project || !project.anchor?.upload_id,
   );
   $("#studio-inspector-open").classList.toggle("hidden", !project);
-  $("#studio-batch").classList.toggle("hidden", !project);
+  const edit = studioIsEdit(project);
+  $("#studio-batch").classList.toggle("hidden", !project || edit);
+  $("#studio-edit-batch").classList.toggle("hidden", !project || !edit);
+  $("#studio-batch-toggle").classList.toggle("hidden", !project);
+  $("#studio-transfer-open").classList.toggle("hidden", !project);
+  $("#studio-batch-toggle-label").textContent = edit ? "Add images" : "Batch add";
+  if (edit && STUDIO.editProjectId !== project.id) {
+    STUDIO.editProjectId = project.id;
+    $("#studio-edit-batch").open = !(project.items || []).length;
+  }
+  renderStudioEditPanel();
+  syncStudioBatchToggle();
 
   renderStudioAnchor();
   renderStudioBrief();
@@ -953,6 +981,14 @@ function renderStudioBrief() {
   const list = $("#studio-pin-list");
   list.innerHTML = "";
   const pins = project.pins || [];
+  const summary = $("#studio-brief-summary");
+  if (summary) {
+    const text = (project.settings?.description || "").trim();
+    summary.textContent = [
+      text ? text.slice(0, 80) + (text.length > 80 ? "…" : "") : "No description",
+      `${pins.length} pinned`,
+    ].join(" · ");
+  }
   if (!pins.length) {
     const empty = document.createElement("p");
     empty.className = "tiny muted";
@@ -1068,7 +1104,7 @@ function studioGenerateLabel(item, profile) {
 function renderStudioDraft({ preserveEditor = false } = {}) {
   const box = $("#studio-draft");
   const project = STUDIO.project;
-  const show = Boolean(project && !project.anchor?.upload_id);
+  const show = Boolean(project && !project.anchor?.upload_id && !studioIsEdit(project));
   box.classList.toggle("hidden", !show);
   if (project && STUDIO.draftProjectId !== project.id) {
     STUDIO.draftProjectId = project.id;
@@ -1076,6 +1112,7 @@ function renderStudioDraft({ preserveEditor = false } = {}) {
     if (prompt) prompt.value = project.template_meta?.draft_prompt || "";
   }
   if (!show) return;
+  syncStudioDraftButton();
   const target = studioTargetMedia(project);
   const select = $("#studio-draft-profile");
   if (preserveEditor && select.options.length && select.dataset.project === project.id) return;
@@ -1087,14 +1124,10 @@ function renderStudioDraft({ preserveEditor = false } = {}) {
   select.innerHTML = "";
   const candidates = state.profiles.filter(
     (profile) => profile.kind === target && !profile.utility &&
-      profile.available && profile.max_inputs === 0,
+      profile.available && profile.max_inputs === 0 &&
+      (typeof profileModeAvailable !== "function" || profileModeAvailable(profile)),
   );
-  for (const profile of candidates) {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    option.textContent = profile.name;
-    select.appendChild(option);
-  }
+  appendProfileOptions(select, candidates, { withTier: false, hideT2V: false });
   if (candidates.some((profile) => profile.id === current)) select.value = current;
   renderStudioContinueMode(project);
 }
@@ -1126,9 +1159,51 @@ function renderStudioContinueMode(project) {
   }
 }
 
+const STUDIO_STEPS = ["Draft", "Lock", "Produce"];
+const STUDIO_EDIT_STEPS = ["Sources", "Edit", "Review"];
+
+function studioIsEdit(project = STUDIO.project) {
+  return project?.settings?.workflow === "edit";
+}
+
+function studioPendingItems(project = STUDIO.project) {
+  return (project?.items || []).filter((item) => item.pending);
+}
+
+function renderStudioSteps(project) {
+  const steps = $("#studio-steps");
+  if (!steps) return;
+  steps.classList.toggle("hidden", !project);
+  steps.innerHTML = "";
+  if (!project) return;
+  const anchored = Boolean(project.anchor?.upload_id);
+  const edit = studioIsEdit(project);
+  const items = project.items || [];
+  const current = edit
+    ? (!items.length ? 0 : items.every((item) => item.chosen_job_id) ? 3 : 1)
+    : !anchored ? 0
+      : project.stage === "producing" ? 2
+        : project.stage === "done" ? 3 : 1;
+  for (const [index, name] of (edit ? STUDIO_EDIT_STEPS : STUDIO_STEPS).entries()) {
+    const step = document.createElement("li");
+    const state = index < current ? "done" : index === current ? "current" : "next";
+    step.className = "studio-step " + state;
+    if (state === "current") step.setAttribute("aria-current", "step");
+    const mark = document.createElement("span");
+    mark.className = "studio-step-mark";
+    mark.textContent = state === "done" ? "✓" : String(index + 1);
+    mark.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = name;
+    step.append(mark, label);
+    steps.appendChild(step);
+  }
+}
+
 function renderStudioStage() {
   const stage = $("#studio-stage");
   const project = STUDIO.project;
+  renderStudioSteps(project);
   if (!project) {
     stage.classList.add("hidden");
     return;
@@ -1136,6 +1211,14 @@ function renderStudioStage() {
   stage.classList.remove("hidden");
   const target = studioTargetMedia(project);
   const noun = target === "video" ? "clip" : "image";
+  if (studioIsEdit(project)) {
+    const items = project.items || [];
+    const accepted = items.filter((item) => item.chosen_job_id).length;
+    stage.textContent = items.length
+      ? `${accepted} of ${items.length} accepted · ${studioPendingItems(project).length} waiting. Accept one take per image to finish.`
+      : "Add the images you want to edit, then describe the change once for all of them.";
+    return;
+  }
   if (project.anchor?.upload_id) {
     const anchorMedia = studioAnchorMedia(project);
     if (target === "video" && anchorMedia === "image") {
@@ -1158,19 +1241,14 @@ function renderStudioBoard() {
   const board = $("#studio-board");
   board.innerHTML = "";
   const project = STUDIO.project;
+  detachStudioLabelEditor();
   const layout = project?.template_meta?.layout || "grid";
-  for (const name of ["strip", "sheet", "shots"]) {
+  for (const name of ["strip", "shots"]) {
     board.classList.toggle(`layout-${name}`, layout === name);
   }
   if (!project) {
     board.innerHTML = '<div class="studio-empty">Create a project to start.</div>';
     return;
-  }
-  if (!(project.items || []).length) {
-    const empty = document.createElement("div");
-    empty.className = "studio-empty";
-    empty.textContent = "No items yet. Draft takes or add an item.";
-    board.appendChild(empty);
   }
   for (const [itemIndex, item] of (project.items || []).entries()) {
     const card = document.createElement("button");
@@ -1192,7 +1270,13 @@ function renderStudioBoard() {
     number.textContent = studioSceneNumber(itemIndex);
     const state = document.createElement("span");
     state.className = "studio-state " + presentation.tone;
-    setStatusLabel(state, presentation.icon, presentation.label);
+    const runningJob = (item.jobs || []).find((job) => job.status === "running");
+    const flagText = presentation.tone === "running" && runningJob?.progress_max
+      ? `${runningJob.progress_value || 0} / ${runningJob.progress_max}`
+      : { accepted: "Accepted", running: "Running", queued: "Queued", ready: "Ready", failed: "Failed", draft: "Draft" }[presentation.tone]
+        || presentation.label;
+    setStatusLabel(state, presentation.icon, flagText);
+    state.title = presentation.label;
     scene.append(number, state);
     const cover = studioItemCover(item);
     if (cover) {
@@ -1211,15 +1295,15 @@ function renderStudioBoard() {
     const label = document.createElement("span");
     label.className = "studio-card-label";
     label.textContent = item.label || item.prompt || "Untitled item";
+    label.title = "Click to rename";
+    label.addEventListener("click", (event) => {
+      event.stopPropagation();
+      beginStudioLabelEdit(item.id);
+    });
     const meta = document.createElement("span");
     meta.className = "studio-card-meta tiny muted";
     const takes = (item.jobs || []).length;
-    meta.textContent = [
-      item.kind,
-      item.state,
-      takes ? `${takes} take${takes === 1 ? "" : "s"}` : null,
-      item.chosen_job_id ? "accepted" : null,
-    ].filter(Boolean).join(" · ");
+    meta.textContent = takes ? `${takes} take${takes === 1 ? "" : "s"}` : "no takes";
     card.append(scene, label, meta);
     card.addEventListener("click", (event) => selectStudioItem(item.id, {
       openSheet: true,
@@ -1227,19 +1311,111 @@ function renderStudioBoard() {
     }));
     board.appendChild(card);
   }
-  const canAdd = project.stage !== "draft" || Boolean(project.anchor?.upload_id);
+  const edit = studioIsEdit(project);
+  const canAdd = edit || project.stage !== "draft" || Boolean(project.anchor?.upload_id);
   const add = document.createElement("button");
   add.type = "button";
   add.id = "studio-add-item";
   add.className = "studio-card studio-card-add";
   add.disabled = !canAdd;
-  add.title = canAdd ? "Add a board item" : "Lock a direction first";
+  add.title = canAdd ? (edit ? "Add source images" : "Add a board item") : "Lock a direction first";
   add.innerHTML =
     '<span class="studio-card-add-icon" aria-hidden="true">+</span>' +
-    '<span class="studio-card-label">Add item</span>' +
-    `<span class="studio-card-meta tiny muted">${canAdd ? "New board item" : "Lock a direction first"}</span>`;
-  add.addEventListener("click", addStudioItem);
+    `<span class="studio-card-label">${edit ? "Add images" : "Add item"}</span>` +
+    `<span class="studio-card-meta tiny muted">${canAdd ? (edit ? "Each becomes an item" : "New board item") : "Lock a direction first"}</span>`;
+  add.addEventListener("click", edit ? openStudioEditPanel : addStudioItem);
   board.appendChild(add);
+  mountStudioLabelEditor();
+}
+
+// In-place rename of a board card's label. The card is a <button>, so the input is
+// an overlay on the board rather than a child of the card.
+function detachStudioLabelEditor() {
+  if (STUDIO.labelEdit) STUDIO.labelEdit.input = null;
+}
+
+function beginStudioLabelEdit(itemId) {
+  const item = (STUDIO.project?.items || []).find((entry) => entry.id === itemId);
+  if (!item) return;
+  const original = item.label || "";
+  STUDIO.labelEdit = { itemId, original, value: original, input: null };
+  if (STUDIO.selectedItemId !== itemId) {
+    STUDIO.selectedItemId = itemId;
+    updateUrl({ item: itemId });
+    renderStudio();
+  } else {
+    mountStudioLabelEditor();
+  }
+}
+
+function mountStudioLabelEditor() {
+  const edit = STUDIO.labelEdit;
+  if (!edit) return;
+  const board = $("#studio-board");
+  const card = board.querySelector(
+    `.studio-card[data-studio-item-id="${CSS.escape(edit.itemId)}"]`,
+  );
+  const label = card?.querySelector(".studio-card-label");
+  if (!label) {
+    STUDIO.labelEdit = null;
+    return;
+  }
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "studio-label-edit";
+  input.maxLength = 80;
+  input.value = edit.value;
+  input.setAttribute("aria-label", "Item label");
+  input.style.left = `${card.offsetLeft + 4}px`;
+  input.style.top = `${card.offsetTop + label.offsetTop}px`;
+  input.style.width = `${card.offsetWidth - 8}px`;
+  input.addEventListener("input", () => { edit.value = input.value; });
+  input.addEventListener("click", (event) => event.stopPropagation());
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitStudioLabelEdit(input);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      cancelStudioLabelEdit(input);
+    }
+  });
+  input.addEventListener("blur", () => commitStudioLabelEdit(input));
+  edit.input = input;
+  board.appendChild(input);
+  input.focus();
+  input.select();
+}
+
+function cancelStudioLabelEdit(input) {
+  if (STUDIO.labelEdit?.input !== input) return;
+  STUDIO.labelEdit = null;
+  input.remove();
+  const card = $("#studio-board")?.querySelector(".studio-card.active");
+  card?.focus();
+}
+
+async function commitStudioLabelEdit(input) {
+  const edit = STUDIO.labelEdit;
+  if (!edit || edit.input !== input) return;
+  STUDIO.labelEdit = null;
+  input.remove();
+  const label = input.value.trim();
+  if (!label || label === edit.original || !STUDIO.project) return;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(edit.itemId),
+      { method: "POST", json: { label } },
+    );
+    const field = $("#studio-item-label");
+    if (field && STUDIO.selectedItemId === edit.itemId && field.value === edit.original) {
+      field.value = label;
+    }
+    await refreshStudioProject({ quiet: true });
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 function renderStudioInspector({ preserveEditor = false } = {}) {
@@ -1314,14 +1490,10 @@ function renderStudioInspector({ preserveEditor = false } = {}) {
   const candidates = state.profiles.filter(
     (profile) => profile.kind === target && !profile.utility && profile.available &&
       (profile.max_inputs === 0 || !anchor.upload_id ||
-        profile.requires_input === anchorKind),
+        profile.requires_input === anchorKind) &&
+      (typeof profileModeAvailable !== "function" || profileModeAvailable(profile)),
   );
-  for (const profile of candidates) {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    option.textContent = profile.name;
-    profileSelect.appendChild(option);
-  }
+  appendProfileOptions(profileSelect, candidates, { withTier: false });
   const settings = STUDIO.project?.settings || {};
   const storedProfile = STUDIO.itemProfiles[item.id];
   let preferred = storedProfile;
@@ -1391,9 +1563,116 @@ function renderStudioInspector({ preserveEditor = false } = {}) {
     castSlot.innerHTML = "";
     if (castBox) castSlot.appendChild(castBox);
   }
-  body.append(paramsBox, refsBox);
+  body.append(paramsBox, refsBox, renderStudioRegion(item, selectedProfile));
   if (candidates.length) body.appendChild(actions);
   body.appendChild(takes);
+}
+
+function studioRegionSource(item) {
+  const project = STUDIO.project;
+  const succeeded = (item.jobs || []).filter(
+    (job) => job.status === "succeeded" && job.outputs?.[0]?.kind === "image",
+  );
+  const chosen = succeeded.find((job) => job.id === item.chosen_job_id);
+  if (chosen) return { key: "job:" + chosen.id, url: chosen.outputs[0].url };
+  const own = item.kind === "edit" ? (item.reference_ids || [])[0] : null;
+  if (own) return { key: "upload:" + own, url: "/media/inputs/" + own };
+  if (project?.anchor?.upload_id && studioAnchorMedia(project) === "image") {
+    return { key: "upload:" + project.anchor.upload_id, url: "/media/inputs/" + project.anchor.upload_id };
+  }
+  if (succeeded[0]) return { key: "job:" + succeeded[0].id, url: succeeded[0].outputs[0].url };
+  return null;
+}
+
+async function saveStudioRegion(item, region) {
+  const params = { ...(item.params || {}) };
+  if (region) params.region = region;
+  else delete params.region;
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/items/" + encodeURIComponent(item.id),
+      { method: "POST", json: { params } },
+    );
+    toast(region ? "Area saved" : "Area cleared", "ok");
+    item.params = params;
+    await refreshStudioProject({ quiet: false });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderStudioRegion(item, profile = null) {
+  const box = document.createElement("details");
+  box.className = "studio-params studio-region";
+  box.open = Boolean(item.params?.region);
+  const summary = document.createElement("summary");
+  const region = item.params?.region || null;
+  const source = studioRegionSource(item);
+  summary.textContent = region
+    ? `Area · ${StudioRegion.describe(region)}`
+    : "Area · whole image";
+  box.appendChild(summary);
+  const note = document.createElement("p");
+  note.className = "tiny muted";
+  note.textContent = source
+    ? "Mark a rectangle so the prompt changes that part only. The crop goes to an image-edit model with the whole image as context, then is pasted back so everything outside the box stays untouched."
+    : "Generate a take or add a reference image to mark an area on it.";
+  box.appendChild(note);
+  if (!source) return box;
+
+  const preview = document.createElement("div");
+  preview.className = "region-preview";
+  const image = document.createElement("img");
+  image.src = withToken(source.url);
+  image.alt = "";
+  image.loading = "lazy";
+  preview.appendChild(image);
+  const stale = region && region.source && region.source !== source.key;
+  if (region) {
+    const mark = document.createElement("span");
+    mark.className = "region-mark" + (stale ? " stale" : "");
+    StudioRegion.place(mark, region);
+    preview.appendChild(mark);
+  }
+  box.appendChild(preview);
+  const canEdit = profile && profile.max_inputs > 0 && profile.requires_input === "image";
+  if (region && profile && !canEdit) {
+    const warn = document.createElement("p");
+    warn.className = "tiny studio-region-warn";
+    warn.textContent = "This profile cannot take an image. Choose an image-edit profile, or clear the area.";
+    box.appendChild(warn);
+  }
+  if (stale) {
+    const warn = document.createElement("p");
+    warn.className = "tiny studio-region-warn";
+    warn.textContent = "This area was marked on a different image. Re-select it on the current one.";
+    box.appendChild(warn);
+  }
+  const row = document.createElement("div");
+  row.className = "row wrap";
+  const pick = document.createElement("button");
+  pick.type = "button";
+  pick.className = "ghost small";
+  pick.dataset.studioRegion = "select";
+  pick.textContent = region ? "Edit area…" : "Select area…";
+  pick.addEventListener("click", () => StudioRegion.open({
+    url: withToken(source.url),
+    source: source.key,
+    region,
+    onApply: (next) => saveStudioRegion(item, next),
+  }));
+  row.appendChild(pick);
+  if (region) {
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "ghost small";
+    clear.textContent = "Clear";
+    clear.addEventListener("click", () => saveStudioRegion(item, null));
+    row.appendChild(clear);
+  }
+  box.appendChild(row);
+  return box;
 }
 
 function renderStudioParams(item, profile) {
@@ -1513,7 +1792,7 @@ function collectStudioParams(item, profile) {
   if (profile) {
     const allowed = new Set((profile.fields || []).map((field) => field.key));
     for (const key of Object.keys(base)) {
-      if (key !== "seed" && !allowed.has(key)) delete base[key];
+      if (key !== "seed" && key !== "region" && !allowed.has(key)) delete base[key];
     }
   }
   if (Object.keys(presets).length) base.presets = presets;
@@ -1857,6 +2136,7 @@ function renderStudioTake(job, item) {
     job.status === "running" && job.progress_pct != null ? `${job.progress_pct}%` : null,
     job.profile,
     clip ? "clip" : null,
+    job.params?.region_edit ? "area" : null,
     job.params?.seed !== undefined && job.params?.seed !== null
       ? `seed ${job.params.seed}`
       : null,
@@ -2073,7 +2353,10 @@ async function exportStudioProject(format) {
 function updateStudioProjectNote() {
   const id = $("#studio-project-template")?.value;
   const template = STUDIO.templates.find((item) => item.id === id);
-  $("#studio-project-note").textContent = template?.description || "";
+  const count = (template?.items || []).length;
+  $("#studio-project-note").textContent = template
+    ? `${template.description || ""} ${count ? `Starts with ${count} board items.` : "Starts with an empty board."}`.trim()
+    : "";
   renderStudioTemplateSamples(template);
 }
 
@@ -2178,7 +2461,7 @@ async function submitStudioProject(event) {
     }
     const project = await api("/api/studio/projects", {
       method: "POST",
-      json: { name, template: $("#studio-project-template").value || "free" },
+      json: { name, template: $("#studio-project-template").value || "single" },
     });
     closeStudioProjectModal();
     await loadStudioProjects();
@@ -2225,21 +2508,41 @@ async function deleteStudioProject(project = STUDIO.project) {
   }
 }
 
+function syncStudioDraftButton() {
+  const button = $("#btn-studio-draft");
+  if (!button) return;
+  const busy = Boolean(STUDIO.project && STUDIO.draftRequests.has(STUDIO.project.id));
+  button.disabled = busy;
+  button.textContent = busy ? "Drafting…" : "Draft";
+}
+
+// A draft response only touches the open board and the prompt box if they are still
+// the ones it was started from, and only clears text the user has not changed since.
+function settleStudioDraft(projectId, submittedText, itemId) {
+  if (STUDIO.project?.id !== projectId) return false;
+  if (itemId) STUDIO.selectedItemId = itemId;
+  const field = $("#studio-draft-prompt");
+  if (field.value === submittedText) field.value = "";
+  return true;
+}
+
 async function draftStudioTakes() {
   const project = STUDIO.project;
   if (!project) return;
-  const prompt = $("#studio-draft-prompt").value.trim();
+  const projectId = project.id;
+  const submitted = $("#studio-draft-prompt").value;
+  const prompt = submitted.trim();
   if (!prompt) {
     toast("Write the direction to explore first.", "error");
     $("#studio-draft-prompt").focus();
     return;
   }
-  const button = $("#btn-studio-draft");
-  button.disabled = true;
-  button.textContent = "Drafting…";
+  if (STUDIO.draftRequests.has(projectId)) return;
+  STUDIO.draftRequests.add(projectId);
+  syncStudioDraftButton();
   try {
     const result = await api(
-      "/api/studio/projects/" + encodeURIComponent(project.id) + "/draft",
+      "/api/studio/projects/" + encodeURIComponent(projectId) + "/draft",
       {
         method: "POST",
         json: {
@@ -2249,15 +2552,21 @@ async function draftStudioTakes() {
         },
       },
     );
-    STUDIO.selectedItemId = result.item?.id || STUDIO.selectedItemId;
-    $("#studio-draft-prompt").value = "";
     toast(`Queued ${result.jobs?.length || 0} draft takes`, "ok");
-    await refreshStudioProject();
+    if (settleStudioDraft(projectId, submitted, result.item?.id)) await refreshStudioProject();
   } catch (error) {
-    toast(error.message, "error");
+    if (error.data?.partial) {
+      // The draft item and its accepted takes exist; don't prompt a full repeat.
+      toast(`${error.message} Draft again only for the missing takes.`, "error");
+      if (settleStudioDraft(projectId, submitted, error.data.item?.id)) {
+        await refreshStudioProject();
+      }
+    } else {
+      toast(error.message, "error");
+    }
   } finally {
-    button.disabled = false;
-    button.textContent = "Draft";
+    STUDIO.draftRequests.delete(projectId);
+    syncStudioDraftButton();
   }
 }
 
@@ -2387,6 +2696,23 @@ async function unlockStudio() {
   }
 }
 
+// A bulk request that failed part-way has already written its items and queued some
+// takes. Show what exists and let the user resume it (Run pending), never resubmit it.
+async function reconcileStudioPartial(projectId, error, onCommitted) {
+  const data = error.data;
+  if (!data?.partial) return false;
+  STUDIO.batchJobs.set(projectId, new Map((data.jobs || []).map((job) => [job.id, job])));
+  STUDIO.resume.set(projectId, {
+    ids: (data.items || []).filter((item) => item.pending).map((item) => item.id),
+    // The profile and params the failed request ran with, so the resume cannot switch them.
+    options: data.options || {},
+  });
+  if (onCommitted) onCommitted(data);
+  toast(`${error.message} Use Run pending to queue the rest.`, "error");
+  if (STUDIO.project?.id === projectId) await refreshStudioProject();
+  return true;
+}
+
 async function batchStudioItems(generate) {
   const project = STUDIO.project;
   if (!project) return;
@@ -2445,7 +2771,10 @@ async function batchStudioItems(generate) {
       await refreshStudioProject();
     }
   } catch (error) {
-    if (STUDIO.project?.id === projectId) toast(error.message, "error");
+    const handled = await reconcileStudioPartial(projectId, error, () => {
+      if (field.value === submittedText) field.value = "";
+    });
+    if (!handled && STUDIO.project?.id === projectId) toast(error.message, "error");
   } finally {
     if (STUDIO.batchRequests.get(projectId)?.token === request.token) {
       STUDIO.batchRequests.delete(projectId);
@@ -2513,7 +2842,426 @@ async function cancelStudioJob(job) {
   }
 }
 
+function studioBatchPanel() {
+  return studioIsEdit() ? $("#studio-edit-batch") : $("#studio-batch");
+}
+
+function syncStudioBatchToggle() {
+  const toggle = $("#studio-batch-toggle");
+  const batch = studioBatchPanel();
+  if (!toggle || !batch) return;
+  toggle.setAttribute("aria-expanded", String(batch.open));
+  toggle.setAttribute("aria-controls", batch.id);
+}
+
+function openStudioEditPanel() {
+  const panel = $("#studio-edit-batch");
+  panel.open = true;
+  syncStudioBatchToggle();
+  $("#studio-edit-file").click();
+}
+
+function studioEditSources(projectId = STUDIO.project?.id) {
+  return STUDIO.editSources.get(projectId) || [];
+}
+
+// Staged sources belong to the project they were uploaded for, so a response for
+// one project never touches another's.
+function setStudioEditSources(projectId, sources) {
+  if (sources.length) STUDIO.editSources.set(projectId, sources);
+  else STUDIO.editSources.delete(projectId);
+}
+
+function renderStudioEditPanel() {
+  const project = STUDIO.project;
+  renderStudioRunPending(project);
+  const edit = studioIsEdit(project);
+  const list = $("#studio-edit-sources");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!edit) return;
+  const sources = studioEditSources(project.id);
+  for (const source of sources) {
+    const chip = document.createElement("div");
+    chip.className = "studio-pin";
+    const img = document.createElement("img");
+    img.src = withToken(source.url);
+    img.alt = "";
+    const name = document.createElement("span");
+    name.className = "studio-pin-name";
+    name.textContent = source.name;
+    chip.append(img, name, studioIconButton("delete", "Remove source image", () => {
+      setStudioEditSources(
+        project.id,
+        studioEditSources(project.id).filter((entry) => entry.id !== source.id),
+      );
+      renderStudioEditPanel();
+    }));
+    list.appendChild(chip);
+  }
+  const busy = STUDIO.batchRequests.has(project.id);
+  const ready = sources.length > 0 && !busy;
+  $("#btn-studio-edit-add").disabled = !ready;
+  $("#btn-studio-edit-run").disabled = !ready;
+}
+
+// Edit boards always offer to run what is waiting; other boards only after a bulk
+// request failed part-way, and then only for the items that request created.
+function studioResumeItems(project) {
+  if (!project) return [];
+  const resume = STUDIO.resume.get(project.id);
+  const pending = studioPendingItems(project);
+  if (resume) return pending.filter((item) => resume.ids.includes(item.id));
+  return studioIsEdit(project) ? pending : [];
+}
+
+function renderStudioRunPending(project) {
+  const run = $("#btn-studio-run-pending");
+  if (!run) return;
+  const count = studioResumeItems(project).length;
+  run.classList.toggle("hidden", !count);
+  run.disabled = Boolean(project && STUDIO.batchRequests.has(project.id));
+  run.textContent = `Run pending (${count})`;
+}
+
+async function stageStudioEditFiles(fileList) {
+  const project = STUDIO.project;
+  if (!project) return;
+  const files = Array.from(fileList || []).filter((file) =>
+    file && (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name)),
+  );
+  if (!files.length) {
+    toast("Choose image files to edit.", "error");
+    return;
+  }
+  for (const file of files) {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const upload = await api("/api/uploads", { method: "POST", body: form });
+      setStudioEditSources(project.id, [...studioEditSources(project.id), {
+        id: upload.id,
+        name: upload.original_name || file.name,
+        url: `/media/inputs/${upload.id}`,
+      }]);
+      if (STUDIO.project?.id === project.id) renderStudioEditPanel();
+    } catch (error) {
+      toast(error.message, "error");
+      return;
+    }
+  }
+}
+
+async function submitStudioBatchEdit(generate) {
+  const project = STUDIO.project;
+  if (!project || !studioEditSources(project.id).length) return;
+  const projectId = project.id;
+  const sent = studioEditSources(projectId).map((source) => source.id);
+  const prompt = $("#studio-edit-prompt").value.trim();
+  if (generate && !prompt) {
+    toast("Describe the edit first.", "error");
+    $("#studio-edit-prompt").focus();
+    return;
+  }
+  if (STUDIO.batchRequests.has(projectId)) return;
+  STUDIO.batchRequests.set(projectId, { token: Symbol("studio-edit") });
+  renderStudioEditPanel();
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(projectId) + "/batch-edit",
+      {
+        method: "POST",
+        json: {
+          upload_ids: sent,
+          prompt,
+          generate: Boolean(generate),
+        },
+      },
+    );
+    setStudioEditSources(
+      projectId,
+      studioEditSources(projectId).filter((source) => !sent.includes(source.id)),
+    );
+    if (generate) {
+      STUDIO.batchJobs.set(
+        projectId,
+        new Map((result.jobs || []).map((job) => [job.id, job])),
+      );
+    }
+    toast(
+      generate
+        ? `Added ${result.items.length} images and queued ${result.jobs.length} edits`
+        : `Added ${result.items.length} images to the board`,
+      "ok",
+    );
+    if (STUDIO.project?.id === projectId) await refreshStudioProject();
+  } catch (error) {
+    const handled = await reconcileStudioPartial(projectId, error, () => {
+      setStudioEditSources(
+        projectId,
+        studioEditSources(projectId).filter((source) => !sent.includes(source.id)),
+      );
+    });
+    if (!handled) toast(error.message, "error");
+  } finally {
+    STUDIO.batchRequests.delete(projectId);
+    if (STUDIO.project?.id === projectId) renderStudioEditPanel();
+  }
+}
+
+async function runStudioPending() {
+  const project = STUDIO.project;
+  if (!project || STUDIO.batchRequests.has(project.id)) return;
+  STUDIO.batchRequests.set(project.id, { token: Symbol("studio-run") });
+  renderStudioEditPanel();
+  try {
+    const resume = STUDIO.resume.get(project.id);
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(project.id) + "/run-pending",
+      { method: "POST", json: resume ? { ...resume.options, item_ids: resume.ids } : {} },
+    );
+    STUDIO.resume.delete(project.id);
+    STUDIO.batchJobs.set(
+      project.id,
+      new Map((result.jobs || []).map((job) => [job.id, job])),
+    );
+    toast(`Queued ${result.jobs.length} takes`, "ok");
+    if (STUDIO.project?.id === project.id) await refreshStudioProject();
+  } catch (error) {
+    const handled = await reconcileStudioPartial(project.id, error);
+    if (!handled) toast(error.message, "error");
+  } finally {
+    STUDIO.batchRequests.delete(project.id);
+    if (STUDIO.project?.id === project.id) renderStudioEditPanel();
+  }
+}
+
+function studioTransferError(message) {
+  const box = $("#studio-transfer-error");
+  box.textContent = message || "";
+  box.classList.toggle("hidden", !message);
+}
+
+function openStudioTransfer() {
+  if (!STUDIO.project) return;
+  const dialog = $("#studio-transfer-modal");
+  const select = $("#studio-transfer-source");
+  select.innerHTML = "";
+  const others = STUDIO.projects.filter((entry) => entry.id !== STUDIO.project.id);
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = others.length ? "Choose a project…" : "No other projects yet";
+  select.appendChild(placeholder);
+  for (const entry of others) {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    option.textContent = entry.name;
+    select.appendChild(option);
+  }
+  select.disabled = !others.length;
+  STUDIO.transfer = {
+    dialog: Symbol("studio-transfer"),
+    projectId: STUDIO.project.id,
+    source: null,
+    detail: null,
+    request: null,
+  };
+  $("#studio-transfer-pick").innerHTML = "";
+  $("#btn-studio-transfer-import").disabled = true;
+  studioTransferError("");
+  $("#studio-transfer-export").href = withToken(
+    `/api/studio/projects/${encodeURIComponent(STUDIO.project.id)}/bundle`,
+  );
+  dialog.classList.remove("hidden");
+  openStudioNestedDialog(dialog);
+  setTimeout(() => select.focus(), 0);
+}
+
+function closeStudioTransfer() {
+  const dialog = $("#studio-transfer-modal");
+  dialog.classList.add("hidden");
+  closeStudioNestedDialog(dialog);
+  STUDIO.transfer = { dialog: null, projectId: null, source: null, detail: null, request: null };
+}
+
+function studioTransferRow(id, text, note, checked = true) {
+  const row = document.createElement("label");
+  row.className = "check studio-transfer-row";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = checked;
+  box.dataset.transferId = id;
+  const label = document.createElement("span");
+  label.textContent = text;
+  const meta = document.createElement("span");
+  meta.className = "tiny muted";
+  meta.textContent = note;
+  row.append(box, label, meta);
+  return row;
+}
+
+async function loadStudioTransferSource(projectId) {
+  const pick = $("#studio-transfer-pick");
+  pick.innerHTML = "";
+  $("#btn-studio-transfer-import").disabled = true;
+  studioTransferError("");
+  const { dialog } = STUDIO.transfer;
+  const lookup = Symbol("studio-transfer-lookup");
+  STUDIO.transfer = { ...STUDIO.transfer, source: projectId || null, detail: null, lookup };
+  if (!projectId) return;
+  // Only the latest lookup of this dialog may touch it, on success or failure.
+  const current = () => STUDIO.transfer.dialog === dialog && STUDIO.transfer.lookup === lookup;
+  try {
+    const detail = await api("/api/studio/projects/" + encodeURIComponent(projectId));
+    if (!current()) return;
+    STUDIO.transfer.detail = detail;
+    const assets = detail.assets || [];
+    const pins = detail.pins || [];
+    const settings = detail.settings || {};
+    const hasLook = ["negative", "prompt_suffix", "lora_mode"].some((key) => settings[key])
+      || (settings.loras || []).length > 0;
+    if (!assets.length && !pins.length && !hasLook) {
+      const empty = document.createElement("p");
+      empty.className = "tiny muted";
+      empty.textContent = "That project has no cast, pinned references or look to import.";
+      pick.appendChild(empty);
+      return;
+    }
+    for (const asset of assets) {
+      pick.appendChild(studioTransferRow(`asset:${asset.id}`, asset.name, asset.role));
+    }
+    if (pins.length) {
+      pick.appendChild(studioTransferRow(
+        "pins", `Pinned references (${pins.length})`, "reference images",
+      ));
+    }
+    if (hasLook) {
+      pick.appendChild(studioTransferRow(
+        "look", "Look", "negative, suffix, LoRAs, presets", false,
+      ));
+    }
+    $("#btn-studio-transfer-import").disabled = false;
+  } catch (error) {
+    if (current()) studioTransferError(error.message);
+  }
+}
+
+// One request at a time owns the dialog it was started from. A response that lands
+// after the dialog was closed or reopened for another project still updates its own
+// project (if open) but never closes, errors or reuses the newer dialog.
+async function runStudioTransfer(path, options) {
+  const { dialog, projectId } = STUDIO.transfer;
+  if (!dialog || STUDIO.transfer.request) return "busy";
+  STUDIO.transfer.request = Symbol("studio-transfer-request");
+  studioTransferError("");
+  const owns = () => STUDIO.transfer.dialog === dialog;
+  try {
+    const result = await api(
+      "/api/studio/projects/" + encodeURIComponent(projectId) + "/" + path,
+      options,
+    );
+    announceStudioTransfer(result.counts);
+    if (owns()) closeStudioTransfer();
+    if (STUDIO.project?.id === projectId) {
+      STUDIO.project = result.project;
+      renderStudio();
+    }
+    return "ok";
+  } catch (error) {
+    if (!owns()) return "stale";
+    studioTransferError(error.message);
+    STUDIO.transfer.request = null;
+    return "failed";
+  }
+}
+
+async function importStudioAssets() {
+  const detail = STUDIO.transfer.detail;
+  if (!STUDIO.transfer.projectId || !detail) return;
+  const picked = [...$("#studio-transfer-pick").querySelectorAll("input[data-transfer-id]")]
+    .filter((box) => box.checked)
+    .map((box) => box.dataset.transferId);
+  if (!picked.length) {
+    studioTransferError("Tick at least one thing to import.");
+    return;
+  }
+  const button = $("#btn-studio-transfer-import");
+  button.disabled = true;
+  const status = await runStudioTransfer("import", {
+    method: "POST",
+    json: {
+      source_project_id: detail.id,
+      asset_ids: picked.filter((id) => id.startsWith("asset:")).map((id) => id.slice(6)),
+      pins: picked.includes("pins"),
+      look: picked.includes("look"),
+    },
+  });
+  if (status === "failed") button.disabled = false;
+}
+
+async function importStudioBundle(file) {
+  if (!STUDIO.transfer.projectId || !file) return;
+  const form = new FormData();
+  form.append("file", file);
+  form.append("look", $("#studio-transfer-bundle-look").checked ? "true" : "false");
+  await runStudioTransfer("import-bundle", { method: "POST", body: form });
+}
+
+function announceStudioTransfer(counts) {
+  const parts = [
+    counts.assets ? `${counts.assets} cast` : null,
+    counts.pins ? `${counts.pins} reference${counts.pins === 1 ? "" : "s"}` : null,
+    counts.look ? "look" : null,
+  ].filter(Boolean);
+  toast(
+    parts.length
+      ? `Imported ${parts.join(", ")}${counts.skipped ? ` · ${counts.skipped} already here` : ""}`
+      : "Nothing new to import",
+    parts.length ? "ok" : "warn",
+  );
+}
+
 function bindStudio() {
+  $("#studio-batch-toggle").addEventListener("click", () => {
+    const batch = studioBatchPanel();
+    batch.open = !batch.open;
+    syncStudioBatchToggle();
+  });
+  $("#studio-edit-batch").addEventListener("toggle", syncStudioBatchToggle);
+  $("#studio-batch").addEventListener("toggle", syncStudioBatchToggle);
+  $("#studio-edit-pick").addEventListener("click", () => $("#studio-edit-file").click());
+  $("#studio-edit-file").addEventListener("change", () => {
+    stageStudioEditFiles($("#studio-edit-file").files);
+    $("#studio-edit-file").value = "";
+  });
+  const editDrop = $("#studio-edit-batch");
+  editDrop.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    editDrop.classList.add("dragover");
+  });
+  editDrop.addEventListener("dragleave", () => editDrop.classList.remove("dragover"));
+  editDrop.addEventListener("drop", (event) => {
+    event.preventDefault();
+    editDrop.classList.remove("dragover");
+    stageStudioEditFiles(event.dataTransfer?.files);
+  });
+  $("#btn-studio-edit-add").addEventListener("click", () => submitStudioBatchEdit(false));
+  $("#btn-studio-edit-run").addEventListener("click", () => submitStudioBatchEdit(true));
+  $("#btn-studio-run-pending").addEventListener("click", runStudioPending);
+  $("#studio-transfer-open").addEventListener("click", openStudioTransfer);
+  $("#btn-close-studio-transfer").addEventListener("click", closeStudioTransfer);
+  $("#studio-transfer-modal").addEventListener("click", (event) => {
+    if (event.target === $("#studio-transfer-modal")) closeStudioTransfer();
+  });
+  $("#studio-transfer-source").addEventListener("change", (event) => {
+    loadStudioTransferSource(event.target.value);
+  });
+  $("#btn-studio-transfer-import").addEventListener("click", importStudioAssets);
+  $("#studio-transfer-bundle-pick").addEventListener("click", () => $("#studio-transfer-bundle").click());
+  $("#studio-transfer-bundle").addEventListener("change", () => {
+    importStudioBundle($("#studio-transfer-bundle").files[0]);
+    $("#studio-transfer-bundle").value = "";
+  });
   $("#studio-new-project").addEventListener("click", () => openStudioProjectModal());
   $("#studio-project-description").addEventListener("blur", saveStudioDescription);
   $("#studio-add-pin").addEventListener("click", () => $("#studio-pin-file").click());
