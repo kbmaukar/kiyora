@@ -1848,6 +1848,29 @@ def test_run_pending_skips_items_with_takes_in_flight(temp_db_for_api, monkeypat
         assert client.post(f"{base}/run-pending", json={}).status_code == 400
 
 
+def test_pending_is_decided_by_the_server_across_all_visible_takes(temp_db_for_api):
+    from app import main
+
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Old take", "template": "series",
+        }).json()
+        item = client.get(f"/api/studio/projects/{project['id']}").json()["items"][0]
+        # The in-flight take is older than the five newest ones the old check read.
+        for index, status in enumerate(["running", *["failed"] * 6]):
+            db.create_job({
+                "id": f"{index:032d}", "profile": "sdxl_fast", "prompt": "front",
+                "status": status, "project_id": project["id"], "item_id": item["id"],
+                "created_at": f"2026-01-01T00:00:0{6 - index}Z",
+            })
+        detail = client.get(f"/api/studio/projects/{project['id']}").json()
+        view = next(i for i in detail["items"] if i["id"] == item["id"])
+        assert view["pending"] is False
+        waiting = {i["id"] for i in main._studio_pending_items(project["id"])}
+        assert waiting == {i["id"] for i in detail["items"] if i["pending"]}
+        assert item["id"] not in waiting
+
+
 def test_import_copies_cast_pins_and_look_between_projects(temp_db_for_api):
     from app.main import app
 

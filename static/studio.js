@@ -1165,9 +1165,7 @@ function studioIsEdit(project = STUDIO.project) {
 }
 
 function studioPendingItems(project = STUDIO.project) {
-  return (project?.items || []).filter((item) =>
-    !item.chosen_job_id && ["empty", "failed", "cancelled", "interrupted"].includes(item.state),
-  );
+  return (project?.items || []).filter((item) => item.pending);
 }
 
 function renderStudioSteps(project) {

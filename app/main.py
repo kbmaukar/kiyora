@@ -5159,6 +5159,7 @@ def _studio_item_view(item: dict) -> dict:
         (job["id"] for job in jobs if job.get("status") in {"queued", "running"}),
         None,
     )
+    view["pending"] = studio.item_pending(item, jobs)
     return view
 
 
@@ -5633,7 +5634,7 @@ async def studio_export(project_id: str, payload: dict | None = None):
 @app.post("/api/studio/projects/{project_id}/batch")
 async def studio_batch_items(project_id: str, payload: dict):
     """Turn a list of prompts into board items, optionally generating each."""
-    project = _require_studio_project(project_id)
+    _require_studio_project(project_id)
     raw = payload.get("prompts")
     if isinstance(raw, str):
         lines = raw.splitlines()
@@ -5655,22 +5656,7 @@ async def studio_batch_items(project_id: str, payload: dict):
         items = studio.add_items(project_id, specs)
     except studio.StudioError as exc:
         raise HTTPException(400, str(exc)) from exc
-    jobs: list[dict] = []
-    if payload.get("generate"):
-        profile = payload.get("profile")
-        if profile is not None and not isinstance(profile, str):
-            raise HTTPException(400, "profile must be a string")
-        project = db.get_project(project_id) or project
-        try:
-            for item in items:
-                jobs.append(await _studio_job(
-                    project, item, {"profile": profile, "params": params}, produce=True,
-                ))
-        except HTTPException as exc:
-            raise HTTPException(
-                exc.status_code,
-                f"{exc.detail} ({len(items)} items stay on the board)",
-            ) from exc
+    jobs = await _studio_run_items(project_id, items, payload) if payload.get("generate") else []
     event("studio_batch", project=project_id, items=len(items), jobs=len(jobs))
     return {
         "items": [_studio_item_view(item) for item in items],
@@ -5680,19 +5666,13 @@ async def studio_batch_items(project_id: str, payload: dict):
 
 
 def _studio_pending_items(project_id: str) -> list[dict]:
-    pending = []
-    for item in db.list_project_items(project_id):
-        jobs = [job for job in db.jobs_for_item(item["id"], limit=5) if _job_allowed(job)]
-        if item.get("chosen_job_id") or any(
-            job.get("status") in {"queued", "running"} for job in jobs
-        ):
-            continue
-        if not jobs or jobs[0].get("status") in {"failed", "cancelled", "interrupted"}:
-            pending.append(item)
-    return pending
+    return [
+        item for item in db.list_project_items(project_id) if _studio_item_view(item)["pending"]
+    ]
 
 
 async def _studio_run_items(project_id: str, items: list[dict], payload: dict) -> list[dict]:
+    """Queue one take per item: the single enqueue path behind batch, batch edit and run pending."""
     profile = payload.get("profile")
     if profile is not None and not isinstance(profile, str):
         raise HTTPException(400, "profile must be a string")
@@ -5707,7 +5687,7 @@ async def _studio_run_items(project_id: str, items: list[dict], payload: dict) -
     except HTTPException as exc:
         raise HTTPException(
             exc.status_code,
-            f"{exc.detail} ({len(jobs)} of {len(items)} queued)",
+            f"{exc.detail} ({len(jobs)} of {len(items)} queued; the items stay on the board)",
         ) from exc
     return jobs
 

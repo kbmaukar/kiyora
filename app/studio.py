@@ -65,6 +65,8 @@ LEGACY_TEMPLATE_IDS = {
     "motion_cycle": "clip_series",
 }
 
+ACTIVE_STATUSES = frozenset({"queued", "running"})
+
 
 class StudioError(ValueError):
     """A studio request that cannot be honoured."""
@@ -594,6 +596,18 @@ def resolve_generation(
         "reference_ids": refs,
         "seed_mode": seed_mode,
     }
+
+
+def item_pending(item: dict[str, Any], jobs: list[dict[str, Any]]) -> bool:
+    """Whether a board item still needs a take.
+
+    `jobs` is the item's visible takes, newest first. An item waits when nothing is
+    accepted, nothing is queued or running, and it has no take or its latest failed.
+    This is the one decision behind Run pending and the board's pending count.
+    """
+    if item.get("chosen_job_id") or any(j.get("status") in ACTIVE_STATUSES for j in jobs):
+        return False
+    return not jobs or jobs[0].get("status") in {"failed", "cancelled", "interrupted"}
 
 
 def stitch_job_ids(project_id: str) -> list[str]:
