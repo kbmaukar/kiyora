@@ -33,6 +33,27 @@ async function act(payload: Record<string, unknown>): Promise<string> {
   }
 }
 
+type AgentToolSpec = {
+  name: string
+  description: string
+  input_schema: Record<string, unknown>
+}
+
+// Studio and generation tools are defined once in Kiyora (app/agent_tools.py,
+// shared with `kiyora mcp`); the server lists them for this turn's token.
+async function agentTools(): Promise<AgentToolSpec[]> {
+  try {
+    const response = await fetch(`${actionUrl()}/tools`, {
+      headers: { "x-kiyora-chat-token": actionToken() },
+    })
+    if (!response.ok) return []
+    const body = (await response.json()) as { tools?: AgentToolSpec[] }
+    return body.tools ?? []
+  } catch {
+    return []
+  }
+}
+
 const serviceSchema = {
   type: "object",
   properties: {
@@ -53,7 +74,20 @@ export default Plugin.define({
       // would only return an authentication error.
       return
     }
+    const studioTools = await agentTools()
     await ctx.tool.transform((editor) => {
+      for (const spec of studioTools) {
+        editor.add({
+          name: spec.name,
+          description: spec.description,
+          input: spec.input_schema,
+          options: { codemode: false },
+          execute: async (input: Record<string, unknown>) => ({
+            content: await act({ op: spec.name, args: input }),
+          }),
+        })
+      }
+
       editor.add({
         name: "kiyora_status",
         description:

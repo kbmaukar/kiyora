@@ -35,7 +35,8 @@ fast index.
 | `app/sandbox.py` | bubblewrap mount policy: staged Guide runtime, read-only Admin, workspace clones |
 | `app/actions.py` | per-turn tokens for Lumi's typed stack tools |
 | `app/kira_cli.py` | `kiyora kira list` / `kiyora kira land` workspace landing |
-| `app/mcp_server.py` | `kiyora mcp`: MCP server for external agents; thin client of the HTTP API, see `docs/mcp.md` |
+| `app/agent_tools.py` | Agent tool definitions (generation, Studio), shared by `kiyora mcp` and Kira |
+| `app/mcp_server.py` | `kiyora mcp`: MCP server for external agents, see `docs/mcp.md` |
 | `app/paid.py` | paid GPU budget ledger and NSFW gate |
 | `app/studio.py` | Studio projects, items, cast, templates, anchor resolution |
 | `app/studio_transfer.py` | Cross-project cast/pin/look import and zip bundles |
@@ -85,7 +86,7 @@ fast index.
   interrupts active jobs).
 - Lumi: `GET /api/chat/status` (includes `sandbox` and job suggestions),
   `GET /api/chat/suggestions`, `POST /api/chat` (accepts
-  `admin` and `workspace`), `POST /api/chat/action` (typed stack tools; token
+  `admin` and `workspace`), `POST /api/chat/action` (typed stack and Studio tools; `GET /api/chat/action/tools`; token
   in `X-Kiyora-Chat-Token`), `POST /api/chat/mode`, `GET /api/chat/models`,
   `POST /api/chat/cancel`.
 
@@ -274,4 +275,5 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
 - Lumi's stack actions are typed tools (`kiyora_status`, `kiyora_doctor`,
   operator-safe `kiyora_logs`, `kiyora_start`, `kiyora_free`, `kiyora_retry`); raw
   service logs remain available only through the host CLI, and `stop`/`restart` stay
-  in Settings → Services.
+  in Settings → Services. Studio/generation tools live in `app/agent_tools.py` (shared
+  with `kiyora mcp`) and are listed per turn by `GET /api/chat/action/tools`.

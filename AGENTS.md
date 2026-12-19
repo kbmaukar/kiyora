@@ -79,6 +79,7 @@ app/
   sysmon.py           nvidia-smi + /proc/meminfo snapshot for the UI
   actions.py          per-turn tokens for Kira's typed stack tools
   kira_cli.py         `kiyora kira list|land` workspace landing
+  agent_tools.py      agent tools (generation, Studio) shared by MCP and Kira
   mcp_server.py       `kiyora mcp`: MCP adapter over the HTTP API (docs/mcp.md)
   chat.py             in-app assistant (OpenCode wrapper, guide/admin modes)
   paid.py             paid GPU budget ledger and NSFW gate
@@ -191,7 +192,7 @@ Key API routes: `GET /api/health`, `GET /api/profiles`, `POST /api/jobs`,
 `POST /api/studio/import-sessions`,
 `GET /studio-samples/<path>` (template preview media),
 `POST /api/chat` (assistant stream),
-`POST /api/chat/action` (typed stack actions),
+`POST /api/chat/action` (typed stack and Studio actions), `GET /api/chat/action/tools`,
 `GET /api/paid` (pool/spend/paid backends), `GET /api/backends/{id}/probe`
 (one backend's ComfyUI health), `GET /api/system` (GPU/RAM),
 `GET /api/docs` (README + paths), `GET /outputs` (browser gallery of results),
@@ -358,6 +359,15 @@ environment, so Kira repairs services itself without a shell. `stop` and
 `restart` stay in Settings → Services because they kill in-flight work.
 `stack.start()` runs `ensure-models.sh` when the model disk is missing, so a
 detached VHDX is re-attached before the health check.
+
+The plugin also registers the Studio/generation tools, fetched per turn from
+`GET /api/chat/action/tools` (token-gated). They are defined once in
+`app/agent_tools.py`, shared with `kiyora mcp`, and run as `POST /api/chat/action`
+with `{op: "kiyora_<tool>", args: {...}}`, in-process over `httpx.ASGITransport`
+so they hit the same public API. Kira's limits (`actions.KIRA_TOOL_SETTINGS`): no
+paid profiles, queue cap 8, waits capped at 120 s, `source="kira"`. Guide and Admin
+both get them; delete, settings, uploads and stack stop/restart are not tools. When
+adding a tool, add its name to `kira-guide.md` permissions (a test enforces it).
 
 `kiyora ask` uses the same Guide agent and is therefore UI-only; `kiyora ask --admin`
 is the terminal path that can read the repo.

@@ -1091,6 +1091,15 @@ network: Kira can still reach Kiyora's own API and ComfyUI on localhost.
 ComfyUI, waits for the health probe and returns the new dot state. `stop` and
 `restart` remain in **Settings → Services** because they kill in-flight work.
 
+Kira can also work the Studio and queue jobs when you ask: list profiles and
+jobs, generate, revise, and run draft → lock → produce (`kiyora_generate`,
+`kiyora_studio_draft`, `kiyora_studio_lock`, `kiyora_studio_generate_item`,
+`kiyora_studio_accept` and the read tools). They are the same tool definitions
+that `kiyora mcp` serves to external agents ([docs/mcp.md](docs/mcp.md)), run
+through Kiyora's own API with Kira's per-turn token, in Guide and Admin alike.
+Paid profiles are refused (start those in the UI), the queue is capped at 8
+jobs, and deleting, settings and uploads are not tools.
+
 The terminal `kiyora ask` uses the same `kira-guide` agent, so it follows Guide's
 UI-only scope; use `kiyora ask --admin` when you want it to read the repository.
 

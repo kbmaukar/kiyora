@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import os
@@ -40,9 +41,11 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import TypeAdapter, ValidationError, validate_call
 
 from . import (
     actions,
+    agent_tools,
     archive,
     chat,
     config,
@@ -1317,7 +1320,9 @@ async def request_middleware(request: Request, call_next):
     if (
         config.UI_TOKEN
         and request.url.path.startswith(("/api/", "/media/"))
-        and request.url.path not in {"/api/health", "/api/chat/action"}
+        and request.url.path not in {
+            "/api/health", "/api/chat/action", "/api/chat/action/tools",
+        }
         and not _api_token_ok(request)
     ):
         return JSONResponse({"detail": "Unauthorized"}, status_code=401)
@@ -2537,6 +2542,43 @@ async def chat_cancel(data: ChatCancelRequest):
     return {"cancelled": True, "request_id": data.request_id}
 
 
+async def _run_agent_tool(name: str, args: dict) -> dict:
+    """Run one of Kira's Studio/generation tools through the app's own public API."""
+    settings = dataclasses.replace(actions.KIRA_TOOL_SETTINGS, token=config.UI_TOKEN)
+    headers = {"X-API-Token": settings.token} if settings.token else {}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=settings.url,
+        headers=headers,
+        timeout=httpx.Timeout(30.0),
+    ) as http:
+        api = agent_tools.AgentAPI(settings, http)
+        tool = next(t for t in agent_tools.build_tools(api, settings) if t.name == name)
+        try:
+            return await validate_call(tool.func)(**args)
+        except ValidationError as exc:
+            raise HTTPException(422, f"invalid arguments for {name}: {exc.errors()[0]['msg']}") from exc
+        except agent_tools.AgentToolError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/chat/action/tools")
+async def chat_action_tools(x_kiyora_chat_token: str | None = Header(None)):
+    """The Studio/generation tools Kira's plugin registers for this turn."""
+    if actions.resolve(x_kiyora_chat_token or "") is None:
+        raise HTTPException(401, "unknown or expired assistant action token")
+    settings = actions.KIRA_TOOL_SETTINGS
+    return {"tools": [
+        {
+            "name": tool.name,
+            "description": tool.description,
+            "input_schema": TypeAdapter(tool.func).json_schema(),
+        }
+        for tool in agent_tools.build_tools(None, settings)
+        if tool.kira
+    ]}
+
+
 @app.post("/api/chat/action")
 async def chat_action(
     data: ChatActionRequest,
@@ -2555,7 +2597,9 @@ async def chat_action(
 
     op = data.op
     try:
-        if op == "status":
+        if op in actions.AGENT_OPS:
+            body = await _run_agent_tool(op, data.args)
+        elif op == "status":
             body = await stack_manager.all_status()
         elif op == "doctor":
             body = await _diagnostics(await stack_manager.all_status())
@@ -2603,6 +2647,7 @@ async def chat_action(
         op=op,
         service=data.service,
         job=data.job_id,
+        args=sorted(data.args),
         mode=context.mode,
         request=context.request_id,
     )

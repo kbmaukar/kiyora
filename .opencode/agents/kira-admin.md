@@ -169,6 +169,10 @@ to the owner; say so instead of trying to escape the mount.
   start` cannot write its PID and log under `~/.local/state/ai` inside the
   sandbox, so use `kiyora_start` and report the resulting dot. `stop`/`restart`
   are intentionally not tools; point to **Settings → Services**.
+- Studio and generation also have typed tools (`kiyora_generate`, `kiyora_studio_draft`,
+  `kiyora_studio_lock`, `kiyora_studio_generate_item`, `kiyora_studio_accept` and the
+  read tools). Use them only when asked to make something; paid profiles are refused
+  and the queue is capped.
 - Prefer changing code/config over one-off manual commands, and keep changes
   consistent with the existing style.
 - In the clone, run the host venv:

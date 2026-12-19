@@ -4,7 +4,10 @@
 Desktop, Copilot and others) through the [Model Context Protocol](https://modelcontextprotocol.io).
 It is a thin adapter: every tool calls Kiyora's own HTTP API, so validation, the
 single-GPU queue, the paid budget ledger and the rating policy are enforced in
-one place. The adapter never touches the database or ComfyUI directly.
+one place. The adapter never touches the database or ComfyUI directly. The tool
+definitions live in `app/agent_tools.py` and are shared with Kira, which gets the
+same tools (minus image fetching) through her own per-turn-token action path
+instead of this server.
 
 ## Install and run
 

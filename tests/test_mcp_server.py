@@ -10,7 +10,7 @@ pytest.importorskip("mcp")
 
 from mcp import Client
 
-from app import mcp_server
+from app import agent_tools, mcp_server
 
 PROFILES = [
     {
@@ -179,7 +179,7 @@ async def test_generate_refuses_when_the_queue_is_full():
 
 
 async def test_generate_can_wait_for_the_result(monkeypatch):
-    monkeypatch.setattr(mcp_server, "POLL_S", 0.01)
+    monkeypatch.setattr(agent_tools, "POLL_S", 0.01)
     fake = FakeKiyora()
     result = await _call(_server(fake), "kiyora_generate", {
         "profile": "sdxl_fast", "prompt": "a teapot", "wait_seconds": 5,

@@ -188,3 +188,84 @@ def test_every_mode_can_use_the_safe_ops(mode):
     for op in ("status", "doctor", "logs", "start", "free", "retry"):
         assert actions.allows(context, op)
     actions.revoke(token)
+
+
+def _act(client, token: str, op: str, **args):
+    return client.post(
+        "/api/chat/action",
+        json={"op": op, "args": args},
+        headers={"X-Kiyora-Chat-Token": token},
+    )
+
+
+def test_studio_tools_are_allowed_in_both_modes_and_nothing_destructive():
+    for mode in ("guide", "admin"):
+        token = _token(mode=mode, admin=mode == "admin")
+        context = actions.resolve(token)
+        assert actions.allows(context, "kiyora_generate")
+        assert actions.allows(context, "kiyora_studio_draft")
+        assert not actions.allows(context, "kiyora_delete_job")
+        assert not actions.allows(context, "kiyora_status")
+        actions.revoke(token)
+    assert not [op for op in actions.AGENT_OPS if "delete" in op or "stop" in op]
+
+
+def test_studio_tool_list_needs_a_token_and_matches_the_ops(temp_db_for_api):
+    import app.main as main
+
+    token = _token()
+    with TestClient(main.app) as client:
+        assert client.get("/api/chat/action/tools").status_code == 401
+        listed = client.get(
+            "/api/chat/action/tools", headers={"X-Kiyora-Chat-Token": token},
+        ).json()["tools"]
+    assert {tool["name"] for tool in listed} == set(actions.AGENT_OPS)
+    generate = next(tool for tool in listed if tool["name"] == "kiyora_generate")
+    assert generate["input_schema"]["required"] == ["profile", "prompt"]
+    assert generate["description"]
+    actions.revoke(token)
+
+
+def test_studio_tools_work_through_the_public_api(temp_db_for_api):
+    import app.main as main
+
+    token = _token()
+    with TestClient(main.app) as client:
+        created = _act(
+            client, token, "kiyora_studio_create_project",
+            name="Agent board", template="storyboard",
+        )
+        assert created.status_code == 200, created.text
+        project = created.json()
+        assert [item["label"] for item in project["items"]][:2] == ["Establishing", "Medium"]
+
+        fetched = _act(client, token, "kiyora_studio_get_project", project_id=project["id"])
+        assert fetched.json()["stage"] == "draft"
+        listed = _act(client, token, "kiyora_studio_list_projects").json()
+        assert [p["name"] for p in listed["projects"]] == ["Agent board"]
+    actions.revoke(token)
+
+
+def test_studio_tools_refuse_paid_profiles_and_bad_arguments(temp_db_for_api):
+    import app.main as main
+
+    token = _token()
+    with TestClient(main.app) as client:
+        paid = _act(client, token, "kiyora_generate", profile="qwen_image_paid", prompt="x")
+        missing = _act(client, token, "kiyora_generate", profile="sdxl_fast")
+        extra = _act(client, token, "kiyora_get_job", job_id="x", force=True)
+    assert paid.status_code == 409 and "paid backend" in paid.text
+    assert missing.status_code == 422
+    assert extra.status_code == 422
+    actions.revoke(token)
+
+
+def test_guide_permissions_and_plugin_cover_every_studio_tool():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    guide = (root / ".opencode/agents/kira-guide.md").read_text()
+    plugin = (root / ".opencode/plugins/kiyora/index.ts").read_text()
+    for op in actions.AGENT_OPS:
+        assert f"- action: {op}\n" in guide, op
+    assert "/tools" in plugin and "spec.input_schema" in plugin
