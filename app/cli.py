@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib.util
 import json
 import os
 import shlex
@@ -895,6 +896,16 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    if importlib.util.find_spec("mcp") is None:
+        raise CLIError("The MCP server needs the extra: pip install 'kiyora[mcp]'")
+    from . import mcp_server
+
+    # stdout carries the protocol on stdio, so only errors may be printed.
+    mcp_server.run(args.transport, host=args.host, port=args.port)
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kiyora",
@@ -989,6 +1000,14 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--admin", action="store_true")
     ask.add_argument("question", nargs="+")
     ask.set_defaults(handler=_cmd_ask)
+
+    mcp = subcommands.add_parser(
+        "mcp", help="serve Kiyora to external agents over the Model Context Protocol",
+    )
+    mcp.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+    mcp.add_argument("--host", default="127.0.0.1", help="streamable-http bind (loopback only)")
+    mcp.add_argument("--port", type=int, default=7861, help="streamable-http port")
+    mcp.set_defaults(handler=_cmd_mcp)
     return parser
 
 

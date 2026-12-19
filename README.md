@@ -42,6 +42,7 @@ video, pick a profile, and get results — no node graphs.
 - [Post-processing](#post-processing)
 - [Recipes and Studio](#recipes-and-studio)
 - [Assistant](#assistant)
+- [Agents (MCP)](#agents-mcp)
 - [Webhooks](#webhooks-for-remote-clients)
 - [Notifications](#notifications)
 - [Sending media in](#sending-media-in)
@@ -140,6 +141,7 @@ One portable command, `kiyora`.
 | `kiyora models …` | List fit choices and run install, verify or repair operations to a terminal result |
 | `kiyora free [--llm]` | Ask ComfyUI to unload cached models; `--llm` stops an owned LLM process too |
 | `kiyora ask [--admin] "…"` | Kira from the terminal |
+| `kiyora mcp [--transport stdio\|streamable-http]` | Serve Kiyora to external agents over MCP (needs `kiyora[mcp]`); see [docs/mcp.md](docs/mcp.md) |
 
 Bare `kiyora` prints help. Setup uses the same server-side fit and SFW policy
 checks as the Model Manager; `--override-exceeds-specs` requires an explicit
@@ -1202,6 +1204,18 @@ The assistant reads the effective `settings.nsfw_enabled` value from the live
 UI state. With it off, it keeps answers non-explicit. With an explicit advanced
 opt-in, lawful adult content is allowed; it still refuses sexual content
 involving minors, non-consensual imagery and illegal content.
+
+---
+
+## Agents (MCP)
+
+`kiyora mcp` lets external agents (VS Code, Claude Desktop, Copilot and others)
+drive a running Kiyora through the Model Context Protocol: list profiles,
+generate and revise, and run the Studio draft → lock → produce flow. It is a
+thin adapter over the HTTP API, so the queue, paid budget and rating policy
+still apply. Paid profiles are off for agents unless `KIYORA_MCP_ALLOW_PAID=1`,
+the queue is capped for agents, and delete, stop, restart and settings are not
+exposed. Setup, tools and the safety model are in [docs/mcp.md](docs/mcp.md).
 
 ---
 

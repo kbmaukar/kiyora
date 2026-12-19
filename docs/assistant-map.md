@@ -35,6 +35,7 @@ fast index.
 | `app/sandbox.py` | bubblewrap mount policy: staged Guide runtime, read-only Admin, workspace clones |
 | `app/actions.py` | per-turn tokens for Lumi's typed stack tools |
 | `app/kira_cli.py` | `loom kira list` / `loom kira land` workspace landing |
+| `app/mcp_server.py` | `kiyora mcp`: MCP server for external agents; thin client of the HTTP API, see `docs/mcp.md` |
 | `app/paid.py` | paid GPU budget ledger and NSFW gate |
 | `app/studio.py` | Studio projects, items, cast, templates, anchor resolution |
 | `app/studio_transfer.py` | Cross-project cast/pin/look import and zip bundles |

@@ -30,6 +30,7 @@ def test_cli_exposes_portable_and_setup_commands():
         "doctor",
         "free",
         "logs",
+        "mcp",
         "models",
         "restart",
         "setup",

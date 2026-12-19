@@ -29,6 +29,7 @@ loom llm              # start the local standard Qwen3-8B prompt enhancer
 loom doctor           # GPU, RAM, mount, model and service checks
 loom logs [ui|comfy|llm]  # follow a log (default: the Loom app log)
 kiyora ask [--admin] "…"  # assistant from the terminal
+kiyora mcp            # MCP server for external agents (kiyora[mcp] extra)
 loom lora ...         # search/add/add-local/verify/remove/convert LoRAs
 loom kira list        # list Kira workspace clones and branches
 loom kira land <ref>  # fetch a Kira branch into the repo and show the diff
@@ -78,6 +79,7 @@ app/
   sysmon.py           nvidia-smi + /proc/meminfo snapshot for the UI
   actions.py          per-turn tokens for Kira's typed stack tools
   kira_cli.py         `loom kira list|land` workspace landing
+  mcp_server.py       `kiyora mcp`: MCP adapter over the HTTP API (docs/mcp.md)
   chat.py             in-app assistant (OpenCode wrapper, guide/admin modes)
   paid.py             paid GPU budget ledger and NSFW gate
   config.py           env-driven paths and settings
