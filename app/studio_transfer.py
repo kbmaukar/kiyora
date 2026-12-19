@@ -211,7 +211,10 @@ def _manifest(bundle: zipfile.ZipFile) -> dict[str, Any]:
         raise TransferError("Bundle manifest is not valid JSON") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != BUNDLE_FORMAT:
         raise TransferError("That file is not a Kiyora asset bundle")
-    if int(manifest.get("version") or 0) > BUNDLE_VERSION:
+    version = manifest.get("version")
+    if type(version) is not int or version < 1:
+        raise TransferError("Bundle manifest is malformed")
+    if version > BUNDLE_VERSION:
         raise TransferError("Bundle was made by a newer Kiyora")
     return manifest
 

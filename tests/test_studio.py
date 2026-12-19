@@ -1955,8 +1955,8 @@ def test_bundle_round_trips_assets_into_another_project(temp_db_for_api):
         assert bad.status_code == 400
 
 
-@pytest.mark.parametrize("late_failure", ["missing_file", "commit_error"])
-def test_bundle_import_is_all_or_nothing(temp_db_for_api, monkeypatch, late_failure):
+@pytest.mark.parametrize("late_failure", ["missing_file", "sqlite_error"])
+def test_bundle_import_is_all_or_nothing(temp_db_for_api, late_failure):
     import io
     import json
     import zipfile
@@ -1978,15 +1978,18 @@ def test_bundle_import_is_all_or_nothing(temp_db_for_api, monkeypatch, late_fail
     with zipfile.ZipFile(buffer, "w") as bundle:
         bundle.writestr("manifest.json", json.dumps(manifest))
         bundle.writestr("media/000_a.png", b"\x89PNG\r\n" + b"a")
-        if late_failure == "commit_error":
+        if late_failure == "sqlite_error":
             bundle.writestr("media/001_b.png", b"\x89PNG\r\n" + b"b")
 
-    def boom(*args, **kwargs):
-        raise sqlite3.OperationalError("disk I/O error")
-
-    if late_failure == "commit_error":
-        monkeypatch.setattr(db, "import_project_bundle", boom)
-    expected = studio_transfer.TransferError if late_failure == "missing_file" else sqlite3.OperationalError
+    expected = studio_transfer.TransferError
+    if late_failure == "sqlite_error":
+        # A real failure after the uploads and cast rows are inserted.
+        with db.connect() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_settings BEFORE UPDATE ON projects "
+                "BEGIN SELECT RAISE(ABORT, 'settings write failed'); END"
+            )
+        expected = sqlite3.DatabaseError
     with pytest.raises(expected):
         studio_transfer.read_bundle(project["id"], buffer.getvalue(), look=True)
 
@@ -1994,6 +1997,41 @@ def test_bundle_import_is_all_or_nothing(temp_db_for_api, monkeypatch, late_fail
     assert db.list_project_assets("target") == []
     assert db.list_uploads() == []
     assert list(config.INPUT_DIR.iterdir()) == []
+
+
+def test_bundle_import_holds_the_write_lock_while_merging_settings(temp_db_for_api):
+    db.create_project({"id": "target", "name": "Target", "settings": {"prompt_suffix": "old"}})
+    seen = {}
+
+    def merge(settings):
+        # A concurrent settings save must wait for the import, not be overwritten by it.
+        other = sqlite3.connect(config.DB_PATH, timeout=0)
+        try:
+            other.execute("UPDATE projects SET name = 'edited' WHERE id = 'target'")
+        except sqlite3.OperationalError as exc:
+            seen["blocked"] = str(exc)
+        finally:
+            other.close()
+        return settings
+
+    db.import_project_bundle("target", uploads=[], assets=[], merge_settings=merge)
+    assert "locked" in seen["blocked"]
+
+
+@pytest.mark.parametrize("version", [[], "1", True, 0, "x"])
+def test_bundle_manifest_version_must_be_a_positive_integer(temp_db_for_api, version):
+    import io
+    import json
+    import zipfile
+
+    db.create_project({"id": "target", "name": "Target"})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("manifest.json", json.dumps({
+            "format": "kiyora-studio-assets", "version": version,
+        }))
+    with pytest.raises(studio_transfer.TransferError):
+        studio_transfer.read_bundle("target", buffer.getvalue())
 
 
 def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_api):

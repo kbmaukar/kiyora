@@ -1178,6 +1178,9 @@ def import_project_bundle(
     now = now_iso()
     added = skipped = 0
     with connect() as conn:
+        # Take the write lock before reading settings so a concurrent edit cannot be
+        # overwritten by the merge below.
+        conn.execute("BEGIN IMMEDIATE")
         project = conn.execute("SELECT settings FROM projects WHERE id = ?", (project_id,)).fetchone()
         if project is None:
             raise LookupError(project_id)
