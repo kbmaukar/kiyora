@@ -10,6 +10,7 @@ import io
 import json
 import uuid
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,8 @@ MANIFEST = "manifest.json"
 MAX_ENTRIES = 400
 MAX_MANIFEST_BYTES = 1024 * 1024
 LOOK_KEYS = ("negative", "prompt_suffix", "presets", "params", "loras", "lora_mode")
+# Failures that mean the zip's own data is bad (zlib.error covers corrupt deflate streams).
+ARCHIVE_DATA_ERRORS = (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError)
 
 Allow = Callable[[dict[str, Any]], bool]
 
@@ -35,53 +38,38 @@ def _pins(project: dict[str, Any]) -> list[str]:
     return [str(pin) for pin in (settings.get("pins") or []) if str(pin).strip()]
 
 
-def _add_pins(project_id: str, uploads: list[str]) -> int:
-    project = db.get_project(project_id) or {}
-    settings = dict(project.get("settings") or {})
-    pins = _pins(project)
-    added = [upload for upload in uploads if upload not in pins]
-    if added:
-        settings["pins"] = [*pins, *added]
-        db.update_project(project_id, settings=settings)
-    return len(added)
-
-
-def _apply_look(project_id: str, look: dict[str, Any]) -> bool:
-    project = db.get_project(project_id) or {}
-    settings = dict(project.get("settings") or {})
-    changed = False
-    for key in LOOK_KEYS:
-        if key in look and look[key] not in (None, "", [], {}):
-            settings[key] = look[key]
-            changed = True
-    if changed:
-        db.update_project(project_id, settings=settings)
-    return changed
-
-
-def _existing_asset(project_id: str, name: str, role: str, upload_id: str | None) -> bool:
-    return any(
-        asset["name"] == name and asset["role"] == role and asset.get("upload_id") == upload_id
-        for asset in db.list_project_assets(project_id)
-    )
-
-
-def _new_asset(project_id: str, fields: dict[str, Any], upload_id: str | None) -> bool:
+def _asset_row(project_id: str, fields: dict[str, Any], upload_id: str | None) -> dict[str, Any] | None:
+    """A cast row for `project_id`, or None when the member has no name."""
     name = str(fields.get("name") or "").strip()[:60]
-    role = str(fields.get("role") or "character")
-    if not name or _existing_asset(project_id, name, role, upload_id):
-        return False
-    db.create_project_asset({
+    if not name:
+        return None
+    return {
         "id": uuid.uuid4().hex,
         "project_id": project_id,
         "name": name,
-        "role": role,
+        "role": str(fields.get("role") or "character"),
         "prompt": str(fields.get("prompt") or "")[:2000],
         "negative": str(fields.get("negative") or "")[:1000],
         "upload_id": upload_id,
-        "source_job_id": None,
-    })
-    return True
+    }
+
+
+def _settings_merger(
+    pin_ids: list[str], look_patch: dict[str, Any],
+) -> tuple[Callable[[dict[str, Any]], dict[str, Any]], list[str]]:
+    """A settings merge for `db.import_project_bundle` and the pins it actually added."""
+    added: list[str] = []
+
+    def merge(settings: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(settings)
+        known = _pins({"settings": merged})
+        added[:] = [pin for pin in dict.fromkeys(pin_ids) if pin not in known]
+        if added:
+            merged["pins"] = [*known, *added]
+        merged.update(look_patch)
+        return merged
+
+    return merge, added
 
 
 def look_of(project: dict[str, Any]) -> dict[str, Any]:
@@ -106,7 +94,8 @@ def copy_between(
     if not source or not target:
         raise TransferError("Project not found")
     wanted = set(asset_ids) if asset_ids is not None else None
-    counts = {"assets": 0, "pins": 0, "look": 0, "skipped": 0}
+    skipped = 0
+    rows = []
     for asset in db.list_project_assets(source_id):
         if wanted is not None and asset["id"] not in wanted:
             continue
@@ -114,23 +103,34 @@ def copy_between(
         if upload_id:
             upload = db.get_upload(upload_id)
             if not upload or not allow(upload):
-                counts["skipped"] += 1
+                skipped += 1
                 continue
-        if _new_asset(target_id, asset, upload_id):
-            counts["assets"] += 1
+        row = _asset_row(target_id, asset, upload_id)
+        if row is None:
+            skipped += 1
         else:
-            counts["skipped"] += 1
+            rows.append(row)
+    usable = []
     if pins:
-        usable = []
         for upload_id in _pins(source):
             upload = db.get_upload(upload_id)
             if upload and allow(upload):
                 usable.append(upload_id)
-        counts["pins"] = _add_pins(target_id, usable)
-    if look and _apply_look(target_id, look_of(source)):
-        counts["look"] = 1
-    db.touch_project(target_id)
-    return counts
+    look_patch = look_of(source) if look else {}
+    merge, added_pins = _settings_merger(usable, look_patch)
+    # Cast, pins and look land in one transaction: a failure leaves the target as it was.
+    try:
+        result = db.import_project_bundle(
+            target_id, uploads=[], assets=rows, merge_settings=merge,
+        )
+    except LookupError as exc:
+        raise TransferError("Project not found") from exc
+    return {
+        "assets": result["assets"],
+        "pins": len(added_pins),
+        "look": 1 if look_patch else 0,
+        "skipped": skipped + result["skipped"],
+    }
 
 
 def _arc_name(index: int, upload: dict[str, Any]) -> str:
@@ -188,12 +188,45 @@ def build_bundle(project_id: str, *, allow: Allow) -> bytes:
         "assets": assets,
         "pins": pins,
     }
+    manifest_json = json.dumps(manifest, indent=2)
+    _check_exportable(
+        [(arc, Path(upload["path"]).stat().st_size) for arc, upload in members],
+        len(manifest_json.encode()),
+    )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
-        bundle.writestr(MANIFEST, json.dumps(manifest, indent=2))
+        bundle.writestr(MANIFEST, manifest_json)
         for arc, upload in members:
-            bundle.write(upload["path"], arc)
+            # Images and video are already compressed; storing them keeps the size predictable.
+            bundle.write(upload["path"], arc, compress_type=zipfile.ZIP_STORED)
+    if buffer.tell() > max_bundle_bytes():
+        raise TransferError("These assets are too large to share as one bundle")
     return buffer.getvalue()
+
+
+def max_bundle_bytes() -> int:
+    """The largest bundle the import route accepts."""
+    return config.MAX_UPLOAD_BYTES * 4
+
+
+def _check_exportable(files: list[tuple[str, int]], manifest_bytes: int) -> None:
+    """Refuse to export what `read_bundle` or the import route would reject, before
+    reading or buffering any media."""
+    if len(files) + 1 > MAX_ENTRIES:
+        raise TransferError(
+            f"Too many files to bundle ({len(files)}); a bundle holds at most {MAX_ENTRIES - 1}"
+        )
+    if manifest_bytes > MAX_MANIFEST_BYTES:
+        raise TransferError("The cast descriptions are too large to bundle")
+    for arc, size in files:
+        if size > config.MAX_UPLOAD_BYTES:
+            raise TransferError(f"{arc} exceeds the upload size limit, so it could not be imported")
+    total = manifest_bytes + sum(size + 2 * len(arc) + 120 for arc, size in files)
+    if total > max_bundle_bytes():
+        raise TransferError(
+            f"These assets total {total // 1024} KiB; a bundle can hold at most "
+            f"{max_bundle_bytes() // 1024} KiB"
+        )
 
 
 def _manifest(bundle: zipfile.ZipFile) -> dict[str, Any]:
@@ -207,6 +240,8 @@ def _manifest(bundle: zipfile.ZipFile) -> dict[str, Any]:
         raise TransferError("Bundle manifest is too large")
     try:
         manifest = json.loads(bundle.read(info))
+    except ARCHIVE_DATA_ERRORS as exc:
+        raise TransferError("Bundle manifest is damaged") from exc
     except ValueError as exc:
         raise TransferError("Bundle manifest is not valid JSON") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != BUNDLE_FORMAT:
@@ -260,12 +295,17 @@ def _plan_upload(bundle: zipfile.ZipFile, arc: str, original_name: str) -> dict[
 def _stage_file(bundle: zipfile.ZipFile, arc: str, upload: dict[str, Any]) -> None:
     target = Path(upload["path"])
     written = 0
-    with bundle.open(arc) as source, target.open("wb") as handle:
-        while chunk := source.read(1024 * 1024):
-            written += len(chunk)
-            if written > config.MAX_UPLOAD_BYTES:
-                raise TransferError(f"{arc} exceeds the upload size limit")
-            handle.write(chunk)
+    try:
+        with bundle.open(arc) as source, target.open("wb") as handle:
+            while chunk := source.read(1024 * 1024):
+                written += len(chunk)
+                if written > config.MAX_UPLOAD_BYTES:
+                    raise TransferError(f"{arc} exceeds the upload size limit")
+                handle.write(chunk)
+    except ARCHIVE_DATA_ERRORS as exc:
+        # The archive itself is bad (CRC, truncated stream, unsupported or encrypted
+        # member); disk and database faults are not caught here and stay distinct.
+        raise TransferError(f"{arc} is damaged or cannot be read from the bundle") from exc
     upload["size"] = written
 
 
@@ -324,13 +364,7 @@ def read_bundle(project_id: str, data: bytes, *, look: bool = False) -> dict[str
             and bundled_look.get(key) not in (None, "", [], {})
         }
 
-        def merge(settings: dict[str, Any]) -> dict[str, Any]:
-            merged = dict(settings)
-            known = _pins({"settings": merged})
-            if pin_ids:
-                merged["pins"] = [*known, *(pin for pin in pin_ids if pin not in known)]
-            merged.update(look_patch)
-            return merged
+        merge, added_pins = _settings_merger(pin_ids, look_patch)
 
         written: list[Path] = []
         try:
@@ -348,7 +382,7 @@ def read_bundle(project_id: str, data: bytes, *, look: bool = False) -> dict[str
             raise
     return {
         "assets": result["assets"],
-        "pins": len(pin_ids),
+        "pins": len(added_pins),
         "look": 1 if look_patch else 0,
         "skipped": skipped + result["skipped"],
     }

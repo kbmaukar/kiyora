@@ -2134,6 +2134,90 @@ def test_bundle_import_holds_the_write_lock_while_merging_settings(temp_db_for_a
     assert "locked" in seen["blocked"]
 
 
+def test_in_app_import_is_all_or_nothing(temp_db_for_api):
+    db.create_project({"id": "source", "name": "Source", "settings": {
+        "pins": ["p"], "prompt_suffix": "grain",
+    }})
+    db.create_project({"id": "target", "name": "Target", "settings": {"prompt_suffix": "old"}})
+    for name in ("First", "Second"):
+        db.create_project_asset({
+            "id": f"a-{name}", "project_id": "source", "name": name, "role": "prop",
+        })
+    _file_upload("p", "p.png")
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_second BEFORE INSERT ON project_assets WHEN NEW.name = 'Second' "
+            "BEGIN SELECT RAISE(ABORT, 'insert failed'); END"
+        )
+    with pytest.raises(sqlite3.DatabaseError):
+        studio_transfer.copy_between(
+            "source", "target", look=True, allow=lambda upload: True,
+        )
+    assert db.list_project_assets("target") == []
+    assert db.get_project("target")["settings"] == {"prompt_suffix": "old"}
+
+
+def _sized_upload(upload_id: str, size: int) -> None:
+    path = config.INPUT_DIR / f"{upload_id}.png"
+    path.write_bytes(b"\x89PNG\r\n" + b"x" * (size - 6))
+    db.create_upload({
+        "id": upload_id, "original_name": path.name, "stored_name": path.name,
+        "path": str(path), "mime": "image/png", "size": size, "kind": "image",
+        "created_at": db.now_iso(),
+    })
+
+
+def test_export_refuses_what_import_would_reject_and_round_trips_at_the_boundary(
+    temp_db_for_api, monkeypatch,
+):
+    monkeypatch.setattr(config, "MAX_UPLOAD_BYTES", 8192)
+    db.create_project({"id": "source", "name": "Source"})
+    db.create_project({"id": "target", "name": "Target"})
+    allow = lambda upload: True  # noqa: E731
+    for index in range(6):
+        _sized_upload(f"pin{index}", 7000)
+    db.update_project("source", settings={"pins": [f"pin{index}" for index in range(3)]})
+    bundle = studio_transfer.build_bundle("source", allow=allow)
+    assert len(bundle) <= studio_transfer.max_bundle_bytes()
+    assert studio_transfer.read_bundle("target", bundle)["pins"] == 3
+
+    db.update_project("source", settings={"pins": [f"pin{index}" for index in range(6)]})
+    with pytest.raises(studio_transfer.TransferError, match="at most"):
+        studio_transfer.build_bundle("source", allow=allow)
+    _sized_upload("big", 9000)
+    db.update_project("source", settings={"pins": ["big"]})
+    with pytest.raises(studio_transfer.TransferError, match="upload size limit"):
+        studio_transfer.build_bundle("source", allow=allow)
+
+
+def test_a_damaged_media_member_is_a_client_error_and_leaves_nothing_behind(temp_db_for_api):
+    import io
+    import json
+    import zipfile
+
+    db.create_project({"id": "target", "name": "Target"})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("manifest.json", json.dumps({
+            "format": "kiyora-studio-assets", "version": 1,
+            "assets": [{"name": "Lamp", "file": "media/000_a.png", "original_name": "a.png"}],
+        }))
+        bundle.writestr("media/000_a.png", b"\x89PNG\r\n" + b"PAYLOAD" * 40)
+    damaged = bytearray(buffer.getvalue())
+    damaged[damaged.index(b"PAYLOAD")] ^= 0xFF
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/studio/projects/target/import-bundle",
+            files={"file": ("bundle.zip", bytes(damaged), "application/zip")},
+        )
+    assert response.status_code == 400 and "damaged" in response.text
+    assert db.list_project_assets("target") == [] and db.list_uploads() == []
+    assert list(config.INPUT_DIR.iterdir()) == []
+
+
 @pytest.mark.parametrize("version", [[], "1", True, 0, "x"])
 def test_bundle_manifest_version_must_be_a_positive_integer(temp_db_for_api, version):
     import io

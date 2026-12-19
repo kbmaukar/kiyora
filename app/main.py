@@ -5998,8 +5998,8 @@ async def studio_import_bundle(
     look: bool = Form(False),
 ):
     _require_studio_project(project_id)
-    data = await file.read(config.MAX_UPLOAD_BYTES * 4 + 1)
-    if len(data) > config.MAX_UPLOAD_BYTES * 4:
+    data = await file.read(studio_transfer.max_bundle_bytes() + 1)
+    if len(data) > studio_transfer.max_bundle_bytes():
         raise HTTPException(400, "Bundle is too large")
     try:
         counts = await asyncio.to_thread(
