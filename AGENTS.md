@@ -24,8 +24,8 @@ Read this file first, then only what the task needs.
 | Kira: agents, sandbox, tools, landing, context | [docs/kira.md](docs/kira.md) |
 | Config and paths | [docs/configuration.md](docs/configuration.md) |
 | MCP server | [docs/mcp.md](docs/mcp.md) |
-| Visual and verbal identity | [BRANDS.md](BRANDS.md) |
-| Tests and CI | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Visual and verbal identity | `BRANDS.md` (repo root, checkout only) |
+| Tests and CI | `CONTRIBUTING.md` (repo root, checkout only) |
 
 ## Everyday commands
 
@@ -60,14 +60,20 @@ under `KIYORA_MODELS_DIR`. Adding a profile needs only the two JSON files.
 - **One job at a time.** Restarting the app kills in-flight jobs and marks them
   `interrupted`.
 - **Local vs Paid:** a job's mode follows the backend it actually ran on, never the
-  header toggle. Spend needs confirmation. Agent tools are Local-only unless the
-  operator opts in; Kira never spends.
+  header toggle. Paid generation asks for confirmation unless the operator turns
+  `paid_confirm` off. External agent tools are Local-only unless the operator opts
+  in; Kira's typed tools cannot enqueue paid GPU jobs, and assistant model billing is
+  separate.
 - **Studio takes are jobs.** One helper builds every Studio job and calls
   `_make_job()`, so validation, LoRA and spend rules never fork.
 - **Content policy:** shipped workflows and samples are standard/SFW. Rated content
   comes only from an explicit overlay with an enabled advanced policy.
-- **Kira is sandboxed.** Guide sees only its staged runtime; Admin sees the repo
-  read-only; Workspace writes only its own clone. Secrets in `.env` are never revealed.
+- **Kira's filesystem isolation needs bubblewrap.** With bubblewrap available and
+  `KIYORA_CHAT_SANDBOX` at `auto` or `strict`, Guide sees only its staged runtime,
+  Admin reads the repo read-only and Workspace writes only its own clone. Without it
+  (`off`, or `auto` with no bubblewrap) no filesystem policy applies. The mask covers
+  credential directories only, not repo files such as `.env`. Details:
+  [docs/kira.md](docs/kira.md).
 - **Never put models on `/mnt/c` or `/mnt/e`** (9p reads are ~100× slower).
 - **Never commit `data/`.** It is runtime state.
 
@@ -76,6 +82,6 @@ under `KIYORA_MODELS_DIR`. Adding a profile needs only the two JSON files.
 - No frameworks or build step: keep the frontend vanilla JS/CSS.
 - Small modules, type hints, `from __future__ import annotations`, explicit errors,
   structured `event()` logging.
-- Tests should be proportionate to the change; see [CONTRIBUTING.md](CONTRIBUTING.md).
+- Tests should be proportionate to the change; see `CONTRIBUTING.md` (repo root).
 - When behaviour changes, update the matching doc. Keep this file short: put detail in
   `docs/` and link to it.

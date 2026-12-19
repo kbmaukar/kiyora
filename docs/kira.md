@@ -12,12 +12,18 @@ Kira wraps the local `opencode` CLI with two agents:
 - `kira-admin` — read-only repository inspection, or a writable clone in
   Workspace; selected only when the UI's Admin toggle is on. Defaults to
   `opencode-go/deepseek-v4.1-flash` (500k window, compacts at 400k, paid).
-- `kira-prompt` — tool-free prompt rewriter used by the **Kira** Enhance
-  engine; free Flash, one-shot, no chat state.
+- `kira-prompt` — tool-free prompt rewriter, used for Enhance when OpenCode is the
+  selected assistant provider; free Flash, one-shot, no chat state.
 
-**Modes and sandbox.** `app/sandbox.py` wraps every run in `bubblewrap` and
-adds `--standalone`, because the default CLI delegates tool execution to
-OpenCode's shared service, which would sit outside the namespace. Three layouts:
+Model billing for these agents is separate from GPU spend. Kira's typed tools
+cannot enqueue paid GPU jobs; paid generation stays a UI decision behind its
+confirmation (`paid_confirm`, on by default).
+
+**Modes and sandbox.** When bubblewrap is available and `KIYORA_CHAT_SANDBOX` is
+`auto` (default) or `strict`, `app/sandbox.py` wraps each run in `bubblewrap` and
+adds `--standalone`, because the default CLI delegates tool execution to OpenCode's
+shared service, which would sit outside the namespace. Three layouts apply under
+bubblewrap:
 
 - **Guide** (Admin off) runs from a staged runtime under
   `~/.local/share/kiyora/guide/<session>` containing only `kira-guide`, the
@@ -35,13 +41,20 @@ OpenCode's shared service, which would sit outside the namespace. Three layouts:
   uncommitted changes in the real tree are not visible.
 
 OpenCode's `worktree/`, `repos/`, `snapshot/` and `shell/` stores are masked in
-every mode; only the session database is writable. `~/.ssh`, `~/.aws`,
-`~/.gnupg`, `~/.docker`, `~/.kube`, `/.netrc` and `/mnt/c|d|e` are masked, and
-PID/IPC/UTS are unshared. `KIYORA_CHAT_SANDBOX` is `auto` (default), `strict`
-(refuse to run without bubblewrap) or `off`; `KIYORA_CHAT_GUIDE_DIR` moves the
-staged root. The namespace confines the filesystem, not the network: Kira can
-still call Kiyora's own HTTP API and ComfyUI on localhost, and the model API needs
-egress.
+every mode; only the session database is writable. Under bubblewrap, `~/.ssh`,
+`~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.docker`, `~/.kube`, `~/.netrc` and
+`/mnt/c|d|e` are masked, and PID/IPC/UTS are unshared. The mask covers credential
+directories only: Admin can still read repo files such as `.env`.
+`KIYORA_CHAT_SANDBOX` is `auto` (default), `strict` (refuse to run without
+bubblewrap) or `off`; `KIYORA_CHAT_GUIDE_DIR` moves the staged root. The namespace
+confines the filesystem, not the network: Kira can still call Kiyora's own HTTP API
+and ComfyUI on localhost, and the model API needs egress.
+
+**Without bubblewrap.** With `off`, or `auto` when bubblewrap is missing, no
+filesystem policy applies. Guide runs from its staged directory, which is a working
+directory rather than a boundary. Admin runs with the Kiyora process's own
+permissions, and its tool calls are auto-approved (`--auto`). `strict` refuses to
+run in this state.
 
 **Actions.** `.opencode/plugins/kiyora` registers typed tools: `kiyora_status`,
 `kiyora_doctor`, `kiyora_logs`, `kiyora_start`, `kiyora_free`, `kiyora_retry`. They call
@@ -86,10 +99,12 @@ plus a bounded summary of recent projects (stage, anchor, board counts, cast);
 has a curated model selector (free or paid Flash), validated server-side by
 `GET /api/chat/models`.
 
-**Enhance prompt** has its own engine setting (`prompt_enhance_engine`):
-`qwen3` (the local 8B rewriter, default) or `kira` (the `kira-prompt` agent via
-`ChatManager.rewrite_prompt`, one-shot and ephemeral). Kira failure falls back
-to Qwen3.
+**Enhance prompt** uses the same assistant provider as Chat
+(`Settings → Assistant → Provider`): Qwen Local by default, or OpenCode or an
+OpenAI-compatible endpoint when selected. A provider failure returns an error and
+keeps the original prompt; there is no automatic fallback to another provider. The
+stored `prompt_enhance_engine` value is metadata only and does not choose a
+provider.
 
 Both agents receive live UI state from `data/chat/ui-state.json` (including
 `settings.nsfw_enabled`) and optional user-shared images: a screen capture, a

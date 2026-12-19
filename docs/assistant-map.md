@@ -79,7 +79,8 @@ and [kira.md](kira.md).
   `POST /api/studio/import-sessions`. `GET /studio-samples/<path>` exists only
   when optional runtime sample media is present. Legacy `GET /api/sessions` and
   `POST /api/sessions/{name}/stitch` still serve old tags.
-- Inputs/prompts: `POST /api/uploads`, `POST /api/prompt/enhance` (`qwen3` or `kira`),
+- Inputs/prompts: `POST /api/uploads`, `POST /api/prompt/enhance` (uses the shared
+  assistant provider; `engine` reports its provider id),
   `POST /api/intake`.
 - Stack: `GET /api/stack`, `POST /api/stack` (`start|stop|restart|free`).
 - App: `POST /api/restart` (restart Kiyora on the same port; `force` interrupts
@@ -257,8 +258,10 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
   and `POST /api/chat/action` in `app/main.py` (allowed ops and execution).
 - **Change landing:** `app/kira_cli.py` and the `kiyora kira` case in the
   user-level `kiyora` script.
-- **Change Enhance:** `prompt_enhance_engine` in Settings, `kira-prompt` agent,
-  `ChatManager.rewrite_prompt`, and `_enhance_with_qwen3` in `app/main.py`.
+- **Change Enhance:** the shared provider path (`_assistant_selection` and
+  `prompt_enhance` in `app/main.py`, `ProviderResolver` in
+  `app/assistant_providers.py`); the OpenCode rewrite uses `kira-prompt` through
+  `ChatManager.rewrite_prompt`. `prompt_enhance_engine` is stored metadata only.
 - **Change UI behaviour:** `static/app.js` (`bind()` wires handlers) and
   `static/app.css`; markup in `templates/index.html`.
 
@@ -268,11 +271,14 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
 - Restarting Kiyora kills in-flight jobs and marks them `interrupted`.
 - No build step and no frontend frameworks; keep JS/CSS vanilla.
 - `data/` is runtime state and is gitignored.
-- Secrets in `.env` are never revealed, even in Admin mode.
-- Assistant tool calls run under bubblewrap with `--standalone`. Guide sees
+- `.env` and other real-repo files are readable in Admin; the agent is told
+  not to print secrets, but that is an instruction, not enforcement.
+- Assistant tool calls run under bubblewrap with `--standalone` when bubblewrap is
+  available and `KIYORA_CHAT_SANDBOX` is `auto` or `strict`. Guide sees
   only its staged runtime and `data/chat/`; Admin sees the repo read-only;
-  Workspace writes only its clone. Clones and staged runtimes live outside the
-  repo. OpenCode's worktree/repo/snapshot/shell stores are masked.
+  Workspace writes only its clone. Without bubblewrap (`auto`) or with `off`, no
+  filesystem policy applies. Clones and staged runtimes live outside the
+  repo. OpenCode's worktree/repo/snapshot/shell stores are masked under bubblewrap.
 - Kira's stack actions are typed tools (`kiyora_status`, `kiyora_doctor`,
   operator-safe `kiyora_logs`, `kiyora_start`, `kiyora_free`, `kiyora_retry`); raw
   service logs remain available only through the host CLI, and `stop`/`restart` stay

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import subprocess
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -672,3 +674,24 @@ def test_package_config_does_not_force_include_studio_sample_media():
 
     assert '"studio/samples" =' not in pyproject
     assert '"/studio/samples"' not in pyproject
+
+
+def test_packaged_guide_links_only_point_at_shipped_files():
+    # AGENTS.md and the split docs ship in both distributions. A link to a file
+    # outside that set reads as dead in an installed copy.
+    repo = Path(__file__).resolve().parents[1]
+    build = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))[
+        "tool"
+    ]["hatch"]["build"]
+    sdist = {entry.lstrip("/") for entry in build["targets"]["sdist"]["include"]}
+    wheel = build["targets"]["wheel"]["force-include"]
+    guide = ["AGENTS.md", *sorted(p for p in sdist if p.startswith("docs/") and p.endswith(".md"))]
+    link = re.compile(r"\]\(([^)\s#]+)")
+
+    for doc in guide:
+        assert doc in wheel, f"{doc} is not force-included in the wheel"
+        for target in link.findall((repo / doc).read_text(encoding="utf-8")):
+            if target.startswith(("http://", "https://")):
+                continue
+            resolved = (Path(doc).parent / target).as_posix()
+            assert resolved in sdist, f"{doc} links to unpackaged {target}"

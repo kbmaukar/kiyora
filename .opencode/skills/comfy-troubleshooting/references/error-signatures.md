@@ -10,7 +10,7 @@ errors are in `data/logs/errors/`.
 - `Connection refused` to `:8188` — ComfyUI is down. Start it with `kiyora-wsl comfy`
   or the Services power toggle.
 - `Connection refused` to `:8080` — the prompt LLM is down. Start it with
-  `kiyora-wsl llm`; Enhance falls back or errors until it is up.
+  `kiyora-wsl llm`; Enhance errors until it is up.
 - `CUDA driver version is insufficient` — driver/CUDA mismatch. The FLUX 3
   INT8 attention patch exists for the 561.09/CUDA 12.6 driver; remove it after
   a CUDA 13+ upgrade.

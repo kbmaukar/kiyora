@@ -195,7 +195,7 @@ kiyora-wsl down                # refuses while a job is active unless --force
 - **Create / Studio** — the header toggle switches between the prompt panel and
   the project workspace. The scope switch next to it picks Local or Paid.
 - **Docs** — the README rendered in-app, plus a **Paths** tab with runtime folders and service endpoints.
-- **Settings** — the global power toggle, free-memory and restart-Kiyora actions, live GPU/RAM usage, enhance engine and studio notes, notifications, paid budget with backend health, recent ledger and confirm-to-spend (Paid scope), and the adult/NSFW policy.
+- **Settings** — the global power toggle, free-memory and restart-Kiyora actions, live GPU/RAM usage, the assistant provider and studio notes, notifications, paid budget with backend health, recent ledger and confirm-to-spend (Paid scope), and the adult/NSFW policy.
 
 **Create panel**
 
@@ -1176,13 +1176,14 @@ profile fields/defaults, LoRA catalogue and saved recipes. `Settings → Generat
 Studio notes` is a short preference list (styles, aspect, negatives, hardware
 limits) that Kira applies unless the current request overrides it.
 
-### Enhance prompt engine
+### Enhance prompt
 
-`Settings → Generation → Enhance prompt engine` chooses:
-
-- **Qwen3** — the local 8B rewriter; fast, offline, no session.
-- **Kira** — the assistant's `kira-prompt` agent; adds repo/style context and
-  takes longer. If it fails, Kiyora falls back to Qwen3.
+**Enhance** uses the assistant provider selected in `Settings → Assistant →
+Provider`, the same provider Chat uses. With no explicit choice that is **Qwen
+Local**, the local 8B rewriter: fast, offline, no session. Choosing **OpenCode**
+sends Enhance through Kira's `kira-prompt` agent instead. If the selected provider
+fails, Enhance shows the error and keeps your prompt; it never falls back to another
+provider.
 
 The **Describe as prompt** action on an image result attaches that result to
 Kira and asks for a reusable prompt.

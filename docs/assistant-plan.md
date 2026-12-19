@@ -287,7 +287,7 @@ the conversation continues without a provider “too long” error.
 
 ---
 
-## Phase 6 — skills, catalog and Enhance engine (implemented)
+## Phase 6 — skills, catalog and Enhance provider (implemented)
 
 - **Skills:** `prompt-craft`, `comfy-troubleshooting`, `model-selection` under
   `.opencode/skills/`; the guide allows all three.
@@ -297,9 +297,10 @@ the conversation continues without a provider “too long” error.
   notes.
 - **Studio notes:** `Settings → Content` stores up to 4k of stable preferences
   that Kira applies unless the request overrides them.
-- **Enhance engine:** `prompt_enhance_engine` selects `qwen3` (local, default) or
-  `kira` (`kira-prompt` agent via `ChatManager.rewrite_prompt`, ephemeral).
-  Kira failure falls back to Qwen3.
+- **Enhance:** uses the shared assistant provider (Settings → Assistant → Provider),
+  the same as Chat. The default is Qwen Local; a provider failure returns an error
+  and keeps the prompt, with no automatic fallback. `prompt_enhance_engine` is stored
+  metadata only.
 - **Describe as prompt:** an image result can be attached to Kira with one
   click for a reusable prompt.
 
