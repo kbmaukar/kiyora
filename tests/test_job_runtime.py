@@ -603,9 +603,12 @@ async def test_cancel_waits_for_blocked_backend_cancellation_before_reload(
     monkeypatch.setattr(worker, "_monitor", monitor)
     monkeypatch.setattr(client, "queue", blocked_queue)
     run = asyncio.create_task(worker._run(job))
-    await asyncio.sleep(0.01)
+    async with asyncio.timeout(10):
+        while not temp_db_for_api.get_job(job["id"]).get("comfy_prompt_id"):
+            await asyncio.sleep(0.005)
     cancel = asyncio.create_task(worker.cancel(job["id"]))
-    await queue_started.wait()
+    async with asyncio.timeout(10):
+        await queue_started.wait()
     await asyncio.sleep(0)
 
     assert temp_db_for_api.get_job(job["id"])["status"] == "cancelled"
