@@ -18,7 +18,7 @@ PORT_FILE="$STATE_DIR/loom.port"
 mkdir -p "$STATE_DIR"
 
 app_config_value() {
-  local python="$APP_DIR/.venv/bin/python"
+  local python="${KIYORA_PYTHON:-$APP_DIR/.venv/bin/python}"
   [ -x "$python" ] || {
     echo "Kiyora venv is missing: $python" >&2
     return 1

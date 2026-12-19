@@ -147,6 +147,7 @@ def test_launcher_ask_uses_bundled_kira_agents_and_stable_argv(
         "KIYORA_OPENCODE_BIN": str(home / "missing-opencode"),
         "KIYORA_TEST_ARGS": str(captured_args),
         "KIYORA_CONFIG": str(kiyora_config),
+        "KIYORA_PYTHON": sys.executable,
     }
     env.pop("KIYORA_OPENCODE_BIN", None)
     env.pop("KIYORA_OPENCODE_BIN", None)

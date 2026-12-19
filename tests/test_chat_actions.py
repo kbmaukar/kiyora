@@ -251,7 +251,7 @@ def test_studio_tools_refuse_paid_profiles_and_bad_arguments(temp_db_for_api):
 
     token = _token()
     with TestClient(main.app) as client:
-        paid = _act(client, token, "kiyora_generate", profile="qwen_image_paid", prompt="x")
+        paid = _act(client, token, "kiyora_generate", profile="wan_t2v_paid", prompt="x")
         missing = _act(client, token, "kiyora_generate", profile="sdxl_fast")
         extra = _act(client, token, "kiyora_get_job", job_id="x", force=True)
     assert paid.status_code == 409 and "paid backend" in paid.text
