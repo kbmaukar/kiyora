@@ -10,10 +10,22 @@ import pytest
 
 from app import config, kira_cli, lumi_cli, sandbox
 
+_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.test",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.test",
+}
+
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
+        ["git", *args],
+        cwd=cwd,
+        env=os.environ | _GIT_IDENTITY,
+        capture_output=True,
+        text=True,
+        check=True,
     )
 
 
