@@ -321,7 +321,7 @@ Kira wraps the local `opencode` CLI with two agents:
   `opencode/deepseek-v4.1-flash-free` (200k context, $0).
 - `kira-admin` — read-only repository inspection, or a writable clone in
   Workspace; selected only when the UI's Admin toggle is on. Defaults to
-  `opencode-go/deepseek-v4.1-flash` (625k window, compacts at 500k, paid).
+  `opencode-go/deepseek-v4.1-flash` (500k window, compacts at 400k, paid).
 - `kira-prompt` — tool-free prompt rewriter used by the **Lumi** Enhance
   engine; free Flash, one-shot, no chat state.
 
@@ -421,7 +421,7 @@ on load and keeps the address bar in sync.
 
 The drawer shows measured context usage and a **Compact** action. OpenCode's
 `compaction` config uses a 20% buffer, so it fires at 160k of the free 200k
-window and 500k of the paid 625k window (125k reserve for the prompt and the
+window and 400k of the paid 500k window (100k reserve for the prompt and the
 summary request). Kiyora's pre-flight queues a steered compaction at the same
 thresholds before sending, keeping the last 12k tokens. `GET /api/chat/context`
 reads usage and `POST /api/chat/compact` compacts now.

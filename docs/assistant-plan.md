@@ -39,16 +39,16 @@ Last updated: 2026-12-13
   shows nothing.
 - Model catalog (local): free `opencode/deepseek-v4.1-flash-free` — 200k context,
   text+image input, tools, $0 — and paid `opencode-go/deepseek-v4.1-flash` —
-  1M catalog window, capped to 625k in config. A paid `--model` is already
+  1M catalog window, capped to 500k in config. A paid `--model` is already
   passed per run.
 
 ## Locked decisions
 
-- **Compaction:** fire at **160k tokens (free)** and **500k (paid)**, with the
+- **Compaction:** fire at **160k tokens (free)** and **400k (paid)**, with the
   last **12k tokens** kept beside the summary. `.opencode/opencode.json` gives
-  the paid model a 625k window and sets `buffer: "20%"`, so OpenCode compacts
-  both tiers at 80% of their window (160k of 200k, 500k of 625k). Loom's
-  pre-flight enforces the same triggers, leaving 125k of paid reserve for the
+  the paid model a 500k window and sets `buffer: "20%"`, so OpenCode compacts
+  both tiers at 80% of their window (160k of 200k, 400k of 500k). Loom's
+  pre-flight enforces the same triggers, leaving 100k of paid reserve for the
   in-flight prompt and the summary request.
 - **Un-send = interrupt only.** No session revert, no context rewind. Stop the
   run, keep the partial reply marked as stopped, and free the assistant
@@ -218,12 +218,12 @@ OpenCode config lives in `.opencode/opencode.json`; the paid threshold lives
 in `COMPACT_AT` in `app/chat.py`.
 
 - Free (200k): compact at **160k**, leaving 40k of reserve.
-- Paid (625k): compact at **500k**, leaving 125k of reserve.
+- Paid (500k): compact at **400k**, leaving 100k of reserve.
 - Keep **12k** recent tokens beside the summary; background summaries on.
 
-`.opencode/opencode.json` gives the paid model a 625k window and sets
+`.opencode/opencode.json` gives the paid model a 500k window and sets
 `buffer: "20%"`, so one percentage produces both triggers. Loom's pre-flight
-repeats the same 500k threshold, so a paid prompt never waits for a larger
+repeats the same 400k threshold, so a paid prompt never waits for a larger
 default. The remaining reserve absorbs the in-flight prompt and the summary
 request.
 
@@ -247,7 +247,7 @@ context to drop.
 Before sending a message with an existing session:
 
 1. Read the last known usage (or the session usage endpoint).
-2. If free ≥ 160k or paid ≥ 500k and the session is idle, request compaction and
+2. If free ≥ 160k or paid ≥ 400k and the session is idle, request compaction and
    let the queued prompt run after it.
 3. The prompt still sends; OpenCode serialises compaction before pending work.
 

@@ -1043,7 +1043,7 @@ agents:
 | Mode | Agent | Default model | Access |
 |---|---|---|---|
 | **Guide** (default) | `kira-guide` | `opencode/deepseek-v4.1-flash-free` (200k, $0) | Live UI snapshot, catalogue and typed stack tools. No repository, no shell, no logs. Web fetch limited to an allowlist of documentation sites. |
-| **Admin** | `kira-admin` | `opencode-go/deepseek-v4.1-flash` (625k, paid) | Repository (including `.git`), `data/` and models read-only, plus shell for inspection. Every write fails with `EROFS`; it returns patches. |
+| **Admin** | `kira-admin` | `opencode-go/deepseek-v4.1-flash` (500k, paid) | Repository (including `.git`), `data/` and models read-only, plus shell for inspection. Every write fails with `EROFS`; it returns patches. |
 | **Admin + Workspace** | `kira-admin` | same | A throwaway clone per chat is the only writable tree. Edit, test and commit there; the real repo stays read-only. |
 
 The toggles are in the drawer header. Guide mode is **enforced by OpenCode
@@ -1138,11 +1138,11 @@ Reusable prompts, commands and snippets come back in fenced code blocks with a
 manual copy with stray spaces is unnecessary.
 
 The drawer shows Kira's name and measured context (`context 42k / 200k` free,
-`/ 625k` paid), which turns amber from 60% and red from 85%. Hovering (or
+`/ 500k` paid), which turns amber from 60% and red from 85%. Hovering (or
 keyboard-focusing) the context reveals **Compact**. OpenCode auto-compacts at
-160k on the free 200k window and 500k on the paid 625k window; Kiyora's pre-flight
+160k on the free 200k window and 400k on the paid 500k window; Kiyora's pre-flight
 queues a compaction at the same thresholds before the next prompt, keeping the
-last 12k tokens and 125k of paid reserve for the in-flight request and the
+last 12k tokens and 100k of paid reserve for the in-flight request and the
 summary.
 
 Suggested prompts are capped at three and scroll horizontally when they do not

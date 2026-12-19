@@ -53,20 +53,20 @@ CURATED_MODELS: tuple[dict, ...] = (
         "name": "DeepSeek V4.1 Flash",
         "provider": "opencode-go",
         "free": False,
-        "context": 625_000,
+        "context": 500_000,
         "image": True,
         "mode": "admin",
     },
 )
 _MODEL_IDS = {item["id"] for item in CURATED_MODELS}
 
-# .opencode/opencode.json gives the paid model a 625k window and both tiers a
-# 20% buffer, so OpenCode compacts at 160k of the free 200k window and 500k of
-# the paid 625k window. Kiyora's pre-flight enforces the same thresholds, keeping
+# .opencode/opencode.json gives the paid model a 500k window and both tiers a
+# 20% buffer, so OpenCode compacts at 160k of the free 200k window and 400k of
+# the paid 500k window. Kiyora's pre-flight enforces the same thresholds, keeping
 # the configured 12k recent tail.
 COMPACT_AT = {
     "opencode/deepseek-v4.1-flash-free": 160_000,
-    "opencode-go/deepseek-v4.1-flash": 500_000,
+    "opencode-go/deepseek-v4.1-flash": 400_000,
 }
 
 
