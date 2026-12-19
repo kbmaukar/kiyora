@@ -2,7 +2,7 @@
 
 Fast, in-process tests for the paths a break would hurt most: jobs, API, Studio,
 workflows, downloads, assistant tools. Subprocess-heavy launcher, setup and
-packaging suites stay in the extended run. Keep this tier under ~30 s.
+packaging suites stay in the Operations job. Keep this tier under ~30 s.
 """
 
 from __future__ import annotations

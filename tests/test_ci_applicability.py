@@ -1,40 +1,46 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import sys
 
 import pytest
 
 from app import config
 
-_spec = importlib.util.spec_from_file_location(
-    "ci_applicability", config.BASE_DIR / "scripts" / "ci_applicability.py"
-)
+SCRIPT = config.BASE_DIR / "scripts" / "ci_applicability.py"
+_spec = importlib.util.spec_from_file_location("ci_applicability", SCRIPT)
 ci = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ci)
 
 CRITICAL = frozenset({"test_api"})
 
 
-@pytest.mark.parametrize("path", [
-    "app/config.py",
-    "app/model_catalog.py",
-    "app/model_downloads.py",
-    "app/model_setup.py",
-    "app/a_new_module.py",
-    "studio/templates/series.json",
-    "static/app.js",
-    "static/studio.js",
-    "workflows/x/workflow.json",
-    "templates/index.html",
-    "docs/v1-qualification.md",
-    "deploy/kiyora-wsl",
-    "pyproject.toml",
-    "scripts/ci_applicability.py",
-    "tests/conftest.py",
-    "tests/test_kira_cli.py",
+@pytest.mark.parametrize(("path", "area"), [
+    ("deploy/kiyora-wsl", "installer and launcher"),
+    ("install.sh", "installer and launcher"),
+    ("pyproject.toml", "packaging"),
+    ("requirements-mcp.lock", "packaging"),
+    ("static/app.js", "packaging"),
+    ("static/studio.js", "packaging"),
+    ("templates/index.html", "packaging"),
+    ("workflows/x/workflow.json", "packaging"),
+    ("studio/templates/series.json", "packaging"),
+    ("app/config.py", "app runtime"),
+    ("app/model_catalog.py", "app runtime"),
+    ("app/model_downloads.py", "app runtime"),
+    ("app/model_setup.py", "app runtime"),
+    ("app/a_new_module.py", "app runtime"),
+    ("docs/v1-qualification.md", "docs the suites read"),
+    (".github/workflows/ci.yml", "CI and test plumbing"),
+    ("scripts/ci_applicability.py", "CI and test plumbing"),
+    ("tests/conftest.py", "CI and test plumbing"),
+    ("tests/test_kira_cli.py", "tests only Operations runs"),
+    ("somewhere/new.txt", "unlisted path"),
 ])
-def test_runtime_and_packaged_inputs_select_extended(path):
-    assert ci.extended_applies([path], CRITICAL)
+def test_each_area_triggers_operations_and_names_itself(path, area):
+    assert ci.reason_for(path, CRITICAL).startswith(area)
+    assert ci.operations_applies([path], CRITICAL)
 
 
 @pytest.mark.parametrize("path", [
@@ -45,8 +51,24 @@ def test_runtime_and_packaged_inputs_select_extended(path):
     "tests/fake_kiyora.py",
 ])
 def test_known_fast_only_changes_stay_on_validate(path):
-    assert not ci.extended_applies([path], CRITICAL)
+    assert not ci.operations_applies([path], CRITICAL)
 
 
-def test_one_extended_path_among_fast_ones_selects_extended():
-    assert ci.extended_applies(["README.md", "app/config.py"], CRITICAL)
+def test_one_triggering_path_among_fast_ones_selects_operations():
+    assert ci.operations_reason(["README.md", "app/config.py"], CRITICAL) == (
+        "app runtime and setup modules: app/config.py"
+    )
+
+
+def test_the_script_prints_the_decision_and_why():
+    def run(*paths):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT)], input="\0".join(paths).encode(),
+            capture_output=True, check=True,
+        ).stdout.decode().splitlines()
+
+    assert run("static/app.js") == [
+        "operations=true",
+        "operations_reason=packaging (inputs of the wheel and its lock files): static/app.js",
+    ]
+    assert run("README.md")[0] == "operations=false"

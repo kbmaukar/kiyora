@@ -17,11 +17,15 @@ Before opening a pull request:
 
 CI's **Validate** job is the required gate and stays around a minute: lint, the
 `critical` tests, a syntax check of every `static/*.js` and a package build.
-**Extended** runs the rest of the suite for any change except a short fast-only
-list (root docs and a few leaf app modules critical tests cover directly; see
-`scripts/ci_applicability.py`, which has its own test), or on demand from
-the Actions tab. Frontend assets are not exempt: the installed-wheel smoke
-serves them. Budgets: a job is capped at 5 minutes and a test step at 2.
+**Operations** covers what it takes to install, launch and package Kiyora (launcher
+and setup scripts, the installed wheel, model handling, overlays, runtime
+supervision). It runs for any change that one of the named areas in
+`scripts/ci_applicability.py` covers, including unlisted paths, and the CI log prints
+which area and path asked for it. Only root docs and a few leaf app modules that
+critical tests cover directly skip it. Frontend assets are not exempt: the
+installed-wheel smoke serves them. Run it on demand from the Actions tab
+(`run_operations`) or locally with `pytest -m "not critical"`. Budgets: a job is
+capped at 5 minutes and a test step at 2.
 
 Pick the cheapest layer that catches the failure:
 
@@ -29,7 +33,7 @@ Pick the cheapest layer that catches the failure:
 |---|---|
 | Pure logic, a transformation, a fixture or fake's semantics | In-process unit test, `critical` if it guards a core path |
 | A real API route, DB write or job lifecycle | In-process API test against `TestClient` and a temp DB, `critical` |
-| Launcher, setup, packaging or sandbox behaviour that needs a subprocess | Extended suite |
+| Launcher, setup, packaging or sandbox behaviour that needs a subprocess | Operations suite |
 | Live ComfyUI, a GPU, a model or a paid backend | Not CI: run it by hand and say so |
 
 Rules for new tests:
@@ -38,8 +42,8 @@ Rules for new tests:
   first, and extend or parametrize an existing test before adding another.
 - Keep setup cheap: no `sleep` as synchronisation (wait on the condition, with a
   timeout), no network, no real model.
-- A test that takes over a second, or runs a subprocess, goes in the extended
-  tier and states why in its docstring.
+- A test that takes over a second, or runs a subprocess, goes in the Operations
+  tier (not `critical`) and states why in its docstring.
 - To add a module to the critical tier, add it to `tests/critical_modules.py`.
   Keep that tier fast, in-process and under ~30 s.
 - Optional-extra suites (the MCP SDK tests) install the extra from a lock in

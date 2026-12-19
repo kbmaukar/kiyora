@@ -1,13 +1,14 @@
-"""Decide which optional CI suites apply to a change.
+"""Decide whether the Operations suite applies to a change.
 
 Reads NUL-separated changed paths on stdin (`git diff --name-only -z`) and prints
-`key=value` lines for $GITHUB_OUTPUT. Validate always runs; this gates Extended,
-the slower launcher/setup/runtime suites (`pytest -m "not critical"`).
+`key=value` lines for $GITHUB_OUTPUT. Validate always runs. Operations is the slower
+suite for what it takes to install, launch and package Kiyora: launcher scripts, setup
+and model handling, the installed wheel, overlays and runtime supervision
+(`pytest -m "not critical"`).
 
-Extended is the default. Those suites read config, the model catalog, templates,
-workflows, docs and packaged assets (the installed-wheel smoke serves
-static/app.js), so only the short fast-only lists below skip them. Keep them
-short: this is not a dependency graph.
+A change triggers Operations through a named area below, so the CI log says why. A
+path no area names still triggers it: Operations is the default, and only the short
+fast-only lists skip it. Keep those short; this is not a dependency graph.
 """
 
 from __future__ import annotations
@@ -18,12 +19,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Area -> path prefixes or exact files. The first matching area is the reason reported.
+AREAS: dict[str, tuple[str, ...]] = {
+    "installer and launcher": ("deploy/", "install.sh", "run.sh"),
+    "packaging (inputs of the wheel and its lock files)": (
+        "pyproject.toml", "requirements-dev.lock", "requirements-mcp.lock",
+        "static/", "templates/", "workflows/", "studio/", ".opencode/", "loras/", "models/",
+    ),
+    "docs the suites read": ("docs/",),
+    "CI and test plumbing": (
+        ".github/", "scripts/", "tests/conftest.py", "tests/critical_modules.py",
+        "tests/fixtures/",
+    ),
+}
+RUNTIME_AREA = "app runtime and setup modules"
+UNLISTED_AREA = "unlisted path (Operations is the default)"
+
 FAST_ONLY_FILES = frozenset({
     "README.md", "CONTRIBUTING.md", "AGENTS.md", "BRANDS.md", "LICENSE", "NOTICE",
     "tests/fake_kiyora.py",
 })
-# Leaf app modules the critical tests cover directly. Anything else, including all
-# of static/, templates/ and docs/, may be read by an extended suite.
+# Leaf app modules the critical tests cover directly. Anything else may be read by an
+# Operations suite, including all of static/, templates/ and docs/.
 FAST_ONLY_MODULES = frozenset({
     "actions", "agent_tools", "mcp_server", "recipes", "studio_transfer", "webhooks",
 })
@@ -38,26 +55,40 @@ def _critical_modules() -> frozenset[str]:
     return module.CRITICAL_MODULES
 
 
-def _needs_extended(path: str, critical: frozenset[str]) -> bool:
+def reason_for(path: str, critical: frozenset[str]) -> str | None:
+    """The area that makes `path` trigger Operations, or None when it does not."""
     if path in FAST_ONLY_FILES:
-        return False
+        return None
     parts = Path(path).parts
     stem = Path(path).stem
     if len(parts) == 2 and parts[0] == "app":
-        return stem not in FAST_ONLY_MODULES
+        return None if stem in FAST_ONLY_MODULES else RUNTIME_AREA
     if len(parts) == 2 and parts[0] == "tests" and stem.startswith("test_"):
         # A changed test the critical tier does not run would otherwise run nowhere.
-        return stem not in critical
-    return True
+        return None if stem in critical else "tests only Operations runs"
+    for area, prefixes in AREAS.items():
+        if path.startswith(prefixes):
+            return area
+    return UNLISTED_AREA
 
 
-def extended_applies(paths: list[str], critical: frozenset[str]) -> bool:
-    return any(_needs_extended(path, critical) for path in paths)
+def operations_reason(paths: list[str], critical: frozenset[str]) -> str | None:
+    for path in paths:
+        area = reason_for(path, critical)
+        if area:
+            return f"{area}: {path}"
+    return None
+
+
+def operations_applies(paths: list[str], critical: frozenset[str]) -> bool:
+    return operations_reason(paths, critical) is not None
 
 
 def main() -> None:
     paths = [p for p in sys.stdin.buffer.read().decode().split("\0") if p]
-    print(f"extended={str(extended_applies(paths, _critical_modules())).lower()}")
+    reason = operations_reason(paths, _critical_modules())
+    print(f"operations={str(reason is not None).lower()}")
+    print(f"operations_reason={reason or 'only Validate-covered paths changed'}")
 
 
 if __name__ == "__main__":

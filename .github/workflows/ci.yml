@@ -6,8 +6,8 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      run_full:
-        description: Run the full test suite
+      run_operations:
+        description: Also run the Operations suite (install, launch, packaging, runtime)
         required: false
         default: false
         type: boolean
@@ -28,21 +28,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      extended: ${{ steps.changes.outputs.extended }}
+      operations: ${{ steps.changes.outputs.operations }}
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 2
 
+      # Decides whether the Operations job runs, and logs which area asked for it.
       - name: Classify changed paths
         id: changes
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            echo "extended=${{ inputs.run_full }}" >> "$GITHUB_OUTPUT"
+            echo "operations=${{ inputs.run_operations }}" | tee -a "$GITHUB_OUTPUT"
           else
             git diff --name-only --no-renames -z HEAD^1 HEAD |
-              python3 scripts/ci_applicability.py >> "$GITHUB_OUTPUT"
+              python3 scripts/ci_applicability.py | tee -a "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -70,12 +71,14 @@ jobs:
       - name: Build package
         run: python -m build
 
-  # Everything the critical tier skips (launcher, setup, packaging and runtime
-  # suites). Runs when those areas change, or on demand from the Actions tab.
-  extended:
-    name: Extended
+  # What it takes to install, launch and package Kiyora: launcher and setup scripts, the
+  # installed wheel, model handling, overlays and runtime supervision. Runs when
+  # scripts/ci_applicability.py names one of those areas for the change (its log line
+  # says which), or on demand from the Actions tab.
+  operations:
+    name: Operations
     needs: validate
-    if: needs.validate.outputs.extended == 'true'
+    if: needs.validate.outputs.operations == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -91,7 +94,7 @@ jobs:
       - run: python -m pip install --requirement requirements-dev.lock
       - run: python -m pip install --no-deps --editable .
 
-      - name: Extended tests
+      - name: Operations tests
         timeout-minutes: 2
         # The MCP SDK suite is critical and needs the mcp extra, which only Validate installs.
         run: pytest -q -m "not critical" -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py --ignore=tests/test_mcp_server.py
