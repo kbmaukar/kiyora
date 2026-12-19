@@ -37,7 +37,7 @@ jobs:
 
       - name: Test
         timeout-minutes: 8
-        run: pytest -v -o faulthandler_timeout=120 --ignore=tests/test_postprocess.py
+        run: pytest -q -o faulthandler_timeout=120 --ignore=tests/test_postprocess.py
 
       - name: Check frontend syntax
         run: |
