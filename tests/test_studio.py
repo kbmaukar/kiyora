@@ -247,14 +247,11 @@ def test_import_sessions_is_idempotent(temp_db):
 
 def test_templates_are_loaded(temp_db):
     templates = {template["id"]: template for template in studio.load_templates()}
-    assert set(templates) == {
-        "single", "character_sheet", "environment", "storyboard", "edit",
-        "clip", "shot_sequence", "motion_cycle",
-    }
-    assert {t["kind"] for t in templates.values() if t["id"] in {"clip", "shot_sequence", "motion_cycle"}} == {"video"}
+    assert set(templates) == {"single", "series", "edit", "clip", "clip_series"}
+    assert {t["kind"] for t in templates.values() if t["id"] in {"clip", "clip_series"}} == {"video"}
     assert templates["single"]["items"] == [] and templates["clip"]["items"] == []
     assert all(t.get("draft_prompt") for k, t in templates.items() if k != "edit")
-    for template_id in ("character_sheet", "environment", "storyboard", "shot_sequence", "motion_cycle"):
+    for template_id in ("series", "clip_series"):
         assert all(item.get("prompt") for item in templates[template_id]["items"])
     assert all(t["samples"] == [] for t in templates.values())
     assert not any("rail_name" in t for k, t in templates.items() if k != "edit")
@@ -391,24 +388,24 @@ def test_template_sample_urls_quote_reserved_path_components(monkeypatch, tmp_pa
 
 
 def test_starters_preserve_project_behavior(temp_db):
-    character = studio.create_project("Character", "character_sheet")
-    motion = studio.create_project("Motion", "motion_cycle")
+    character = studio.create_project("Character", "series")
+    motion = studio.create_project("Motion", "clip_series")
 
     assert db.get_project(character["id"])["settings"]["description"]
     assert db.get_project(motion["id"])["settings"]["description"]
     assert len(db.list_project_items(character["id"])) == len(
-        studio.get_template("character_sheet")["items"]
+        studio.get_template("series")["items"]
     )
     assert len(db.list_project_items(motion["id"])) == len(
-        studio.get_template("motion_cycle")["items"]
+        studio.get_template("clip_series")["items"]
     )
 
 
 def test_new_project_templates_are_flat():
     source = (config.STATIC_DIR / "studio.js").read_text(encoding="utf-8")
     assert 'createElement("optgroup")' not in source
-    assert 'ids: ["single", "character_sheet", "environment", "storyboard", "edit"]' in source
-    assert 'ids: ["clip", "shot_sequence", "motion_cycle"]' in source
+    assert 'ids: ["single", "series", "edit"]' in source
+    assert 'ids: ["clip", "clip_series"]' in source
     assert "Create Your Own" not in source
     assert "template.rail_name || template.name" in source
     assert "template?.samples || []" in source
@@ -419,7 +416,7 @@ def test_project_description_and_pins(temp_db_for_api):
 
     with TestClient(app) as client:
         project = client.post("/api/studio/projects", json={
-            "name": "Pinned", "template": "character_sheet",
+            "name": "Pinned", "template": "series",
         }).json()
         assert project["settings"]["description"]
         assert project["pins"] == []
@@ -463,7 +460,7 @@ def test_project_description_and_pins(temp_db_for_api):
 
 
 def test_project_pins_fill_free_reference_slots(temp_db):
-    project = studio.create_project("Pinned refs", "character_sheet")
+    project = studio.create_project("Pinned refs", "series")
     upload = _upload("pin" + "1" * 29)
     settings = dict(project["settings"])
     settings["pins"] = [upload["id"]]
@@ -666,9 +663,9 @@ def test_studio_view_is_wired(temp_db_for_api):
         starters = {
             item["id"]: item
             for item in templates
-            if item["id"] in {"character_sheet", "motion_cycle"}
+            if item["id"] in {"series", "clip_series"}
         }
-        assert set(starters) == {"character_sheet", "motion_cycle"}
+        assert set(starters) == {"series", "clip_series"}
         assert all(item["samples"] == [] for item in starters.values())
 
 
@@ -1219,24 +1216,27 @@ def test_resolution_skips_references_of_the_wrong_media(temp_db):
 
 def test_templates_ship_sequences():
     templates = {template["id"]: template for template in studio.load_templates()}
-    assert {"single", "shot_sequence", "environment", "storyboard", "character_sheet", "motion_cycle"} <= set(templates)
-    assert templates["environment"]["kind"] == "image"
-    assert templates["environment"]["layout"] == "strip"
-    assert templates["environment"]["settings"]["reference_order"] == "previous-first"
-    assert len(templates["environment"]["items"]) >= 3
-    assert templates["character_sheet"]["kind"] == "image"
-    assert templates["character_sheet"]["layout"] == "sheet"
+    assert {"single", "series", "clip_series"} <= set(templates)
+    assert templates["series"]["kind"] == "image"
+    assert templates["series"]["layout"] == "strip"
+    assert templates["series"]["settings"]["reference_order"] == "previous-first"
+    assert len(templates["series"]["items"]) >= 3
     assert templates["single"]["layout"] == "grid"
-    assert templates["motion_cycle"]["kind"] == "video"
-    assert templates["motion_cycle"]["settings"]["draft_profile"] == "wan_t2v"
+    assert templates["clip_series"]["kind"] == "video"
+    assert templates["clip_series"]["layout"] == "shots"
+    assert templates["clip_series"]["settings"]["draft_profile"] == "wan_t2v"
+    for old in ("character_sheet", "environment", "storyboard"):
+        assert studio.get_template(old)["id"] == "series"
+    for old in ("shot_sequence", "motion_cycle"):
+        assert studio.get_template(old)["id"] == "clip_series"
 
 
 def test_create_from_template_materialises_items(temp_db):
-    project = studio.create_project("Strip", "environment")
+    project = studio.create_project("Strip", "series")
     items = db.list_project_items(project["id"])
     assert project["kind"] == "image"
-    assert items[0]["label"] == "Key landmark"
-    assert items[0]["prompt"].startswith("the same place")
+    assert items[0]["label"] == "Wide"
+    assert items[0]["prompt"].startswith("the same subject")
 
 
 def test_studio_batch_adds_items_and_takes(temp_db_for_api, monkeypatch):
@@ -1283,7 +1283,7 @@ def test_studio_exports_sheet_and_zip(temp_db_for_api):
 
     with TestClient(app) as client:
         project = client.post("/api/studio/projects", json={
-            "name": "Exports", "template": "environment",
+            "name": "Exports", "template": "series",
         }).json()
         items = project["items"][:2]
         for index, item in enumerate(items):
@@ -1352,7 +1352,7 @@ def test_studio_slideshow_export(temp_db_for_api):
 
     with TestClient(app) as client:
         project = client.post("/api/studio/projects", json={
-            "name": "Slides", "template": "environment",
+            "name": "Slides", "template": "series",
         }).json()
         for index, item in enumerate(project["items"][:2]):
             job_id = str(index + 3) * 32
@@ -1611,7 +1611,7 @@ def test_asset_api_round_trip(temp_db_for_api):
     _upload("cast-upload")
     with TestClient(app) as client:
         project = client.post("/api/studio/projects", json={
-            "name": "Cast API", "template": "character_sheet",
+            "name": "Cast API", "template": "series",
         }).json()
         item = project["items"][0]
         created = client.post(f"/api/studio/projects/{project['id']}/assets", json={
@@ -1641,7 +1641,7 @@ def test_asset_api_round_trip(temp_db_for_api):
 
         # A cast member cannot be borrowed from another project.
         other = client.post("/api/studio/projects", json={
-            "name": "Other", "template": "character_sheet",
+            "name": "Other", "template": "series",
         }).json()
         foreign = client.post(
             f"/api/studio/projects/{other['id']}/items/{other['items'][0]['id']}",
@@ -1677,7 +1677,7 @@ def test_studio_ui_snapshot_describes_the_open_project(temp_db):
         "item_id": item["id"],
     })
     assert snapshot["name"] == "Snapshot"
-    assert snapshot["template"] == "environment"
+    assert snapshot["template"] == "series"
     assert snapshot["item_count"] == 4
     assert snapshot["accepted_count"] == 1
     assert snapshot["selected_item"]["id"] == item["id"]
@@ -1702,7 +1702,7 @@ def test_asset_saved_from_a_take_reuses_its_upload(temp_db_for_api):
 
     with TestClient(app) as client:
         project = client.post("/api/studio/projects", json={
-            "name": "Cast from take", "template": "character_sheet",
+            "name": "Cast from take", "template": "series",
         }).json()
         item = project["items"][0]
         job_id = "ab" * 16
@@ -1934,7 +1934,7 @@ def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_
 
     with TestClient(main.app) as client:
         project = client.post(
-            "/api/studio/projects", json={"name": "Area", "template": "character_sheet"}
+            "/api/studio/projects", json={"name": "Area", "template": "series"}
         ).json()
         item = client.get(f"/api/studio/projects/{project['id']}").json()["items"][0]
         url = f"/api/studio/projects/{project['id']}/items/{item['id']}"

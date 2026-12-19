@@ -28,8 +28,8 @@ const STUDIO = {
 window.STUDIO = STUDIO;
 
 const STUDIO_TEMPLATE_GROUPS = [
-  { label: "Image", ids: ["single", "character_sheet", "environment", "storyboard", "edit"] },
-  { label: "Video", ids: ["clip", "shot_sequence", "motion_cycle"] },
+  { label: "Image", ids: ["single", "series", "edit"] },
+  { label: "Video", ids: ["clip", "clip_series"] },
 ];
 
 const STUDIO_ACTION_ICONS = {
@@ -1295,18 +1295,12 @@ function renderStudioBoard() {
   board.innerHTML = "";
   const project = STUDIO.project;
   const layout = project?.template_meta?.layout || "grid";
-  for (const name of ["strip", "sheet", "shots"]) {
+  for (const name of ["strip", "shots"]) {
     board.classList.toggle(`layout-${name}`, layout === name);
   }
   if (!project) {
     board.innerHTML = '<div class="studio-empty">Create a project to start.</div>';
     return;
-  }
-  if (!(project.items || []).length) {
-    const empty = document.createElement("div");
-    empty.className = "studio-empty";
-    empty.textContent = "No items yet. Draft takes or add an item.";
-    board.appendChild(empty);
   }
   for (const [itemIndex, item] of (project.items || []).entries()) {
     const card = document.createElement("button");

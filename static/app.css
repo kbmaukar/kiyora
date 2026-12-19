@@ -1982,7 +1982,6 @@ body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
   gap: 8px;
 }
 .studio-board.layout-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.studio-board.layout-sheet { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .studio-board.layout-shots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .studio-card {
   position: relative;

@@ -775,7 +775,7 @@ def test_chat_catalog_is_written_for_lumi(temp_db_for_api, tmp_path, monkeypatch
     assert "loras" in data
     assert "recipes" in data
     assert data["studio_templates"]
-    assert any(template["id"] == "environment" for template in data["studio_templates"])
+    assert any(template["id"] == "series" for template in data["studio_templates"])
     assert "studio_projects" in data
 
 

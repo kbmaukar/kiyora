@@ -242,8 +242,8 @@ result in the UI, so ask which take they want before locking or accepting.
   (panels, views, shots) from it. Video projects lock a clip and restyle or
   extend it, or lock a still and animate it. **Batch add** makes one item per
   line; the footer stitches accepted clips and exports a sprite sheet, ZIP or
-  slideshow. Templates: Free, Hero, Comic strip, Character sheet, Video,
-  Animation shot list. Legacy session tags sit in the Studio rail.
+  slideshow. Templates: Single Image, Image Series, Batch Edit, Single Clip,
+  Clip Series. Legacy session tags sit in the Studio rail.
 - **History**, **Metrics**.
 - **Settings**: Services (live GPU/RAM, the power toggle, Free memory), Content,
   Paid budget, Notifications.

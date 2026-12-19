@@ -233,11 +233,11 @@ def test_studio_tools_work_through_the_public_api(temp_db_for_api):
     with TestClient(main.app) as client:
         created = _act(
             client, token, "kiyora_studio_create_project",
-            name="Agent board", template="storyboard",
+            name="Agent board", template="series",
         )
         assert created.status_code == 200, created.text
         project = created.json()
-        assert [item["label"] for item in project["items"]][:2] == ["Establishing", "Medium"]
+        assert [item["label"] for item in project["items"]][:2] == ["Wide", "Medium"]
 
         fetched = _act(client, token, "kiyora_studio_get_project", project_id=project["id"])
         assert fetched.json()["stage"] == "draft"

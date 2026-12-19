@@ -1,9 +1,9 @@
 {
-  "id": "storyboard",
-  "name": "Storyboard",
+  "id": "series",
+  "name": "Image Series",
   "kind": "image",
   "layout": "strip",
-  "description": "Lock the look of one frame, then lay out a sequence of shots that keep the same style and subject.",
+  "description": "Lock one look, then produce a set of related images that keep the same subject and style. Edit the board to suit a character, a place or a scene.",
   "settings": {
     "draft_profile": "sdxl_fast",
     "produce_profile": "flux3_edit",
@@ -14,29 +14,29 @@
   "items": [
     {
       "kind": "shot",
-      "label": "Establishing",
-      "prompt": "the same scene, wide establishing shot that shows the setting",
+      "label": "Wide",
+      "prompt": "the same subject and style, wide view that shows the full setting",
       "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
     },
     {
       "kind": "shot",
       "label": "Medium",
-      "prompt": "the same scene, medium shot of the main subject in action",
+      "prompt": "the same subject and style, medium view, subject centred",
       "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
     },
     {
       "kind": "shot",
       "label": "Close-up",
-      "prompt": "the same scene, close-up on the main subject, shallow depth of field",
+      "prompt": "the same subject and style, close-up with shallow depth of field",
       "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
     },
     {
       "kind": "shot",
-      "label": "Closing",
-      "prompt": "the same scene, closing shot pulling away from the subject",
+      "label": "Alternate angle",
+      "prompt": "the same subject and style, seen from a different angle or at a different time of day",
       "params": {"presets": {"quality": "standard", "aspect": "16:9"}}
     }
   ],
   "export": "image",
-  "draft_prompt": "a lone traveller walking along a mountain ridge at sunrise, cinematic frame"
+  "draft_prompt": "a weathered explorer in a long coat and satchel, full body, plain light grey background, concept art"
 }

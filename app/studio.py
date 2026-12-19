@@ -53,11 +53,16 @@ DEFAULT_TEMPLATE = "single"
 LEGACY_TEMPLATE_IDS = {
     "free": "single",
     "hero": "single",
-    "character": "character_sheet",
-    "comic": "environment",
+    "character": "series",
+    "comic": "series",
+    "character_sheet": "series",
+    "environment": "series",
+    "storyboard": "series",
     "video_free": "clip",
-    "video": "shot_sequence",
-    "animation": "motion_cycle",
+    "video": "clip_series",
+    "animation": "clip_series",
+    "shot_sequence": "clip_series",
+    "motion_cycle": "clip_series",
 }
 
 

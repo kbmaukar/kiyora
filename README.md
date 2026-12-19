@@ -976,13 +976,14 @@ deleting the project deletes its exports.
 
 **New Project** asks for **Image** or **Video** first, then offers a flat
 Template list. The starters are generic workflows, not subject-specific
-examples: **Single Image**, **Character Sheet**, **Environment Set**,
-**Storyboard** and **Batch Edit** for stills, and **Single Clip**, **Shot
-Sequence** and **Motion Cycle** for clips. **Single Image** and **Single Clip**
-start with an empty board; the others open with a filled draft prompt and a
-board of labeled views, shots or frames. Projects made from the earlier starters
-(`free`, `hero`, `character`, `comic`, `video`, `video_free`, `animation`) keep
-working through an alias table. The clean
+examples: **Single Image**, **Image Series** and **Batch Edit** for stills, and
+**Single Clip** and **Clip Series** for clips. **Single Image** and **Single
+Clip** start with an empty board; the two series starters open with a filled
+draft prompt and a board of four generic shots to rename or replace. Projects
+made from the earlier starters (`free`, `hero`, `character`, `comic`,
+`character_sheet`, `environment`, `storyboard`, `video`, `video_free`,
+`animation`, `shot_sequence`, `motion_cycle`) keep working through an alias
+table. The clean
 source and package ship no starter preview takes. An operator-configured assets
 root may supply core starter samples, and missing or outside-root files are
 omitted; overlay-origin templates intentionally do not publish preview samples.
@@ -1718,7 +1719,7 @@ app/
 └── config.py           env-driven configuration
 
 workflows/<id>/         manifest.json + workflow.json per profile
-studio/templates/       project templates (single, character_sheet, …)
+studio/templates/       project templates (single, series, …)
 templates/index.html    single-page UI
 static/app.js           core frontend logic (vanilla JS)
 static/studio.js        Studio view: projects, board, inspector

@@ -87,7 +87,7 @@ app/
 workflows/<id>/
   manifest.json       profile metadata, fields, param -> node mapping
   workflow.json       ComfyUI API-format graph
-studio/templates/*.json  Studio project templates (single, character_sheet, …)
+studio/templates/*.json  Studio project templates (single, series, …)
 studio/samples/<id>/  Template preview takes (cheap render, committed)
 templates/index.html  single page
 static/app.css        styles
@@ -291,8 +291,8 @@ workflow projects that move through **draft → lock → produce**:
   item, and the modal gains **Accept A** / **Accept B** buttons for studio
   takes, so the winner can branch the item without leaving the comparison.
 - **Rail and board** group projects and starters under Image and Video:
-  Single Image, Character Sheet, Environment Set, Storyboard and Batch Edit for
-  stills; Single Clip, Shot Sequence and Motion Cycle for clips. Rename, refresh and delete live on each project
+  Single Image, Image Series and Batch Edit for stills; Single Clip and Clip
+  Series for clips. Rename, refresh and delete live on each project
   tile as icons, and the board ends with a dashed add-item tile. New Project
   asks Image or Video, then lists the templates for that media in a flat
   dropdown (no category headings). Each template carries a `draft_prompt` that
@@ -303,11 +303,12 @@ Projects and items live in `kiyora.db` (`projects`, `project_items`,
 `project_assets`); a take is a job with `project_id` + `item_id`, so SSE,
 retry/revise, upscale, metrics and the premium ledger keep working. One helper
 builds every studio job and calls `_make_job()`, so validation/LoRA/premium rules
-never fork. Templates are `studio/templates/*.json` (`single`, `character_sheet`,
-`environment`, `storyboard`, `edit`, `clip`, `shot_sequence`, `motion_cycle`); a
+never fork. Templates are `studio/templates/*.json` (`single`, `series`, `edit`,
+`clip`, `clip_series`); a
 template's `items` become labeled board items at creation and its `layout`
-(`grid`, `strip`, `sheet`, `shots`) sets the board columns. The earlier ids
-(`free`, `hero`, `character`, `comic`, `video`, `video_free`, `animation`)
+(`grid`, `strip`, `shots`) sets the board columns. The earlier ids
+(`free`, `hero`, `character`, `comic`, `character_sheet`, `environment`,
+`storyboard`, `video`, `video_free`, `animation`, `shot_sequence`, `motion_cycle`)
 resolve through `studio.LEGACY_TEMPLATE_IDS`. Recipes moved to a tray inside **Create**.
 
 ## Kira (assistant)
