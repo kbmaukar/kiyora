@@ -65,12 +65,19 @@ def test_one_triggering_path_among_fast_ones_selects_operations():
 def test_the_script_prints_the_decision_and_why():
     def run(*paths):
         return subprocess.run(
-            [sys.executable, str(SCRIPT)], input="\0".join(paths).encode(),
+            [sys.executable, str(SCRIPT)], input=b"\0".join(paths),
             capture_output=True, check=True,
         ).stdout.decode().splitlines()
 
-    assert run("static/app.js") == [
+    assert run(b"static/app.js") == [
         "operations=true",
         "operations_reason=packaging (inputs of the wheel and its lock files): static/app.js",
     ]
-    assert run("README.md")[0] == "operations=false"
+    assert run(b"README.md")[0] == "operations=false"
+
+    # A name that is not UTF-8 cannot be matched, so it selects Operations even under a
+    # fast-only prefix, and is printed escaped.
+    assert run(b"static/app.css", b"static/\xff.css") == [
+        "operations=true",
+        "operations_reason=path name is not UTF-8: static/\\xff.css",
+    ]

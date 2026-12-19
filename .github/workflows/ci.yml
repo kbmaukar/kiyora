@@ -38,6 +38,9 @@ jobs:
       # Decides whether the Operations job runs, and logs which area asked for it.
       - name: Classify changed paths
         id: changes
+        # Explicit bash runs with -eo pipefail: a failed diff or classifier fails the job
+        # instead of silently skipping Operations.
+        shell: bash
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             echo "operations=${{ inputs.run_operations }}" | tee -a "$GITHUB_OUTPUT"
@@ -67,7 +70,7 @@ jobs:
         run: |
           for file in static/*.js; do node --check "$file"; done
 
-      # CI builds the wheel once; this also checks it ships the model catalog.
+      # Also checks the wheel ships the model catalog (its own test no longer builds one).
       - name: Build package
         run: |
           python -m build --installer uv

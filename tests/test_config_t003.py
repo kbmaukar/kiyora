@@ -595,3 +595,40 @@ def test_toml_integer_rejects_boolean_and_fraction(tmp_path):
         )
         assert result.returncode != 0
         assert "KIYORA_PORT must be an integer" in result.stderr
+
+
+def test_conftest_ignores_an_operators_kiyora_settings(tmp_path):
+    """Runs conftest in a subprocess with an operator's overrides set: a second
+    interpreter is the only way to see what `app.config` reads at first import."""
+    operator = tmp_path / "operator"
+    operator.mkdir()
+    operator_config = operator / "kiyora.toml"
+    operator_config.write_text("[server]\nport = 9999\n", encoding="utf-8")
+    probe = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("conftest", "tests/conftest.py")
+spec.loader.exec_module(importlib.util.module_from_spec(spec))
+from app import config, logging_setup
+logging_setup.setup_logging()
+print(json.dumps({"port": config.PORT, "paths": [str(config.DB_PATH), str(config.LOG_DIR)]}))
+"""
+    env = os.environ | {
+        "KIYORA_CONFIG": str(operator_config),
+        "KIYORA_DB_PATH": str(operator / "kiyora.db"),
+        "KIYORA_LOG_DIR": str(operator / "logs"),
+        "KIYORA_UI_TOKEN": "operator-token",
+        "PYTHONPATH": os.pathsep.join(["tests", str(config.BASE_DIR)]),
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=config.BASE_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout.splitlines()[-1])
+    assert seen["port"] != 9999
+    assert not any(str(operator) in path for path in seen["paths"])
+    assert sorted(path.name for path in operator.iterdir()) == ["kiyora.toml"]

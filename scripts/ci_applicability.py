@@ -89,9 +89,26 @@ def operations_applies(paths: list[str], critical: frozenset[str]) -> bool:
     return operations_reason(paths, critical) is not None
 
 
+def read_paths(raw: bytes) -> tuple[list[str], str | None]:
+    """Decode NUL-separated names. A name that is not UTF-8 cannot be matched against the
+    areas, so it is reported and selects Operations instead of crashing the classifier."""
+    paths: list[str] = []
+    unreadable: str | None = None
+    for chunk in raw.split(b"\0"):
+        if not chunk:
+            continue
+        try:
+            paths.append(chunk.decode())
+        except UnicodeDecodeError:
+            unreadable = unreadable or chunk.decode(errors="backslashreplace")
+    return paths, unreadable
+
+
 def main() -> None:
-    paths = [p for p in sys.stdin.buffer.read().decode().split("\0") if p]
+    paths, unreadable = read_paths(sys.stdin.buffer.read())
     reason = operations_reason(paths, _critical_modules())
+    if unreadable:
+        reason = f"path name is not UTF-8: {unreadable}"
     print(f"operations={str(reason is not None).lower()}")
     print(f"operations_reason={reason or 'only Validate-covered paths changed'}")
 

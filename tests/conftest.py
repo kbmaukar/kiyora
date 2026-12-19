@@ -9,9 +9,13 @@ import tempfile
 import pytest
 from critical_modules import CRITICAL_MODULES
 
-# Hermetic state: point the XDG roots at a temp tree before `app.config` reads them, so
-# tests never touch the developer's real data or config and each xdist worker (its own
-# process) gets its own tree.
+# Hermetic state, set before `app.config` reads the environment: drop every inherited
+# KIYORA_* override (config file, db, log and data paths, tokens) and point the XDG roots
+# at a temp tree, so tests never touch an operator's data or config. Each xdist worker
+# inherits the cleaned environment and gets its own tree. Tests that need an override set
+# it themselves with monkeypatch.
+for _key in [k for k in os.environ if k.startswith("KIYORA_")]:
+    del os.environ[_key]
 _STATE_ROOT = tempfile.mkdtemp(prefix="kiyora-tests-")
 atexit.register(shutil.rmtree, _STATE_ROOT, ignore_errors=True)
 for _name in ("CONFIG", "DATA", "STATE", "CACHE"):
