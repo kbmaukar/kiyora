@@ -191,6 +191,8 @@ let resolveWorkflow;
 let workflowStringDetail = false;
 let batchDeferred = false;
 let batchPartialMode = false;
+let draftMode = "partial";
+let resolveDraft;
 let resolveBatch;
 let recoveryDeferred = false;
 let resolveRecovery;
@@ -300,6 +302,17 @@ const fetch = async (url, options = {}) => {
       });
     }
     return response;
+  }
+  if (url.endsWith("/api/studio/projects/draft-a/draft")) {
+    const response = draftMode === "partial"
+      ? jsonResponse({
+          detail: "Renderer lost (1 of 2 takes queued; the draft item and its queued takes stay on the board)",
+          partial: true, item: { id: "a-item" }, jobs: [{ id: "a-job" }], remaining: 1,
+        }, 502)
+      : jsonResponse({ item: { id: "a-item" }, jobs: [{ id: "a-job" }, { id: "a-job-2" }] });
+    return new Promise((resolve) => {
+      resolveDraft = () => resolve(response);
+    });
   }
   if (url.endsWith("/api/studio/projects/project-1/run-pending")) {
     return jsonResponse({ jobs: [{ id: "resumed", status: "queued" }], project: {} });
@@ -448,6 +461,7 @@ globalThis.t018UiHarness = {
   syncStudioBatchControls,
   submitStudioBatchEdit,
   studioResumeItems,
+  draftStudioTakes,
   runStudioPending,
   importStudioBundle,
   loadStudioTransferSource,
@@ -743,6 +757,39 @@ async function main() {
     bySelector("#studio-batch-progress").classList.contains("hidden"),
     true,
   );
+
+  // A draft finishing for A, success or partial, must not touch B's unsaved prompt or selection.
+  for (const mode of ["partial", "success"]) {
+    draftMode = mode;
+    resolveDraft = null;
+    harness.STUDIO.project = { id: "draft-a", items: [] };
+    bySelector("#studio-draft-prompt").value = "A prompt";
+    bySelector("#studio-draft-count").value = "2";
+    bySelector("#studio-draft-profile").value = "";
+    const delayedDraft = harness.draftStudioTakes();
+    while (!resolveDraft) await new Promise((resolve) => setImmediate(resolve));
+    harness.STUDIO.project = { id: "draft-b", items: [] };
+    harness.STUDIO.selectedItemId = "b-item";
+    bySelector("#studio-draft-prompt").value = "B unsaved prompt";
+    resolveDraft();
+    await delayedDraft;
+    assert.equal(bySelector("#studio-draft-prompt").value, "B unsaved prompt", mode);
+    assert.equal(harness.STUDIO.selectedItemId, "b-item", mode);
+    assert.equal(bySelector("#btn-studio-draft").disabled, false, mode);
+    assert.equal(harness.STUDIO.draftRequests.size, 0);
+  }
+
+  // The same board still reconciles: prompt cleared when unchanged, new item selected.
+  draftMode = "partial";
+  resolveDraft = null;
+  harness.STUDIO.project = { id: "draft-a", items: [] };
+  bySelector("#studio-draft-prompt").value = "A prompt";
+  const sameBoard = harness.draftStudioTakes();
+  while (!resolveDraft) await new Promise((resolve) => setImmediate(resolve));
+  resolveDraft();
+  await sameBoard;
+  assert.equal(bySelector("#studio-draft-prompt").value, "");
+  assert.equal(harness.STUDIO.selectedItemId, "a-item");
 
   // A batch that fails part-way keeps nothing to resubmit and offers to resume its items.
   harness.STUDIO.project = { id: "project-1", items: [] };

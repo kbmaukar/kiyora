@@ -1855,6 +1855,30 @@ def _fake_enqueue(monkeypatch, fail_on: int | None = None):
     return calls
 
 
+def test_resume_keeps_the_default_profile_the_failed_batch_ran_on(temp_db_for_api, monkeypatch):
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    calls = _fake_enqueue(monkeypatch, fail_on=2)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Defaulted"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        client.patch(base, json={"settings": {**project["settings"], "draft_profile": "sdxl_fast"}})
+        failed = client.post(f"{base}/batch", json={"prompts": "one\ntwo", "generate": True})
+        body = failed.json()
+        assert failed.status_code == 400 and body["options"]["profile"] == "sdxl_fast"
+
+        # The project's default changes before the user resumes.
+        client.patch(base, json={"settings": {
+            **client.get(base).json()["settings"], "draft_profile": "sdxl_photo",
+        }})
+        resumed = client.post(f"{base}/run-pending", json={
+            **body["options"], "item_ids": [i["id"] for i in body["items"] if i["pending"]],
+        })
+        assert resumed.status_code == 200
+    assert calls["profiles"] == ["sdxl_fast"] * 3
+
+
 def test_batch_failing_after_some_takes_reports_them_and_resumes_without_repeating(
     temp_db_for_api, monkeypatch,
 ):

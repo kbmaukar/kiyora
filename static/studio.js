@@ -21,6 +21,7 @@ const STUDIO = {
   nestedReturnKey: null,
   batchJobs: new Map(),
   batchRequests: new Map(),
+  draftRequests: new Set(),
   projectRequest: 0,
   resume: new Map(),
   editSources: new Map(),
@@ -1111,6 +1112,7 @@ function renderStudioDraft({ preserveEditor = false } = {}) {
     if (prompt) prompt.value = project.template_meta?.draft_prompt || "";
   }
   if (!show) return;
+  syncStudioDraftButton();
   const target = studioTargetMedia(project);
   const select = $("#studio-draft-profile");
   if (preserveEditor && select.options.length && select.dataset.project === project.id) return;
@@ -2506,21 +2508,41 @@ async function deleteStudioProject(project = STUDIO.project) {
   }
 }
 
+function syncStudioDraftButton() {
+  const button = $("#btn-studio-draft");
+  if (!button) return;
+  const busy = Boolean(STUDIO.project && STUDIO.draftRequests.has(STUDIO.project.id));
+  button.disabled = busy;
+  button.textContent = busy ? "Drafting…" : "Draft";
+}
+
+// A draft response only touches the open board and the prompt box if they are still
+// the ones it was started from, and only clears text the user has not changed since.
+function settleStudioDraft(projectId, submittedText, itemId) {
+  if (STUDIO.project?.id !== projectId) return false;
+  if (itemId) STUDIO.selectedItemId = itemId;
+  const field = $("#studio-draft-prompt");
+  if (field.value === submittedText) field.value = "";
+  return true;
+}
+
 async function draftStudioTakes() {
   const project = STUDIO.project;
   if (!project) return;
-  const prompt = $("#studio-draft-prompt").value.trim();
+  const projectId = project.id;
+  const submitted = $("#studio-draft-prompt").value;
+  const prompt = submitted.trim();
   if (!prompt) {
     toast("Write the direction to explore first.", "error");
     $("#studio-draft-prompt").focus();
     return;
   }
-  const button = $("#btn-studio-draft");
-  button.disabled = true;
-  button.textContent = "Drafting…";
+  if (STUDIO.draftRequests.has(projectId)) return;
+  STUDIO.draftRequests.add(projectId);
+  syncStudioDraftButton();
   try {
     const result = await api(
-      "/api/studio/projects/" + encodeURIComponent(project.id) + "/draft",
+      "/api/studio/projects/" + encodeURIComponent(projectId) + "/draft",
       {
         method: "POST",
         json: {
@@ -2530,23 +2552,21 @@ async function draftStudioTakes() {
         },
       },
     );
-    STUDIO.selectedItemId = result.item?.id || STUDIO.selectedItemId;
-    $("#studio-draft-prompt").value = "";
     toast(`Queued ${result.jobs?.length || 0} draft takes`, "ok");
-    await refreshStudioProject();
+    if (settleStudioDraft(projectId, submitted, result.item?.id)) await refreshStudioProject();
   } catch (error) {
     if (error.data?.partial) {
       // The draft item and its accepted takes exist; don't prompt a full repeat.
-      STUDIO.selectedItemId = error.data.item?.id || STUDIO.selectedItemId;
-      $("#studio-draft-prompt").value = "";
       toast(`${error.message} Draft again only for the missing takes.`, "error");
-      if (STUDIO.project?.id === project.id) await refreshStudioProject();
+      if (settleStudioDraft(projectId, submitted, error.data.item?.id)) {
+        await refreshStudioProject();
+      }
     } else {
       toast(error.message, "error");
     }
   } finally {
-    button.disabled = false;
-    button.textContent = "Draft";
+    STUDIO.draftRequests.delete(projectId);
+    syncStudioDraftButton();
   }
 }
 

@@ -39,9 +39,10 @@ class AgentToolError(Exception):
     items and jobs of a partially queued request).
     """
 
-    def __init__(self, message: str, data: Any = None) -> None:
+    def __init__(self, message: str, data: Any = None, status: int | None = None) -> None:
         super().__init__(message)
         self.data = data
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,6 @@ class AgentAPI:
 
     def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
-        self._policy_supported = False
         headers = {"X-API-Token": settings.token} if settings.token else {}
         self.http = http or httpx.AsyncClient(
             base_url=settings.url, headers=headers, timeout=httpx.Timeout(30.0),
@@ -169,12 +169,23 @@ class AgentAPI:
 
     async def _require_policy_support(self) -> None:
         """Writes rely on the server to enforce this client's scope and queue limits, so
-        refuse them against a server (an older KIYORA_MCP_URL) that would ignore the headers."""
-        if self._policy_supported:
-            return
+        refuse them against a server (an older KIYORA_MCP_URL) that would ignore the headers.
+
+        Checked before every write, never cached: the configured URL can be restarted or
+        rolled back under a long-lived client. Only an absent route or a lower version means
+        "too old"; a rejected token or an unreachable server is reported as that, and any
+        other failure as an inability to verify. All of them refuse the write."""
         try:
             queue = await self.call("GET", "/api/queue")
-        except AgentToolError:
+        except AgentToolError as exc:
+            if exc.status != 404:
+                if exc.status is None or exc.status == 401:
+                    raise
+                raise AgentToolError(
+                    f"Could not verify that Kiyora enforces agent limits, so changes are "
+                    f"refused: {exc}",
+                    status=exc.status,
+                ) from exc
             queue = None
         version = queue.get("agent_policy") if isinstance(queue, dict) else None
         if not isinstance(version, int) or version < MIN_AGENT_POLICY:
@@ -183,7 +194,6 @@ class AgentAPI:
                 "(paid scope and queue size), so changes are refused. Update it or point "
                 "KIYORA_MCP_URL at a current server."
             )
-        self._policy_supported = True
 
     async def call(self, method: str, path: str, *, json: Any = None, params: Any = None) -> Any:
         if method.upper() != "GET":
@@ -199,7 +209,9 @@ class AgentAPI:
         except httpx.HTTPError as exc:
             raise AgentToolError(f"Kiyora request failed: {exc}") from exc
         if response.status_code == 401:
-            raise AgentToolError("Kiyora rejected the token. Set KIYORA_MCP_TOKEN to the UI token.")
+            raise AgentToolError(
+                "Kiyora rejected the token. Set KIYORA_MCP_TOKEN to the UI token.", status=401,
+            )
         if response.status_code >= 400:
             try:
                 body = response.json()
@@ -207,7 +219,8 @@ class AgentAPI:
             except (ValueError, AttributeError):
                 body, detail = None, response.text
             raise AgentToolError(
-                f"Kiyora refused the request ({response.status_code}): {detail}", data=body,
+                f"Kiyora refused the request ({response.status_code}): {detail}",
+                data=body, status=response.status_code,
             )
         return response.json()
 

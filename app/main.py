@@ -5818,11 +5818,14 @@ async def _studio_batch_response(
 class _BatchPartial(Exception):
     """Some takes of a bulk request were queued before one failed; nothing is rolled back."""
 
-    def __init__(self, status: int, message: str, jobs: list[dict], total: int) -> None:
+    def __init__(
+        self, status: int, message: str, jobs: list[dict], total: int, profile: str,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.jobs = jobs
         self.total = total
+        self.profile = profile
 
 
 def _job_failure(exc: Exception) -> tuple[int, str]:
@@ -5853,7 +5856,7 @@ def _studio_partial_response(
             "items": [_studio_item_view(item) for item in items],
             "jobs": partial.jobs,
             "options": {
-                "profile": payload.get("profile"),
+                "profile": partial.profile,
                 "params": payload.get("params") if isinstance(payload.get("params"), dict) else {},
             },
             "project": _studio_detail(project_id),
@@ -5900,6 +5903,9 @@ async def _studio_run_items(
         raise HTTPException(400, "profile must be a string")
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
     project = db.get_project(project_id) or {}
+    # Resolve the effective profile once. Every take of this operation runs on it, and a
+    # failure reports it, so a later resume cannot pick up a changed project default.
+    effective = _studio_profile_id(project, profile, produce=True)
     jobs: list[dict] = []
     for item in items:
         if only_pending:
@@ -5909,11 +5915,11 @@ async def _studio_run_items(
             item = fresh
         try:
             jobs.append(await _studio_job(
-                project, item, {"profile": profile, "params": params}, produce=True,
+                project, item, {"profile": effective, "params": params}, produce=True,
             ))
         except Exception as exc:
             status, message = _job_failure(exc)
-            raise _BatchPartial(status, message, jobs, len(items)) from exc
+            raise _BatchPartial(status, message, jobs, len(items), effective) from exc
     return jobs
 
 

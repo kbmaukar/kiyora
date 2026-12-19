@@ -39,6 +39,8 @@ class FakeKiyora:
         self.polled: list[str] = []
         self.fail_reads = False
         self.agent_policy: int | None = 1
+        self.queue_status: int | None = None  # force an HTTP error on /api/queue
+        self.queue_unreachable = False
         self.draft_partial = False
         self.read_delay = 0.0
 
@@ -58,6 +60,10 @@ class FakeKiyora:
                 "llm": {"state": "stopped", "ok": False},
             })
         if path == "/api/queue":
+            if self.queue_unreachable:
+                raise httpx.ConnectError("connection refused", request=request)
+            if self.queue_status:
+                return httpx.Response(self.queue_status, json={"detail": "nope"})
             if self.agent_policy is None:  # an older server without the route
                 return httpx.Response(404, json={"detail": "Not Found"})
             return httpx.Response(200, json={

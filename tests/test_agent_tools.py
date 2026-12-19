@@ -167,11 +167,39 @@ async def test_writes_are_refused_by_a_server_that_cannot_enforce_agent_limits(f
     assert (await run(api, "kiyora_get_job", job_id="j1"))["id"] == "j1"
 
 
-async def test_support_is_probed_once_per_client(fake, make_api):
+async def test_support_is_rechecked_before_every_write_across_a_server_downgrade(fake, make_api):
     api = make_api()
     await run(api, "kiyora_generate", profile="sdxl_fast", prompt="x")
-    await run(api, "kiyora_generate", profile="sdxl_fast", prompt="y")
-    assert [path for _, path, _ in fake.calls].count("/api/queue") == 1
+    assert len(fake.posts) == 1
+
+    fake.agent_policy = None  # the same URL now answers from an older server
+    with pytest.raises(AgentToolError, match="too old to enforce agent limits"):
+        await run(api, "kiyora_generate", profile="sdxl_fast", prompt="y")
+    assert len(fake.posts) == 1
+
+    fake.agent_policy = 1  # and recovers when the current server is back
+    await run(api, "kiyora_generate", profile="sdxl_fast", prompt="z")
+    assert len(fake.posts) == 2
+
+
+async def test_an_unverifiable_server_is_not_called_too_old(fake, make_api):
+    api = make_api()
+    fake.queue_status = 401
+    with pytest.raises(AgentToolError, match="rejected the token") as rejected:
+        await run(api, "kiyora_generate", profile="sdxl_fast", prompt="x")
+    assert "too old" not in str(rejected.value)
+
+    fake.queue_status = 500
+    with pytest.raises(AgentToolError, match="Could not verify") as unverified:
+        await run(api, "kiyora_generate", profile="sdxl_fast", prompt="x")
+    assert "too old" not in str(unverified.value)
+
+    fake.queue_status = None
+    fake.queue_unreachable = True
+    with pytest.raises(AgentToolError, match="not reachable") as unreachable:
+        await run(api, "kiyora_generate", profile="sdxl_fast", prompt="x")
+    assert "too old" not in str(unreachable.value)
+    assert not fake.posts
 
 
 async def test_a_partly_queued_draft_returns_its_takes_and_says_what_is_left(fake, make_api):
