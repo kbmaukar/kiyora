@@ -45,8 +45,8 @@ icon and a word.
 | `--inset` | Fields | `#080C12` | `#F5FAFB` |
 | `--line` / `--ctl` | Hairlines / control edges | `#1A2534` / `#5C7088` | `#B3C5CC` / `#5E7587` |
 | `--text` / `--muted` / `--faint` | Text | `#E7EEF7` / `#8A9BB0` / `#7B8EA6` | `#0C1622` / `#34495D` / `#47596C` |
-| Primary | Mint text · fill | `#6EE7B7` · `#6EE7B7→#67E8F9` | `#096048` · same fill |
-| Studio | Violet text · fill | `#8B8CF8` · `#8B8CF8→#6EE7B7` | `#4343BA` · same fill |
+| Primary | Mint text · fill | `#6EE7B7` · `#6EE7B7→#67E8F9` | `#096048` text · purple fill `#6558DC→#4F63D8` (135°) with white label (`--grad-primary`, `--cta-ink`) |
+| Studio | Violet text · fill | `#8B8CF8` · `#8B8CF8→#6EE7B7` | `#4343BA` · same fill (violet → mint, dark label) |
 | Paid | Gold text · fill | `#FDE047` · `#FDE047→#EAB308` | `#6E5000` · same fill |
 | ok / warn / danger / running | Status text | `#34D399` `#FBBF24` `#FB7185` `#67E8F9` | `#086741` `#7F4B00` `#A81D38` `#085E73` |
 
