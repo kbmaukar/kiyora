@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1155,6 +1155,63 @@ def create_project_asset(asset: dict[str, Any]) -> dict[str, Any]:
             [payload.get(c) for c in columns],
         )
     return get_project_asset(payload["id"])  # type: ignore[return-value]
+
+
+def import_project_bundle(
+    project_id: str,
+    *,
+    uploads: list[dict[str, Any]],
+    assets: list[dict[str, Any]],
+    merge_settings: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[str, int]:
+    """Add imported uploads and cast members and update the project's settings in one commit.
+
+    An asset already on the project (same name, role and upload) is skipped.
+    """
+    columns = [
+        "id", "original_name", "stored_name", "path", "mime", "size", "kind", "created_at",
+    ]
+    asset_columns = [
+        "id", "project_id", "name", "role", "prompt", "negative", "upload_id",
+        "source_job_id", "created_at", "updated_at",
+    ]
+    now = now_iso()
+    added = skipped = 0
+    with connect() as conn:
+        project = conn.execute("SELECT settings FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if project is None:
+            raise LookupError(project_id)
+        for upload in uploads:
+            conn.execute(
+                f"INSERT INTO uploads ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+                [upload.get(c) for c in columns],
+            )
+        known = {
+            (row["name"], row["role"], row["upload_id"])
+            for row in conn.execute(
+                "SELECT name, role, upload_id FROM project_assets WHERE project_id = ?",
+                (project_id,),
+            )
+        }
+        for asset in assets:
+            key = (asset["name"], asset["role"], asset.get("upload_id"))
+            if key in known:
+                skipped += 1
+                continue
+            known.add(key)
+            payload = {"source_job_id": None, "created_at": now, "updated_at": now, **asset}
+            conn.execute(
+                f"INSERT INTO project_assets ({', '.join(asset_columns)}) "
+                f"VALUES ({', '.join('?' for _ in asset_columns)})",
+                [payload.get(c) for c in asset_columns],
+            )
+            added += 1
+        settings = merge_settings(_load_json(project["settings"], {}))
+        conn.execute(
+            "UPDATE projects SET settings = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(settings), now, project_id),
+        )
+    return {"assets": added, "skipped": skipped}
 
 
 def get_project_asset(asset_id: str) -> dict[str, Any] | None:

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import shutil
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db, studio
+from app import config, db, studio, studio_transfer
 
 
 class FakeProfile:
@@ -1929,6 +1930,47 @@ def test_bundle_round_trips_assets_into_another_project(temp_db_for_api):
             files={"file": ("nope.zip", b"not a zip", "application/zip")},
         )
         assert bad.status_code == 400
+
+
+@pytest.mark.parametrize("late_failure", ["missing_file", "commit_error"])
+def test_bundle_import_is_all_or_nothing(temp_db_for_api, monkeypatch, late_failure):
+    import io
+    import json
+    import zipfile
+
+    project = db.create_project({
+        "id": "target", "name": "Target",
+        "settings": {"pins": ["keep"], "prompt_suffix": "old"},
+    })
+    manifest = {
+        "format": "kiyora-studio-assets", "version": 1,
+        "project": {"name": "Source", "look": {"prompt_suffix": "new"}},
+        "assets": [
+            {"name": "First", "role": "prop", "file": "media/000_a.png", "original_name": "a.png"},
+            {"name": "Second", "role": "prop", "file": "media/001_b.png", "original_name": "b.png"},
+        ],
+        "pins": [{"file": "media/000_a.png", "original_name": "a.png"}],
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("manifest.json", json.dumps(manifest))
+        bundle.writestr("media/000_a.png", b"\x89PNG\r\n" + b"a")
+        if late_failure == "commit_error":
+            bundle.writestr("media/001_b.png", b"\x89PNG\r\n" + b"b")
+
+    def boom(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    if late_failure == "commit_error":
+        monkeypatch.setattr(db, "import_project_bundle", boom)
+    expected = studio_transfer.TransferError if late_failure == "missing_file" else sqlite3.OperationalError
+    with pytest.raises(expected):
+        studio_transfer.read_bundle(project["id"], buffer.getvalue(), look=True)
+
+    assert db.get_project("target")["settings"] == project["settings"]
+    assert db.list_project_assets("target") == []
+    assert db.list_uploads() == []
+    assert list(config.INPUT_DIR.iterdir()) == []
 
 
 def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_api):

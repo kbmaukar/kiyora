@@ -196,7 +196,37 @@ def build_bundle(project_id: str, *, allow: Allow) -> bytes:
     return buffer.getvalue()
 
 
-def _register_file(bundle: zipfile.ZipFile, arc: str, original_name: str) -> str:
+def _manifest(bundle: zipfile.ZipFile) -> dict[str, Any]:
+    if len(bundle.namelist()) > MAX_ENTRIES:
+        raise TransferError("Bundle holds too many files")
+    try:
+        info = bundle.getinfo(MANIFEST)
+    except KeyError as exc:
+        raise TransferError("Bundle has no manifest") from exc
+    if info.file_size > MAX_MANIFEST_BYTES:
+        raise TransferError("Bundle manifest is too large")
+    try:
+        manifest = json.loads(bundle.read(info))
+    except ValueError as exc:
+        raise TransferError("Bundle manifest is not valid JSON") from exc
+    if not isinstance(manifest, dict) or manifest.get("format") != BUNDLE_FORMAT:
+        raise TransferError("That file is not a Kiyora asset bundle")
+    if int(manifest.get("version") or 0) > BUNDLE_VERSION:
+        raise TransferError("Bundle was made by a newer Kiyora")
+    return manifest
+
+
+def _entries(manifest: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    entries = manifest.get(key) or []
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("file") or "", str) for entry in entries
+    ):
+        raise TransferError("Bundle manifest is malformed")
+    return entries
+
+
+def _plan_upload(bundle: zipfile.ZipFile, arc: str, original_name: str) -> dict[str, Any]:
+    """Check one referenced file and describe the upload row it will become; writes nothing."""
     try:
         info = bundle.getinfo(arc)
     except KeyError as exc:
@@ -207,36 +237,40 @@ def _register_file(bundle: zipfile.ZipFile, arc: str, original_name: str) -> str
     original = media.safe_name(original_name or Path(arc).name)
     if not Path(original).suffix:
         original += Path(arc).suffix
-    stored = f"{upload_id}_{original}"
-    target = config.INPUT_DIR / stored
-    written = 0
-    with bundle.open(info) as source, target.open("wb") as handle:
-        while chunk := source.read(1024 * 1024):
-            written += len(chunk)
-            if written > config.MAX_UPLOAD_BYTES:
-                handle.close()
-                target.unlink(missing_ok=True)
-                raise TransferError(f"{arc} exceeds the upload size limit")
-            handle.write(chunk)
     mime = media.guess_mime(original)
     kind = media.classify(mime, original)
     if kind == "file":
-        target.unlink(missing_ok=True)
         raise TransferError(f"{arc} is not an image or video")
-    db.create_upload({
+    stored = f"{upload_id}_{original}"
+    return {
         "id": upload_id,
         "original_name": original,
         "stored_name": stored,
-        "path": str(target),
+        "path": str(config.INPUT_DIR / stored),
         "mime": mime,
-        "size": written,
+        "size": 0,
         "kind": kind,
         "created_at": db.now_iso(),
-    })
-    return upload_id
+    }
+
+
+def _stage_file(bundle: zipfile.ZipFile, arc: str, upload: dict[str, Any]) -> None:
+    target = Path(upload["path"])
+    written = 0
+    with bundle.open(arc) as source, target.open("wb") as handle:
+        while chunk := source.read(1024 * 1024):
+            written += len(chunk)
+            if written > config.MAX_UPLOAD_BYTES:
+                raise TransferError(f"{arc} exceeds the upload size limit")
+            handle.write(chunk)
+    upload["size"] = written
 
 
 def read_bundle(project_id: str, data: bytes, *, look: bool = False) -> dict[str, int]:
+    """Import a bundle all at once: validate everything, write the files, commit once.
+
+    Any failure leaves the project, the uploads table and the input directory as they were.
+    """
     if not db.get_project(project_id):
         raise TransferError("Project not found")
     try:
@@ -244,50 +278,79 @@ def read_bundle(project_id: str, data: bytes, *, look: bool = False) -> dict[str
     except zipfile.BadZipFile as exc:
         raise TransferError("That file is not a Kiyora asset bundle") from exc
     with bundle:
-        if len(bundle.namelist()) > MAX_ENTRIES:
-            raise TransferError("Bundle holds too many files")
-        try:
-            info = bundle.getinfo(MANIFEST)
-        except KeyError as exc:
-            raise TransferError("Bundle has no manifest") from exc
-        if info.file_size > MAX_MANIFEST_BYTES:
-            raise TransferError("Bundle manifest is too large")
-        try:
-            manifest = json.loads(bundle.read(info))
-        except ValueError as exc:
-            raise TransferError("Bundle manifest is not valid JSON") from exc
-        if not isinstance(manifest, dict) or manifest.get("format") != BUNDLE_FORMAT:
-            raise TransferError("That file is not a Kiyora asset bundle")
-        if int(manifest.get("version") or 0) > BUNDLE_VERSION:
-            raise TransferError("Bundle was made by a newer Kiyora")
-        counts = {"assets": 0, "pins": 0, "look": 0, "skipped": 0}
-        registered: dict[str, str] = {}
+        manifest = _manifest(bundle)
+        skipped = 0
+        cast = []
+        for asset in _entries(manifest, "assets"):
+            name = str(asset.get("name") or "").strip()[:60]
+            if not name:
+                skipped += 1
+                continue
+            cast.append((asset, name))
+        pins = _entries(manifest, "pins")
 
-        def upload_for(arc: str | None, name: str = "") -> str | None:
+        uploads: dict[str, dict[str, Any]] = {}
+
+        def plan(entry: dict[str, Any]) -> str | None:
+            arc = entry.get("file")
             if not arc:
                 return None
-            if arc not in registered:
-                registered[arc] = _register_file(bundle, str(arc), name)
-            return registered[arc]
+            if arc not in uploads:
+                uploads[arc] = _plan_upload(bundle, arc, str(entry.get("original_name") or ""))
+            return uploads[arc]["id"]
 
-        for asset in manifest.get("assets") or []:
-            if not isinstance(asset, dict):
-                continue
-            upload_id = upload_for(asset.get("file"), str(asset.get("original_name") or ""))
-            if _new_asset(project_id, asset, upload_id):
-                counts["assets"] += 1
-            else:
-                counts["skipped"] += 1
-        pin_ids = []
-        for pin in manifest.get("pins") or []:
-            if isinstance(pin, dict):
-                upload_id = upload_for(pin.get("file"), str(pin.get("original_name") or ""))
-                if upload_id:
-                    pin_ids.append(upload_id)
-        counts["pins"] = _add_pins(project_id, pin_ids)
+        assets = [
+            {
+                "id": uuid.uuid4().hex,
+                "project_id": project_id,
+                "name": name,
+                "role": str(asset.get("role") or "character"),
+                "prompt": str(asset.get("prompt") or "")[:2000],
+                "negative": str(asset.get("negative") or "")[:1000],
+                "upload_id": plan(asset),
+            }
+            for asset, name in cast
+        ]
+        pin_ids = list(dict.fromkeys(upload_id for pin in pins if (upload_id := plan(pin))))
         project_info = manifest.get("project")
         bundled_look = project_info.get("look") if isinstance(project_info, dict) else None
-        if look and isinstance(bundled_look, dict) and _apply_look(project_id, bundled_look):
-            counts["look"] = 1
-    db.touch_project(project_id)
-    return counts
+        look_patch = {
+            key: bundled_look[key]
+            for key in LOOK_KEYS
+            if look and isinstance(bundled_look, dict)
+            and bundled_look.get(key) not in (None, "", [], {})
+        }
+
+        def merge(settings: dict[str, Any]) -> dict[str, Any]:
+            merged = dict(settings)
+            known = _pins({"settings": merged})
+            if pin_ids:
+                merged["pins"] = [*known, *(pin for pin in pin_ids if pin not in known)]
+            merged.update(look_patch)
+            return merged
+
+        written: list[Path] = []
+        try:
+            for arc, upload in uploads.items():
+                written.append(Path(upload["path"]))
+                _stage_file(bundle, arc, upload)
+            result = db.import_project_bundle(
+                project_id, uploads=list(uploads.values()), assets=assets, merge_settings=merge,
+            )
+        except LookupError as exc:
+            _discard(written)
+            raise TransferError("Project not found") from exc
+        except BaseException:
+            _discard(written)
+            raise
+    return {
+        "assets": result["assets"],
+        "pins": len(pin_ids),
+        "look": 1 if look_patch else 0,
+        "skipped": skipped + result["skipped"],
+    }
+
+
+def _discard(paths: list[Path]) -> None:
+    for path in paths:
+        path.unlink(missing_ok=True)
