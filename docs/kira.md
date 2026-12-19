@@ -20,9 +20,12 @@ cannot enqueue paid GPU jobs; paid generation stays a UI decision behind its
 confirmation (`paid_confirm`, on by default).
 
 **Modes and sandbox.** When bubblewrap is available and `KIYORA_CHAT_SANDBOX` is
-`auto` (default) or `strict`, `app/sandbox.py` wraps each run in `bubblewrap` and
-adds `--standalone`, because the default CLI delegates tool execution to OpenCode's
-shared service, which would sit outside the namespace. Three layouts apply under
+`auto` (default) or `strict`, `app/sandbox.py` wraps each interactive Chat run in
+`bubblewrap` and adds `--standalone`, because the default CLI delegates tool
+execution to OpenCode's shared service, which would sit outside the namespace.
+The one-shot Enhance rewrite (`ChatManager.rewrite_prompt`, ephemeral) skips policy
+resolution, so it is neither wrapped nor subject to the `strict` check; its
+`kira-prompt` agent denies every action instead. Three layouts apply to Chat under
 bubblewrap:
 
 - **Guide** (Admin off) runs from a staged runtime under

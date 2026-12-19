@@ -68,7 +68,8 @@ under `KIYORA_MODELS_DIR`. Adding a profile needs only the two JSON files.
   `_make_job()`, so validation, LoRA and spend rules never fork.
 - **Content policy:** shipped workflows and samples are standard/SFW. Rated content
   comes only from an explicit overlay with an enabled advanced policy.
-- **Kira's filesystem isolation needs bubblewrap.** With bubblewrap available and
+- **Kira's filesystem isolation needs bubblewrap and covers interactive Chat.**
+  With bubblewrap available and
   `KIYORA_CHAT_SANDBOX` at `auto` or `strict`, Guide sees only its staged runtime,
   Admin reads the repo read-only and Workspace writes only its own clone. Without it
   (`off`, or `auto` with no bubblewrap) no filesystem policy applies. The mask covers

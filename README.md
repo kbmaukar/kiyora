@@ -201,7 +201,7 @@ kiyora-wsl down                # refuses while a job is active unless --force
 
 - **Profile** — what kind of job to run. Grouped **Image / Edit / Video / Utility**.
 - **Prompt / Negative** — the description and exclusions.
-- **Enhance prompt** — rewrites a short prompt with the local Qwen3 LLM or Kira (Settings → Generation).
+- **Enhance prompt** — rewrites a short prompt with the assistant provider chosen in Settings → Assistant → Provider (local Qwen by default), the same one Chat uses.
 - **Drop zone** — image or video input for edit/animate profiles. It is hidden
   when the selected profile does not use an input.
 - **Presets** — quality/effort, aspect, creativity (per profile).
@@ -1040,10 +1040,13 @@ The **Assistant** button opens **Kira**, the studio assistant built into Kiyora.
 Kira wraps the local [OpenCode](https://opencode.ai) CLI with two project
 agents:
 
+The access below assumes the sandbox described under **Confinement**; without
+it, only OpenCode's permission rules apply.
+
 | Mode | Agent | Default model | Access |
 |---|---|---|---|
 | **Guide** (default) | `kira-guide` | `opencode/deepseek-v4.1-flash-free` (200k, $0) | Live UI snapshot, catalogue and typed stack tools. No repository, no shell, no logs. Web fetch limited to an allowlist of documentation sites. |
-| **Admin** | `kira-admin` | `opencode-go/deepseek-v4.1-flash` (500k, paid) | Repository (including `.git`), `data/` and models read-only, plus shell for inspection. Every write fails with `EROFS`; it returns patches. |
+| **Admin** | `kira-admin` | `opencode-go/deepseek-v4.1-flash` (500k, paid) | Repository (including `.git`), `data/` and models read-only, plus shell for inspection. Under the sandbox every write fails with `EROFS`; it returns patches. |
 | **Admin + Workspace** | `kira-admin` | same | A throwaway clone per chat is the only writable tree. Edit, test and commit there; the real repo stays read-only. |
 
 The toggles are in the drawer header. Guide mode is **enforced by OpenCode
@@ -1051,22 +1054,30 @@ permissions**, not just by a prompt, so prompt injection cannot turn it into a
 shell. A small selector next to the toggle switches between the free and paid
 Flash tier; the choice is remembered in this browser and validated server-side.
 
-**Confinement.** Every assistant run executes under
+**Confinement.** Interactive Chat runs execute under
 [bubblewrap](https://github.com/containers/bubblewrap) with
-`opencode run --standalone`, so tool calls happen inside the namespace rather
-than in OpenCode's shared background service. OpenCode's `worktree/`, `repos/`,
-`snapshot/` and `shell/` stores are masked; only its session database is
-writable. `~/.ssh`, `~/.aws`, `~/.gnupg` and the Windows drives are masked, and
-host-level commands (`sudo`, `systemctl`, `mount`, `dd`, `git push`,
-`kiyora stop/restart`) are denied. There is no git remote to push to.
+`opencode run --standalone` when bubblewrap is available and
+`KIYORA_CHAT_SANDBOX` is `auto` (default) or `strict`, so tool calls happen inside
+the namespace rather than in OpenCode's shared background service. Without
+bubblewrap, `auto` runs with no filesystem boundary, `strict` refuses to run, and
+`off` disables the namespace. In that state Guide runs from a staged working
+directory (not a boundary) and Admin uses the Kiyora process's own permissions with
+auto-approved tool calls. Under bubblewrap, OpenCode's `worktree/`, `repos/`,
+`snapshot/` and `shell/` stores are masked and only its session database is
+writable. `~/.ssh`, `~/.aws`, `~/.gnupg` and the Windows drives are masked, but
+repo files such as `.env` stay readable in Admin. Host-level commands (`sudo`,
+`systemctl`, `mount`, `dd`, `git push`, `kiyora stop/restart`) are denied by
+permission rules, and a Workspace clone has no git remote to push to. The one-shot
+**Enhance prompt** rewrite through OpenCode uses the tool-free `kira-prompt` agent
+(every action denied); it does not go through the sandbox or the `strict` check.
 
-**Guide** does not mount the repository at all. It runs from a staged runtime
+Under bubblewrap, **Guide** does not mount the repository at all. It runs from a staged runtime
 under `~/.local/state/kiyora/guide/<session>` with only its agent, the skills, the
 action plugin and `data/chat/` (the live snapshot and catalogue). Shell
 interpreters and network clients are masked on top, so Guide cannot inspect
 code even if a tool rule changes.
 
-**Admin** mounts the repo, `.git`, `data/` and the models read-only. Shell works
+Under bubblewrap, **Admin** mounts the repo, `.git`, `data/` and the models read-only. Shell works
 for `git log`, `rg` and similar, but an edit or commit fails with `EROFS`.
 
 **Workspace** creates a `git clone --dissociate` per chat under
@@ -1527,7 +1538,8 @@ back to the built-in default for that mode.
 
 - Kiyora is a **single-user, localhost tool**. It has no accounts or roles.
 - Guide mode is read-only by OpenCode permissions. Admin mode can edit files,
-  run shell commands and control the stack; only enable it when needed.
+  run shell commands and control the stack; only enable it when needed, and note
+  that without bubblewrap its filesystem access is not confined.
 - If you bind to `0.0.0.0`, set `KIYORA_UI_TOKEN` and open the UI once with
   `http://host:7860/?token=<token>` (stored in `localStorage`). Prefer a tunnel
   with its own auth over direct exposure.
