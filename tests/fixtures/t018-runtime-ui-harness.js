@@ -198,6 +198,7 @@ let resolveCancel;
 let editDeferred = false;
 let resolveEdit;
 let resolveBundle;
+const lookups = {};
 const fetch = async (url, options = {}) => {
   requests.push({ url, options });
   if (url === "/api/workflows/import") {
@@ -334,6 +335,20 @@ const fetch = async (url, options = {}) => {
       resolveBundle = () => resolve(response);
     });
   }
+  if (url.startsWith("/api/studio/projects/lookup-")) {
+    return new Promise((resolve) => {
+      lookups[url] = () => resolve(
+        url.endsWith("fail")
+          ? jsonResponse({ detail: "lookup A failed" }, 500)
+          : jsonResponse({
+              id: "lookup-ok",
+              assets: [{ id: "asset-1", name: "Lantern", role: "prop" }],
+              pins: [],
+              settings: {},
+            }),
+      );
+    });
+  }
   if (url === "/api/jobs/deep-recovery") {
     return jsonResponse({
       id: "deep-recovery",
@@ -357,6 +372,7 @@ const context = {
   EventSource,
   Headers,
   FormData,
+  TextDecoder,
   URL,
   URLSearchParams,
   clearInterval() {},
@@ -418,6 +434,7 @@ globalThis.t018UiHarness = {
   syncStudioBatchControls,
   submitStudioBatchEdit,
   importStudioBundle,
+  loadStudioTransferSource,
   studioEditSources,
   setStudioEditSources,
 };`,
@@ -748,6 +765,38 @@ async function main() {
   assert.equal(harness.STUDIO.project.id, "proj-b");
   assert.equal(harness.STUDIO.transfer.dialog, dialogB);
   assert.equal(harness.STUDIO.transfer.projectId, "proj-b");
+
+  // A source lookup from a closed dialog must not show its error or rows in the next one.
+  const lookupDialog = () => ({
+    dialog: Symbol("dialog"), projectId: "proj-b", source: null, detail: null, request: null,
+  });
+  for (const [id, expectsError] of [["lookup-fail", true], ["lookup-ok", false]]) {
+    harness.STUDIO.transfer = lookupDialog();
+    const staleLookup = harness.loadStudioTransferSource(id);
+    while (!lookups["/api/studio/projects/" + id]) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const reopened = lookupDialog();
+    harness.STUDIO.transfer = reopened;
+    bySelector("#studio-transfer-error").textContent = "";
+    bySelector("#studio-transfer-pick").innerHTML = "";
+    lookups["/api/studio/projects/" + id]();
+    await staleLookup;
+    assert.equal(bySelector("#studio-transfer-error").textContent, "", expectsError ? "error" : "rows");
+    assert.equal(bySelector("#studio-transfer-pick").children.length, 0);
+    assert.equal(harness.STUDIO.transfer.detail, null);
+  }
+
+  // The current lookup still renders.
+  harness.STUDIO.transfer = lookupDialog();
+  const liveLookup = harness.loadStudioTransferSource("lookup-ok");
+  while (!lookups["/api/studio/projects/lookup-ok"]) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  lookups["/api/studio/projects/lookup-ok"]();
+  await liveLookup;
+  assert.equal(harness.STUDIO.transfer.detail.id, "lookup-ok");
+  assert.equal(bySelector("#studio-transfer-pick").children.length, 1);
 
   harness.state.currentJob = {
     ...retryable,

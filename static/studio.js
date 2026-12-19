@@ -3032,11 +3032,15 @@ async function loadStudioTransferSource(projectId) {
   pick.innerHTML = "";
   $("#btn-studio-transfer-import").disabled = true;
   studioTransferError("");
-  STUDIO.transfer = { ...STUDIO.transfer, source: projectId || null, detail: null };
+  const { dialog } = STUDIO.transfer;
+  const lookup = Symbol("studio-transfer-lookup");
+  STUDIO.transfer = { ...STUDIO.transfer, source: projectId || null, detail: null, lookup };
   if (!projectId) return;
+  // Only the latest lookup of this dialog may touch it, on success or failure.
+  const current = () => STUDIO.transfer.dialog === dialog && STUDIO.transfer.lookup === lookup;
   try {
     const detail = await api("/api/studio/projects/" + encodeURIComponent(projectId));
-    if (STUDIO.transfer.source !== projectId) return;
+    if (!current()) return;
     STUDIO.transfer.detail = detail;
     const assets = detail.assets || [];
     const pins = detail.pins || [];
@@ -3065,7 +3069,7 @@ async function loadStudioTransferSource(projectId) {
     }
     $("#btn-studio-transfer-import").disabled = false;
   } catch (error) {
-    studioTransferError(error.message);
+    if (current()) studioTransferError(error.message);
   }
 }
 
