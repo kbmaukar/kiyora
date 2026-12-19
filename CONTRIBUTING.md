@@ -16,10 +16,11 @@ Before opening a pull request:
 ## Tests
 
 CI's **Validate** job is the required gate and stays around a minute: lint, the
-`critical` tests, a JS syntax check and a package build. **Extended** runs the
-rest of the suite when setup, launcher, runtime or workflow paths change
-(`scripts/ci_applicability.py`, which has its own test) or on demand from the
-Actions tab. Budgets: a job is capped at 5 minutes and a test step at 2.
+`critical` tests, a syntax check of every `static/*.js` and a package build.
+**Extended** runs the rest of the suite for any change except a short fast-only
+list (frontend assets, root docs, and app modules only critical tests import;
+see `scripts/ci_applicability.py`, which has its own test), or on demand from
+the Actions tab. Budgets: a job is capped at 5 minutes and a test step at 2.
 
 Pick the cheapest layer that catches the failure:
 
@@ -40,6 +41,10 @@ Rules for new tests:
   tier and states why in its docstring.
 - To add a module to the critical tier, add it to `tests/critical_modules.py`.
   Keep that tier fast, in-process and under ~30 s.
+- Optional-extra suites (the MCP SDK tests) install the extra from a lock in
+  Validate and fail rather than skip when `CI` is set. Test shared tool policy
+  against the plain HTTP fake (`tests/fake_kiyora.py`) and keep only the SDK
+  boundary in the SDK-gated module. Fixtures close the clients they create.
 - Remove a test only when a measured overlap shows a cheaper test catches the
   same regression, and replace before you delete. Line coverage alone does not
   prove that: it only points at candidates.

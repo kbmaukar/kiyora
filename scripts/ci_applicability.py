@@ -3,6 +3,11 @@
 Reads NUL-separated changed paths on stdin (`git diff --name-only -z`) and prints
 `key=value` lines for $GITHUB_OUTPUT. Validate always runs; this gates Extended,
 the slower launcher/setup/runtime suites (`pytest -m "not critical"`).
+
+Extended is the default. Those suites read config, the model catalog, templates,
+workflows, docs and packaged assets, so only paths on the short fast-only lists
+below skip them. `tests/test_ci_applicability.py` checks that no fast-only app
+module is imported directly by an extended suite.
 """
 
 from __future__ import annotations
@@ -13,30 +18,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# What the extended suites read: launchers, install and packaging inputs, the
-# runtime/setup modules they exercise, and bundled workflows and assets.
-EXTENDED_PREFIXES = (
-    "deploy/",
-    ".opencode/",
-    "workflows/",
-    "loras/",
-    "models/",
-    "tests/fixtures/",
-)
-EXTENDED_FILES = frozenset({
-    "install.sh",
-    "run.sh",
-    "pyproject.toml",
-    "requirements-dev.lock",
-    ".github/workflows/ci.yml",
-    "scripts/ci_applicability.py",
-    "tests/conftest.py",
-    "tests/critical_modules.py",
+FAST_ONLY_FILES = frozenset({
+    "README.md", "CONTRIBUTING.md", "AGENTS.md", "BRANDS.md", "LICENSE", "NOTICE",
+    "tests/fake_kiyora.py",
 })
-EXTENDED_MODULES = frozenset({
-    "cli", "kira_cli", "lumi_cli", "lora_cli", "stack", "processes", "migration",
-    "overlays", "model_setup", "llm_runtime", "comfy_runtime", "release_preflight",
-    "assistant_providers", "hardware",
+# Served frontend assets: the critical frontend contract tests cover them.
+FAST_ONLY_PREFIXES = ("static/",)
+# App modules only the critical tier tests directly.
+FAST_ONLY_MODULES = frozenset({
+    "actions", "agent_tools", "comfy", "editor_contract", "editor_inpaint", "mcp_server",
+    "media", "naming", "output_capabilities", "paid", "presets", "recipes", "region_edit",
+    "schemas", "studio_transfer", "webhooks", "workflow_import",
 })
 
 
@@ -49,22 +41,21 @@ def _critical_modules() -> frozenset[str]:
     return module.CRITICAL_MODULES
 
 
-def extended_applies(paths: list[str], critical: frozenset[str]) -> bool:
-    for path in paths:
-        if path in EXTENDED_FILES or path.startswith(EXTENDED_PREFIXES):
-            return True
-        parts = Path(path).parts
-        if len(parts) == 2 and parts[0] == "app" and Path(path).stem in EXTENDED_MODULES:
-            return True
+def _needs_extended(path: str, critical: frozenset[str]) -> bool:
+    if path in FAST_ONLY_FILES or path.startswith(FAST_ONLY_PREFIXES):
+        return False
+    parts = Path(path).parts
+    stem = Path(path).stem
+    if len(parts) == 2 and parts[0] == "app":
+        return stem not in FAST_ONLY_MODULES
+    if len(parts) == 2 and parts[0] == "tests" and stem.startswith("test_"):
         # A changed test the critical tier does not run would otherwise run nowhere.
-        if (
-            len(parts) == 2
-            and parts[0] == "tests"
-            and Path(path).name.startswith("test_")
-            and Path(path).stem not in critical
-        ):
-            return True
-    return False
+        return stem not in critical
+    return True
+
+
+def extended_applies(paths: list[str], critical: frozenset[str]) -> bool:
+    return any(_needs_extended(path, critical) for path in paths)
 
 
 def main() -> None:
