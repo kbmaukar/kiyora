@@ -269,3 +269,55 @@ def test_guide_permissions_and_plugin_cover_every_studio_tool():
     for op in actions.AGENT_OPS:
         assert f"- action: {op}\n" in guide, op
     assert "/tools" in plugin and "spec.input_schema" in plugin
+
+
+def _failed_job(job_id: str, profile: str, **extra):
+    from app import db
+
+    return db.create_job({
+        "id": job_id, "profile": profile, "prompt": "x", "status": "failed",
+        "created_at": db.now_iso(), **extra,
+    })
+
+
+def test_kira_retry_is_bound_by_her_scope_and_the_shared_queue(temp_db_for_api):
+    import app.main as main
+    from app import db
+
+    _failed_job("p" * 32, "wan_t2v_paid", mode="paid", backend="paid-gpu")
+    _failed_job("l" * 32, "sdxl_fast")
+    token = _token()
+
+    def retry(client, job_id):
+        return client.post(
+            "/api/chat/action", json={"op": "retry", "job_id": job_id},
+            headers={"X-Kiyora-Chat-Token": token},
+        )
+
+    with TestClient(main.app) as client:
+        paid = retry(client, "p" * 32)
+        assert paid.status_code == 400 and "paid backend" in paid.text
+        assert db.count_jobs("queued") == 0
+
+        assert retry(client, "l" * 32).status_code == 200
+        assert db.count_jobs("queued") == 1
+
+        for index in range(actions.KIRA_TOOL_SETTINGS.max_queue):
+            db.create_job({
+                "id": f"q{index}".ljust(32, "0"), "profile": "sdxl_fast", "prompt": "x",
+                "status": "queued", "mode": "paid" if index % 2 else "local",
+                "created_at": db.now_iso(),
+            })
+        full = retry(client, "l" * 32)
+        assert full.status_code == 429 and "limit for agents" in full.text
+
+        # The operator's own retry is not an agent request: no scope or queue limit applies.
+        seen = []
+        main_make = main._make_job
+        main._make_job = lambda data: seen.append(data.profile) or {"id": "op"}
+        try:
+            operator = client.post(f"/api/jobs/{'p' * 32}/retry")
+        finally:
+            main._make_job = main_make
+        assert operator.status_code == 200 and seen == ["wan_t2v_paid"]
+    actions.revoke(token)

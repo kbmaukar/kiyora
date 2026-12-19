@@ -106,7 +106,7 @@ def test_queue_limit_counts_every_scope_and_the_whole_draft(temp_db_for_api, mon
         )
         assert too_many.status_code == 429
         assert client.get(base).json()["items"] == []
-        assert client.get("/api/queue").json() == {"queued": 6, "running": 0, "depth": 6}
+        assert client.get("/api/queue").json()["depth"] == 6
 
 
 async def test_overlapping_agent_requests_cannot_both_take_the_last_slot(
@@ -125,7 +125,7 @@ async def test_overlapping_agent_requests_cannot_both_take_the_last_slot(
         "json": {"profile": "sdxl_fast", "prompt": "x"},
         "headers": {"X-Kiyora-Agent-Queue-Limit": "1"},
     }
-    async with httpx.AsyncClient(
+    async with main.app.router.lifespan_context(main.app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://kiyora.test",
     ) as client:
         first = asyncio.create_task(client.post("/api/jobs", **request))

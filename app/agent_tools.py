@@ -25,6 +25,7 @@ TERMINAL = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 MAX_WAIT_S = 600
 POLL_S = 2.0
 FIRST_READ_S = 5.0
+MIN_AGENT_POLICY = 1
 TAKE_LIMIT = 8
 ANCHOR_KEYS = (
     "prompt", "negative", "seed", "media", "job_id", "upload_id", "continue_from", "profile",
@@ -32,7 +33,15 @@ ANCHOR_KEYS = (
 
 
 class AgentToolError(Exception):
-    """A tool call that cannot be honoured; the message is safe to show the agent."""
+    """A tool call that cannot be honoured; the message is safe to show the agent.
+
+    `data` is the server's JSON error body when it sent one (for example the committed
+    items and jobs of a partially queued request).
+    """
+
+    def __init__(self, message: str, data: Any = None) -> None:
+        super().__init__(message)
+        self.data = data
 
 
 @dataclass(frozen=True)
@@ -147,6 +156,7 @@ class AgentAPI:
 
     def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
+        self._policy_supported = False
         headers = {"X-API-Token": settings.token} if settings.token else {}
         self.http = http or httpx.AsyncClient(
             base_url=settings.url, headers=headers, timeout=httpx.Timeout(30.0),
@@ -157,7 +167,27 @@ class AgentAPI:
         link_base = self.settings.link_base
         return self.settings.url if link_base is None else link_base
 
+    async def _require_policy_support(self) -> None:
+        """Writes rely on the server to enforce this client's scope and queue limits, so
+        refuse them against a server (an older KIYORA_MCP_URL) that would ignore the headers."""
+        if self._policy_supported:
+            return
+        try:
+            queue = await self.call("GET", "/api/queue")
+        except AgentToolError:
+            queue = None
+        version = queue.get("agent_policy") if isinstance(queue, dict) else None
+        if not isinstance(version, int) or version < MIN_AGENT_POLICY:
+            raise AgentToolError(
+                f"The Kiyora server at {self.settings.url} is too old to enforce agent limits "
+                "(paid scope and queue size), so changes are refused. Update it or point "
+                "KIYORA_MCP_URL at a current server."
+            )
+        self._policy_supported = True
+
     async def call(self, method: str, path: str, *, json: Any = None, params: Any = None) -> Any:
+        if method.upper() != "GET":
+            await self._require_policy_support()
         try:
             response = await self.http.request(
                 method, path, json=json, params=params, headers=self._policy_headers(),
@@ -172,10 +202,13 @@ class AgentAPI:
             raise AgentToolError("Kiyora rejected the token. Set KIYORA_MCP_TOKEN to the UI token.")
         if response.status_code >= 400:
             try:
-                detail = response.json().get("detail", response.text)
-            except ValueError:
-                detail = response.text
-            raise AgentToolError(f"Kiyora refused the request ({response.status_code}): {detail}")
+                body = response.json()
+                detail = body.get("detail", response.text)
+            except (ValueError, AttributeError):
+                body, detail = None, response.text
+            raise AgentToolError(
+                f"Kiyora refused the request ({response.status_code}): {detail}", data=body,
+            )
         return response.json()
 
     def _policy_headers(self) -> dict[str, str]:
@@ -203,20 +236,24 @@ class AgentAPI:
         known: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Poll until the job is terminal or the deadline passes, then return the last known
-        state. Status reads count against the deadline too, not just the sleeps."""
+        state. Status reads count against the deadline too, not just the sleeps. With no
+        known state, the first read gets the whole remaining budget; a zero budget means
+        "one snapshot" and is bounded by FIRST_READ_S."""
         deadline = self.deadline(timeout_s) if deadline is None else deadline
         job = known
         while True:
             remaining = deadline - time.monotonic()
             if job is not None and (job.get("status") in TERMINAL or remaining <= 0):
                 return job
+            budget = remaining if remaining > 0 else FIRST_READ_S
             try:
-                job = await asyncio.wait_for(
-                    self.job(job_id), timeout=max(remaining, 0.01 if job else FIRST_READ_S),
-                )
+                job = await asyncio.wait_for(self.job(job_id), timeout=budget)
             except TimeoutError:
                 if job is None:
-                    raise AgentToolError(f"Reading job {job_id} timed out.") from None
+                    raise AgentToolError(
+                        f"Job {job_id}: reading its status timed out after {budget:g}s, "
+                        "so no state was read."
+                    ) from None
                 return job
             if job.get("status") in TERMINAL:
                 return job
@@ -541,15 +578,31 @@ async def kiyora_studio_draft(
 ) -> dict[str, Any]:
     """Draft cheap takes (1-8, random seeds) of a prompt so a direction can be chosen."""
     count = min(max(count, 1), 8)
-    data = await api.call("POST", f"/api/studio/projects/{project_id}/draft", json={
-        "prompt": prompt, "count": count, "profile": profile,
-    })
+    warning = None
+    try:
+        data = await api.call("POST", f"/api/studio/projects/{project_id}/draft", json={
+            "prompt": prompt, "count": count, "profile": profile,
+        })
+    except AgentToolError as exc:
+        data = exc.data
+        if not (isinstance(data, dict) and data.get("partial")):
+            raise
+        # Some takes are already queued: hand back their ids and say what is left.
+        queued = len(data.get("jobs") or [])
+        warning = (
+            f"Only {queued} of {count} takes were queued ({exc}). The draft item and those "
+            f"takes exist; if you want the rest, draft with count={count - queued} rather "
+            "than repeating the whole draft."
+        )
     # One wait budget for the whole draft, not one per take.
     deadline = api.deadline(wait_seconds)
     jobs = [
         await api.finish(job, wait_seconds, deadline=deadline) for job in data.get("jobs", [])
     ]
-    return {"item_id": (data.get("item") or {}).get("id"), "takes": jobs}
+    result = {"item_id": (data.get("item") or {}).get("id"), "takes": jobs}
+    if warning:
+        result["warning"] = warning
+    return result
 
 
 @_tool(writes=True)

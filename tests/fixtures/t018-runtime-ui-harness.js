@@ -301,6 +301,9 @@ const fetch = async (url, options = {}) => {
     }
     return response;
   }
+  if (url.endsWith("/api/studio/projects/project-1/run-pending")) {
+    return jsonResponse({ jobs: [{ id: "resumed", status: "queued" }], project: {} });
+  }
   if (url.endsWith("/api/studio/projects/project-1/batch")) {
     if (batchPartialMode) {
       return jsonResponse({
@@ -308,6 +311,7 @@ const fetch = async (url, options = {}) => {
         partial: true,
         items: [{ id: "item-1", pending: false }, { id: "item-2", pending: true }],
         jobs: [{ id: "batch-job-1", status: "queued" }],
+        options: { profile: "flux3_klein", params: { seed: 7 } },
         project: { id: "project-1", items: [] },
       }, 400);
     }
@@ -444,6 +448,7 @@ globalThis.t018UiHarness = {
   syncStudioBatchControls,
   submitStudioBatchEdit,
   studioResumeItems,
+  runStudioPending,
   importStudioBundle,
   loadStudioTransferSource,
   studioEditSources,
@@ -746,7 +751,7 @@ async function main() {
   await harness.batchStudioItems(true);
   batchPartialMode = false;
   assert.equal(bySelector("#studio-batch-prompts").value, "");
-  assert.deepEqual(harness.STUDIO.resume.get("project-1"), ["item-2"]);
+  assert.deepEqual(harness.STUDIO.resume.get("project-1").ids, ["item-2"]);
   harness.STUDIO.project = {
     id: "project-1",
     items: [
@@ -759,6 +764,13 @@ async function main() {
     harness.studioResumeItems(harness.STUDIO.project).map((item) => item.id),
     ["item-2"],
   );
+  // Resuming runs with the profile and params the failed request used, not the board's default.
+  await harness.runStudioPending();
+  const resumeRequest = requests.filter((entry) => entry.url.endsWith("/run-pending")).pop();
+  assert.deepEqual(JSON.parse(resumeRequest.options.body), {
+    profile: "flux3_klein", params: { seed: 7 }, item_ids: ["item-2"],
+  });
+  assert.equal(harness.STUDIO.resume.has("project-1"), false);
   harness.STUDIO.resume.clear();
 
   // A batch edit finishing for project A must not clear what is staged for B.

@@ -1326,6 +1326,9 @@ class AgentPolicy:
 
 
 _agent_policy: ContextVar[AgentPolicy | None] = ContextVar("agent_policy", default=None)
+# Advertised on /api/health. Agent clients that rely on the server to enforce their
+# scope and queue limits refuse to write to a server that does not report it.
+AGENT_POLICY_VERSION = 1
 _admission_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
@@ -2706,7 +2709,16 @@ async def chat_action(
             job = _require_job(data.job_id)
             if job["status"] in {"queued", "running"}:
                 raise HTTPException(409, "that job is still queued or running")
-            body = await retry_job(data.job_id, None)
+            # Kira's own limits (not caller headers) bind this retry like her other tools.
+            kira = actions.KIRA_TOOL_SETTINGS
+            policy_token = _agent_policy.set(
+                AgentPolicy(local_only=not kira.allow_paid, queue_limit=kira.max_queue)
+            )
+            try:
+                async with _agent_admission():
+                    body = await retry_job(data.job_id, None)
+            finally:
+                _agent_policy.reset(policy_token)
         else:  # pragma: no cover - allows() already filtered the set
             raise HTTPException(400, "unknown action")
     except stack.StackError as exc:
@@ -4468,9 +4480,11 @@ async def uploads(limit: int = 30):
 
 @app.get("/api/queue")
 async def queue_summary():
-    """The shared queue across every scope, from one cheap count."""
+    """The shared queue across every scope, from one cheap count. Also the capability probe
+    agent clients use before writing (see AGENT_POLICY_VERSION)."""
     counts = db.active_queue_counts()
-    return {**counts, "depth": counts["queued"] + counts["running"]}
+    return {**counts, "depth": counts["queued"] + counts["running"],
+            "agent_policy": AGENT_POLICY_VERSION}
 
 
 @app.get("/api/metrics")
@@ -5586,8 +5600,10 @@ async def studio_delete_project(project_id: str, keep_jobs: bool = True):
 
 @app.post("/api/studio/projects/{project_id}/draft")
 async def studio_draft(project_id: str, data: StudioDraftRequest):
-    project = _require_studio_project(project_id)
-    async with _agent_admission(data.count):
+    _require_studio_project(project_id)
+    request = {"profile": data.profile, "params": data.params}
+    async with _agent_admission(data.count), _project_lock(project_id):
+        await _studio_preflight(project_id, request, produce=False)
         try:
             item = studio.add_items(project_id, [{
                 "kind": "draft",
@@ -5598,12 +5614,26 @@ async def studio_draft(project_id: str, data: StudioDraftRequest):
         except studio.StudioError as exc:
             raise HTTPException(400, str(exc)) from exc
         project = db.get_project(project_id)
-        jobs = []
-        for _ in range(data.count):
-            jobs.append(await _studio_job(project, item, {
-                "profile": data.profile,
-                "params": data.params,
-            }, produce=False))
+        jobs: list[dict] = []
+        try:
+            for _ in range(data.count):
+                jobs.append(await _studio_job(project, item, request, produce=False))
+        except Exception as exc:
+            # The item and the takes already queued stay; say so, with their handles.
+            status, message = _job_failure(exc)
+            event("studio_draft_partial", project=project_id, jobs=len(jobs), status=status)
+            return JSONResponse(
+                {
+                    "detail": f"{message} ({len(jobs)} of {data.count} takes queued; the draft "
+                              "item and its queued takes stay on the board)",
+                    "partial": True,
+                    "project_id": project_id,
+                    "item": _studio_item_view(db.get_project_item(item["id"])),
+                    "jobs": jobs,
+                    "remaining": data.count - len(jobs),
+                },
+                status_code=status,
+            )
     item = db.get_project_item(item["id"])
     return {
         "project_id": project_id,
@@ -5742,22 +5772,25 @@ async def studio_batch_items(project_id: str, payload: dict):
         "prompt": prompt,
         "params": params,
     } for prompt in prompts]
-    if payload.get("generate"):
-        await _studio_preflight(project_id, payload)
-    try:
-        items = studio.add_items(project_id, specs)
-    except studio.StudioError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return await _studio_batch_response(project_id, items, payload, "studio_batch")
+    # The lock is shared with Run pending: a board item must not be selectable as pending
+    # between being published and its first take being queued.
+    async with _project_lock(project_id):
+        if payload.get("generate"):
+            await _studio_preflight(project_id, payload)
+        try:
+            items = studio.add_items(project_id, specs)
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await _studio_batch_response(project_id, items, payload, "studio_batch")
 
 
-async def _studio_preflight(project_id: str, payload: dict) -> None:
+async def _studio_preflight(project_id: str, payload: dict, *, produce: bool = True) -> None:
     """Check what a bulk generate can be checked for before any item is written."""
     project = db.get_project(project_id) or {}
     requested = payload.get("profile")
     if requested is not None and not isinstance(requested, str):
         raise HTTPException(400, "profile must be a string")
-    profile = registry.get(_studio_profile_id(project, requested, produce=True))
+    profile = registry.get(_studio_profile_id(project, requested, produce=produce))
     _studio_check_profile(project, profile)
     _require_agent_scope(profile)
     await _ensure_runtime_ready(profile)
@@ -5773,7 +5806,7 @@ async def _studio_batch_response(
         except _BatchPartial as partial:
             event(event_name + "_partial", project=project_id, items=len(items),
                   jobs=len(partial.jobs), status=partial.status)
-            return _studio_partial_response(project_id, items, partial)
+            return _studio_partial_response(project_id, items, partial, payload)
     event(event_name, project=project_id, items=len(items), jobs=len(jobs))
     return {
         "items": [_studio_item_view(item) for item in items],
@@ -5807,10 +5840,11 @@ def _job_failure(exc: Exception) -> tuple[int, str]:
 
 
 def _studio_partial_response(
-    project_id: str, items: list[dict], partial: _BatchPartial,
+    project_id: str, items: list[dict], partial: _BatchPartial, payload: dict,
 ) -> JSONResponse:
     """The usual error body plus what was committed, so the client can reconcile its board
-    and resume the same items (Run pending) instead of resubmitting."""
+    and resume the same items (Run pending) instead of resubmitting. `options` echoes the
+    execution options this request used, so the resume runs them unchanged."""
     return JSONResponse(
         {
             "detail": f"{partial} ({len(partial.jobs)} of {partial.total} queued; "
@@ -5818,6 +5852,10 @@ def _studio_partial_response(
             "partial": True,
             "items": [_studio_item_view(item) for item in items],
             "jobs": partial.jobs,
+            "options": {
+                "profile": payload.get("profile"),
+                "params": payload.get("params") if isinstance(payload.get("params"), dict) else {},
+            },
             "project": _studio_detail(project_id),
         },
         status_code=partial.status,
@@ -5915,13 +5953,14 @@ async def studio_batch_edit(project_id: str, payload: dict):
             "params": params,
             "reference_ids": [upload_id],
         })
-    if payload.get("generate"):
-        await _studio_preflight(project_id, payload)
-    try:
-        items = studio.add_items(project_id, specs)
-    except studio.StudioError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return await _studio_batch_response(project_id, items, payload, "studio_batch_edit")
+    async with _project_lock(project_id):
+        if payload.get("generate"):
+            await _studio_preflight(project_id, payload)
+        try:
+            items = studio.add_items(project_id, specs)
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await _studio_batch_response(project_id, items, payload, "studio_batch_edit")
 
 
 @app.post("/api/studio/projects/{project_id}/run-pending")
@@ -5945,7 +5984,7 @@ async def studio_run_pending(project_id: str, payload: dict | None = None):
             jobs = await _studio_run_items(project_id, items, payload, only_pending=True)
         except _BatchPartial as partial:
             event("studio_run_pending_partial", project=project_id, jobs=len(partial.jobs))
-            return _studio_partial_response(project_id, items, partial)
+            return _studio_partial_response(project_id, items, partial, payload)
     event("studio_run_pending", project=project_id, jobs=len(jobs))
     return {"jobs": jobs, "project": _studio_detail(project_id)}
 

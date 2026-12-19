@@ -38,6 +38,8 @@ class FakeKiyora:
         self.polls = 0
         self.polled: list[str] = []
         self.fail_reads = False
+        self.agent_policy: int | None = 1
+        self.draft_partial = False
         self.read_delay = 0.0
 
     @property
@@ -56,8 +58,11 @@ class FakeKiyora:
                 "llm": {"state": "stopped", "ok": False},
             })
         if path == "/api/queue":
+            if self.agent_policy is None:  # an older server without the route
+                return httpx.Response(404, json={"detail": "Not Found"})
             return httpx.Response(200, json={
                 "queued": self.queue["queue_depth"], "running": self.queue["running"],
+                "agent_policy": self.agent_policy,
             })
         if path == "/api/metrics":
             return httpx.Response(200, json=self.queue)
@@ -85,6 +90,12 @@ class FakeKiyora:
         if path == "/api/jobs/missing":
             return httpx.Response(404, json={"detail": "Job not found"})
         if path == "/api/studio/projects/p2/draft":
+            if self.draft_partial:
+                return httpx.Response(502, json={
+                    "detail": "Renderer lost (1 of 2 takes queued; the draft item and its "
+                              "queued takes stay on the board)",
+                    "partial": True, "item": {"id": "i1"}, "jobs": [job("j1")], "remaining": 1,
+                })
             return httpx.Response(200, json={
                 "item": {"id": "i1"}, "jobs": [job("j1"), job("j2")],
             })

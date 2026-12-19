@@ -69,11 +69,20 @@ absolute file path.
 
 - **Not exposed:** deleting jobs or projects, stopping or restarting services,
   settings, tokens, and arbitrary file uploads. Those stay in the UI.
-- **Paid is off for agents.** A profile that does not run locally, or a Studio
-  project whose profiles include one, is refused unless `KIYORA_MCP_ALLOW_PAID=1`.
-  When allowed, Kiyora's own budget caps still apply.
-- **Bounded queue.** Work is refused once the queue reaches `KIYORA_MCP_MAX_QUEUE`;
-  a Studio draft counts every take it would queue.
+- **Paid is off for agents.** Unless `KIYORA_MCP_ALLOW_PAID=1`, the server refuses any
+  request whose resolved profile or backend is not local, including defaults (a revise
+  of a paid video, a Studio project's own profiles). When allowed, Kiyora's own budget
+  caps still apply.
+- **Bounded queue.** Work is refused once the shared queue (every scope) reaches
+  `KIYORA_MCP_MAX_QUEUE`; a Studio draft counts every take it would queue, and the
+  check and enqueue are atomic across overlapping agent requests.
+- **Server-enforced, version-checked.** The adapter sends these limits as headers and
+  the server enforces them. Writes are refused against a server that does not report
+  support (`GET /api/queue` with `agent_policy`), so an older `KIYORA_MCP_URL` cannot
+  silently ignore them.
+- **Partial results keep their handles.** A call that queued a job but could not watch
+  it, or a draft that queued only some takes, returns the ids and a warning; do not
+  resubmit the whole request.
 - **Same policy as the UI.** The rating policy, NSFW gate and profile checks run
   server-side; the adapter cannot bypass them.
 - **Local by default.** Nothing leaves the machine; stdio has no network surface.

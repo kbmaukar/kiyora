@@ -2535,7 +2535,15 @@ async function draftStudioTakes() {
     toast(`Queued ${result.jobs?.length || 0} draft takes`, "ok");
     await refreshStudioProject();
   } catch (error) {
-    toast(error.message, "error");
+    if (error.data?.partial) {
+      // The draft item and its accepted takes exist; don't prompt a full repeat.
+      STUDIO.selectedItemId = error.data.item?.id || STUDIO.selectedItemId;
+      $("#studio-draft-prompt").value = "";
+      toast(`${error.message} Draft again only for the missing takes.`, "error");
+      if (STUDIO.project?.id === project.id) await refreshStudioProject();
+    } else {
+      toast(error.message, "error");
+    }
   } finally {
     button.disabled = false;
     button.textContent = "Draft";
@@ -2674,10 +2682,11 @@ async function reconcileStudioPartial(projectId, error, onCommitted) {
   const data = error.data;
   if (!data?.partial) return false;
   STUDIO.batchJobs.set(projectId, new Map((data.jobs || []).map((job) => [job.id, job])));
-  STUDIO.resume.set(
-    projectId,
-    (data.items || []).filter((item) => item.pending).map((item) => item.id),
-  );
+  STUDIO.resume.set(projectId, {
+    ids: (data.items || []).filter((item) => item.pending).map((item) => item.id),
+    // The profile and params the failed request ran with, so the resume cannot switch them.
+    options: data.options || {},
+  });
   if (onCommitted) onCommitted(data);
   toast(`${error.message} Use Run pending to queue the rest.`, "error");
   if (STUDIO.project?.id === projectId) await refreshStudioProject();
@@ -2882,7 +2891,7 @@ function studioResumeItems(project) {
   if (!project) return [];
   const resume = STUDIO.resume.get(project.id);
   const pending = studioPendingItems(project);
-  if (resume) return pending.filter((item) => resume.includes(item.id));
+  if (resume) return pending.filter((item) => resume.ids.includes(item.id));
   return studioIsEdit(project) ? pending : [];
 }
 
@@ -2989,7 +2998,7 @@ async function runStudioPending() {
     const resume = STUDIO.resume.get(project.id);
     const result = await api(
       "/api/studio/projects/" + encodeURIComponent(project.id) + "/run-pending",
-      { method: "POST", json: resume ? { item_ids: resume } : {} },
+      { method: "POST", json: resume ? { ...resume.options, item_ids: resume.ids } : {} },
     );
     STUDIO.resume.delete(project.id);
     STUDIO.batchJobs.set(

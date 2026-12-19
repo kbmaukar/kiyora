@@ -142,3 +142,40 @@ async def test_a_draft_shares_one_wait_budget_across_its_takes(monkeypatch, fake
     assert time.monotonic() - started < 0.6
     assert [t["id"] for t in data["takes"]] == ["j1", "j2"]
     assert "j2" not in fake.polled
+
+
+async def test_a_standalone_wait_enforces_its_budget_on_the_first_read(fake, make_api):
+    fake.read_delay = 0.5
+    started = time.monotonic()
+    with pytest.raises(AgentToolError, match=r"Job j1.*no state was read"):
+        await run(make_api(max_wait_s=0.1), "kiyora_wait_for_job", job_id="j1", timeout_seconds=1)
+    assert time.monotonic() - started < 0.4
+
+
+async def test_a_zero_timeout_wait_is_one_snapshot(fake, make_api):
+    fake.read_delay = 0.05
+    data = await run(make_api(), "kiyora_wait_for_job", job_id="j1", timeout_seconds=0)
+    assert data["id"] == "j1" and data["status"] == "running"
+
+
+async def test_writes_are_refused_by_a_server_that_cannot_enforce_agent_limits(fake, make_api):
+    fake.agent_policy = None
+    api = make_api()
+    with pytest.raises(AgentToolError, match="too old to enforce agent limits"):
+        await run(api, "kiyora_generate", profile="sdxl_fast", prompt="x")
+    assert not fake.posts
+    assert (await run(api, "kiyora_get_job", job_id="j1"))["id"] == "j1"
+
+
+async def test_support_is_probed_once_per_client(fake, make_api):
+    api = make_api()
+    await run(api, "kiyora_generate", profile="sdxl_fast", prompt="x")
+    await run(api, "kiyora_generate", profile="sdxl_fast", prompt="y")
+    assert [path for _, path, _ in fake.calls].count("/api/queue") == 1
+
+
+async def test_a_partly_queued_draft_returns_its_takes_and_says_what_is_left(fake, make_api):
+    fake.draft_partial = True
+    data = await run(make_api(), "kiyora_studio_draft", project_id="p2", prompt="x", count=2)
+    assert data["item_id"] == "i1" and [t["id"] for t in data["takes"]] == ["j1"]
+    assert "Only 1 of 2" in data["warning"] and "count=1" in data["warning"]
