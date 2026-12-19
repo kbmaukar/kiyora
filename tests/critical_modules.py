@@ -8,7 +8,7 @@ packaging suites stay in the extended run. Keep this tier under ~30 s.
 from __future__ import annotations
 
 CRITICAL_MODULES = frozenset({
-    "test_api", "test_ci_applicability", "test_assistant_provider_selection", "test_assistant_provider_wiring",
+    "test_api", "test_agent_tools", "test_ci_applicability", "test_assistant_provider_selection", "test_assistant_provider_wiring",
     "test_assistant_providers", "test_backends", "test_chat_actions", "test_chat_phase1",
     "test_chat_phase3", "test_comfy_runtime", "test_config_t003", "test_db",
     "test_editor_contract", "test_editor_inpaint", "test_gallery", "test_hardware",

@@ -1,0 +1,88 @@
+"""A stand-in for the Kiyora HTTP API, shared by the agent-tool and MCP tests."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+
+PROFILES = [
+    {
+        "id": "sdxl_fast", "name": "SDXL (Fast)", "kind": "image", "available": True,
+        "enabled": True, "modes": ["local"],
+        "presets": {"quality": {"default": "standard", "options": [{"value": "draft"}]}},
+        "fields": [{"key": "seed", "type": "int", "default": -1}],
+    },
+    {
+        "id": "qwen_image_paid", "name": "Qwen Image", "kind": "image", "available": True,
+        "enabled": True, "modes": ["paid"], "estimate_usd": 0.05,
+    },
+]
+
+
+def job(job_id: str = "j1", status: str = "queued", **extra: Any) -> dict[str, Any]:
+    return {
+        "id": job_id, "status": status, "profile": "sdxl_fast", "prompt": "a teapot",
+        "progress_value": 5, "progress_max": 10, "outputs": [], **extra,
+    }
+
+
+class FakeKiyora:
+    """Records the calls it receives and answers the few routes the tools use."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, Any]] = []
+        self.queue = {"queue_depth": 0, "running": 0}
+        self.polls = 0
+
+    @property
+    def posts(self) -> list[Any]:
+        return [body for method, _, body in self.calls if method == "POST"]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        path = request.url.path
+        self.calls.append((request.method, path, body))
+        if path == "/api/health":
+            return httpx.Response(200, json={
+                "app": "Kiyora", "version": "1.0.0",
+                "comfy": {"state": "ready", "ok": True, "pid": 1},
+                "llm": {"state": "stopped", "ok": False},
+            })
+        if path == "/api/metrics":
+            return httpx.Response(200, json=self.queue)
+        if path == "/api/profiles":
+            if request.url.params.get("mode") == "paid":
+                return httpx.Response(200, json={"profiles": PROFILES[1:]})
+            return httpx.Response(200, json={"profiles": PROFILES[:1]})
+        if path == "/api/jobs" and request.method == "POST":
+            return httpx.Response(200, json=job())
+        if path == "/api/jobs/j1":
+            self.polls += 1
+            done = self.polls >= 2
+            return httpx.Response(200, json=job(
+                status="succeeded" if done else "running",
+                outputs=[{"path": "j1/a.png", "url": "/media/outputs/j1/a.png",
+                          "kind": "image", "download_name": "kiyora_v1.0_x.png"}] if done else [],
+            ))
+        if path == "/api/jobs/missing":
+            return httpx.Response(404, json={"detail": "Job not found"})
+        if path == "/api/studio/projects/p1":
+            return httpx.Response(200, json={
+                "id": "p1", "name": "P", "kind": "image", "template": "single", "stage": "draft",
+                "settings": {"draft_profile": "qwen_image_paid", "produce_profile": "flux3_edit"},
+                "items": [],
+            })
+        if path == "/api/studio/projects/p2":
+            return httpx.Response(200, json={
+                "id": "p2", "settings": {"draft_profile": "sdxl_fast"}, "items": [],
+            })
+        if path == "/api/studio/projects/p2/draft":
+            return httpx.Response(200, json={
+                "item": {"id": "i1"}, "jobs": [job("j1"), job("j2")],
+            })
+        return httpx.Response(404, json={"detail": f"unhandled {path}"})
+
+
+def client(fake: FakeKiyora) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(fake), base_url="http://kiyora.test")
