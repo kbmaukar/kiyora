@@ -38,4 +38,4 @@ which is described in `scripts/ci_applicability.py`, and the fast tier in
 `tests/critical_modules.py`.
 
 Keep changes small and focused, keep the frontend vanilla JS/CSS (no build step), and
-update `README.md` and `AGENTS.md` when behaviour changes.
+update `README.md` and the matching doc when behaviour changes.

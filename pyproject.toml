@@ -52,6 +52,10 @@ packages = ["app"]
 "loras" = "app/resources/loras"
 "models/catalog.json" = "app/resources/models/catalog.json"
 "docs/assistant-map.md" = "app/resources/docs/assistant-map.md"
+"docs/operations.md" = "app/resources/docs/operations.md"
+"docs/reference.md" = "app/resources/docs/reference.md"
+"docs/studio.md" = "app/resources/docs/studio.md"
+"docs/kira.md" = "app/resources/docs/kira.md"
 "AGENTS.md" = "app/resources/AGENTS.md"
 "README.md" = "app/resources/README.md"
 
@@ -66,6 +70,10 @@ include = [
   "/loras",
   "/models/catalog.json",
   "/docs/assistant-map.md",
+  "/docs/operations.md",
+  "/docs/reference.md",
+  "/docs/studio.md",
+  "/docs/kira.md",
   "/AGENTS.md",
   "/tests",
   "/README.md",

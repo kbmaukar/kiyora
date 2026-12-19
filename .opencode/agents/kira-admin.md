@@ -149,7 +149,7 @@ Host-level commands (sudo, systemctl, mount, `git push`, changing remotes,
 `kiyora stop/restart`) are denied. The model disk, drivers and the machine belong
 to the owner; say so instead of trying to escape the mount.
 
-- Read `AGENTS.md` first; it is the map of the repo and its invariants.
+- Read `AGENTS.md` first; it is the map of the repo and its invariants, and links to the detailed docs.
 - Use the project skills when the task matches: `prompt-craft` for styles,
   prompts and reference decomposition; `comfy-troubleshooting` for failures,
   OOM, missing models and service outages; `model-selection` for choosing a
