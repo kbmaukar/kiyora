@@ -1122,6 +1122,16 @@ def delete_project_item(item_id: str) -> bool:
         return cur.rowcount > 0
 
 
+def active_jobs_for_item(item_id: str) -> list[dict[str, Any]]:
+    """Every queued or running take of an item, however many newer takes it has."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE item_id = ? AND status IN ('queued', 'running')",
+            (item_id,),
+        ).fetchall()
+    return [_decode(row) for row in rows]  # type: ignore[misc]
+
+
 def jobs_for_item(item_id: str, limit: int = 50) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(

@@ -5159,7 +5159,7 @@ def _studio_item_view(item: dict) -> dict:
         (job["id"] for job in jobs if job.get("status") in {"queued", "running"}),
         None,
     )
-    view["pending"] = studio.item_pending(item, jobs)
+    view["pending"] = _studio_item_pending(item, jobs)
     return view
 
 
@@ -5665,10 +5665,19 @@ async def studio_batch_items(project_id: str, payload: dict):
     }
 
 
+def _studio_item_pending(item: dict, jobs: list[dict] | None = None) -> bool:
+    """The shared pending decision. `jobs` are the item's visible takes, newest first, when
+    the caller already has them; active work is always checked across every take."""
+    if item.get("chosen_job_id"):
+        return False
+    active = any(_job_allowed(job) for job in db.active_jobs_for_item(item["id"]))
+    if jobs is None:
+        jobs = [job for job in db.jobs_for_item(item["id"], limit=40) if _job_allowed(job)]
+    return studio.item_pending(item, jobs[0] if jobs else None, active)
+
+
 def _studio_pending_items(project_id: str) -> list[dict]:
-    return [
-        item for item in db.list_project_items(project_id) if _studio_item_view(item)["pending"]
-    ]
+    return [item for item in db.list_project_items(project_id) if _studio_item_pending(item)]
 
 
 async def _studio_run_items(project_id: str, items: list[dict], payload: dict) -> list[dict]:

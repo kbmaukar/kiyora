@@ -65,8 +65,6 @@ LEGACY_TEMPLATE_IDS = {
     "motion_cycle": "clip_series",
 }
 
-ACTIVE_STATUSES = frozenset({"queued", "running"})
-
 
 class StudioError(ValueError):
     """A studio request that cannot be honoured."""
@@ -598,16 +596,16 @@ def resolve_generation(
     }
 
 
-def item_pending(item: dict[str, Any], jobs: list[dict[str, Any]]) -> bool:
+def item_pending(item: dict[str, Any], latest: dict[str, Any] | None, active: bool) -> bool:
     """Whether a board item still needs a take.
 
-    `jobs` is the item's visible takes, newest first. An item waits when nothing is
-    accepted, nothing is queued or running, and it has no take or its latest failed.
+    An item waits when nothing is accepted, no take is queued or running (`active`,
+    judged over all of the item's takes), and it has no take or its latest failed.
     This is the one decision behind Run pending and the board's pending count.
     """
-    if item.get("chosen_job_id") or any(j.get("status") in ACTIVE_STATUSES for j in jobs):
+    if item.get("chosen_job_id") or active:
         return False
-    return not jobs or jobs[0].get("status") in {"failed", "cancelled", "interrupted"}
+    return latest is None or latest.get("status") in {"failed", "cancelled", "interrupted"}
 
 
 def stitch_job_ids(project_id: str) -> list[str]:
