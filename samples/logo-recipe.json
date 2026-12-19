@@ -1,0 +1,25 @@
+{
+  "name": "Sample \u00b7 Minimal Logo",
+  "description": "Minimal flat vector logo. Start the prompt with: vector logo for \"NORTHWIND\", a geometric pine tree inside a circle. Uses SDXL Photo + LogoRedmond; the trigger is appended automatically. Change only the brand and motif.",
+  "profile": "sdxl_photo",
+  "presets": {
+    "quality": "standard",
+    "aspect": "1:1"
+  },
+  "params": {
+    "width": 1024,
+    "height": 1024,
+    "steps": 30,
+    "cfg": 5.0,
+    "seed": 12345
+  },
+  "loras": [
+    {
+      "id": "logo-redmond",
+      "weight": 0.8
+    }
+  ],
+  "lora_mode": "manual",
+  "negative": "photo, 3d render, bevel, drop shadow, gradient, clutter, watermark, signature, extra text",
+  "prompt_suffix": "minimal flat vector logo, two-color ink, centered, generous negative space, crisp edges, white background, no gradients, no photorealism, no mockup"
+}

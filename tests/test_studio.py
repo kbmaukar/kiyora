@@ -1,0 +1,2503 @@
+from __future__ import annotations
+
+import shutil
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import config, db, studio, studio_transfer
+
+
+class FakeProfile:
+    def __init__(self, profile_id: str = "sdxl_edit", max_inputs: int = 2,
+                 input_kind: str = "image"):
+        self.id = profile_id
+        self._max_inputs = max_inputs
+        self._input_kind = input_kind
+        self.prompt_optional = False
+
+    def max_inputs(self) -> int:
+        return self._max_inputs
+
+    def input_kind(self) -> str | None:
+        return self._input_kind if self._max_inputs else None
+
+
+def _upload(upload_id: str, kind: str = "image") -> dict:
+    suffix = "png" if kind == "image" else "mp4"
+    return db.create_upload({
+        "id": upload_id,
+        "original_name": f"{upload_id}.{suffix}",
+        "stored_name": f"{upload_id}_{upload_id}.{suffix}",
+        "path": f"/tmp/{upload_id}.{suffix}",
+        "mime": "image/png" if kind == "image" else "video/mp4",
+        "size": 10,
+        "kind": kind,
+        "created_at": db.now_iso(),
+    })
+
+
+def _anchor(**overrides):
+    anchor = {
+        "job_id": "a" * 32,
+        "upload_id": "anchor-upload",
+        "output": "a" * 32 + "/image.png",
+        "media": "image",
+        "prompt": "harbor at dusk",
+        "negative": "blurry",
+        "seed": 42,
+        "profile": "sdxl_fast",
+        "presets": {"quality": "standard"},
+        "params": {"steps": 8, "cfg": 2},
+        "loras": [{"id": "style-a", "weight": 0.7}],
+        "lora_mode": "manual",
+        "continuation": "edit",
+        "locked_at": db.now_iso(),
+    }
+    anchor.update(overrides)
+    return anchor
+
+
+def test_project_crud_and_item_positions(temp_db):
+    project = studio.create_project("Harbor Lights", "free")
+    assert project["id"]
+    assert project["stage"] == "draft"
+    assert project["settings"]["draft_profile"] == "sdxl_fast"
+
+    items = studio.add_items(project["id"], [
+        {"kind": "panel", "label": "One", "prompt": "the pier"},
+        {"kind": "panel", "label": "Two", "prompt": "the boat"},
+    ])
+    assert [item["position"] for item in items] == [0, 1]
+    assert db.count_project_items(project["id"]) == 2
+
+    updated = db.update_project(project["id"], name="Harbor", stage="locked")
+    assert updated["name"] == "Harbor"
+    assert updated["stage"] == "locked"
+
+    asset = db.create_project_asset({
+        "id": "cast" * 8,
+        "project_id": project["id"],
+        "name": "Mira",
+        "role": "character",
+        "prompt": "silver braid",
+    })
+    assert db.delete_project(project["id"]) is True
+    assert db.get_project(project["id"]) is None
+    assert db.list_project_items(project["id"]) == []
+    assert db.get_project_asset(asset["id"]) is None
+
+
+def test_lock_snapshots_anchor_and_stage(temp_db):
+    project = studio.create_project("Lock me", "free")
+    job = db.create_job({
+        "id": "b" * 32,
+        "profile": "sdxl_fast",
+        "prompt": "brass lighthouse",
+        "negative": "haze",
+        "status": "succeeded",
+        "params": {
+            "seed": 7,
+            "steps": 8,
+            "presets": {"quality": "high"},
+            "loras": [{"id": "style-b", "weight": 0.6}],
+        },
+        "outputs": ["b" * 32 + "/image.png"],
+        "created_at": db.now_iso(),
+    })
+    upload = db.create_upload({
+        "id": "u1",
+        "original_name": "image.png",
+        "stored_name": "u1_image.png",
+        "path": "/tmp/u1_image.png",
+        "mime": "image/png",
+        "size": 10,
+        "kind": "image",
+        "created_at": db.now_iso(),
+    })
+    locked = studio.lock(project["id"], job, upload, "seed")
+    assert locked["stage"] == "locked"
+    assert locked["anchor"]["seed"] == 7
+    assert locked["anchor"]["upload_id"] == "u1"
+    assert locked["anchor"]["presets"] == {"quality": "high"}
+    assert locked["anchor"]["loras"] == [{"id": "style-b", "weight": 0.6}]
+    assert locked["anchor"]["lora_mode"] == "manual"
+    assert locked["anchor"]["params"] == {"seed": 7, "steps": 8}
+    assert locked["settings"]["continue_from"] == "seed"
+
+    unlocked = studio.unlock(project["id"])
+    assert unlocked["stage"] == "draft"
+    assert unlocked["anchor"] == {}
+
+
+def test_resolution_merges_and_orders_references(temp_db):
+    _upload("anchor-upload")
+    _upload("previous-upload")
+    project = studio.create_project("Merge", "free", {
+        "params": {"steps": 10},
+        "presets": {"quality": "high"},
+        "negative": "washed out",
+        "loras": [{"id": "project-style", "weight": 0.5}],
+        "reference_order": "anchor-first",
+    })
+    db.update_project(project["id"], anchor=_anchor())
+    first = studio.add_items(project["id"], [{"kind": "panel", "prompt": "first"}])[0]
+    db.update_project_item(first["id"], chosen_upload_id="previous-upload")
+    second = studio.add_items(project["id"], [{
+        "kind": "panel",
+        "label": "second",
+        "prompt": "a second panel",
+        "params": {"steps": 14, "negative": "fog"},
+    }])[0]
+
+    project = db.get_project(project["id"])
+    resolved = studio.resolve_generation(project, second, FakeProfile())
+    assert resolved["profile"] == "sdxl_edit"
+    assert resolved["prompt"] == "a second panel"
+    assert resolved["negative"] == "fog"
+    assert resolved["params"]["steps"] == 14
+    assert resolved["params"]["cfg"] == 2
+    assert resolved["params"]["seed"] == 42
+    assert resolved["presets"] == {"quality": "high"}
+    assert resolved["loras"] == [{"id": "project-style", "weight": 0.5}]
+    assert resolved["lora_mode"] == "manual"
+    assert resolved["reference_ids"] == ["anchor-upload", "previous-upload"]
+
+    db.update_project(project["id"], settings={
+        **project["settings"],
+        "reference_order": "previous-first",
+    })
+    project = db.get_project(project["id"])
+    resolved = studio.resolve_generation(project, second, FakeProfile())
+    assert resolved["reference_ids"] == ["previous-upload", "anchor-upload"]
+
+
+def test_resolution_inherits_anchor_presets_and_loras(temp_db):
+    project = studio.create_project("Inherit", "free")
+    db.update_project(project["id"], anchor=_anchor())
+    item = studio.add_items(project["id"], [{"kind": "item", "prompt": "panel"}])[0]
+    resolved = studio.resolve_generation(
+        db.get_project(project["id"]),
+        item,
+        FakeProfile(max_inputs=0),
+    )
+    assert resolved["presets"] == {"quality": "standard"}
+    assert resolved["loras"] == [{"id": "style-a", "weight": 0.7}]
+    assert resolved["lora_mode"] == "manual"
+    assert resolved["negative"] == "blurry"
+    assert resolved["params"]["seed"] == 42
+
+
+def test_resolution_respects_explicit_seed_and_random_mode(temp_db):
+    project = studio.create_project("Seeds", "free")
+    db.update_project(project["id"], anchor=_anchor())
+    item = studio.add_items(project["id"], [{
+        "kind": "panel",
+        "prompt": "panel",
+        "params": {"seed": 99},
+    }])[0]
+    project = db.get_project(project["id"])
+    assert studio.resolve_generation(project, item, FakeProfile(max_inputs=0))["params"]["seed"] == 99
+
+    db.update_project(project["id"], settings={
+        **project["settings"],
+        "seed_mode": "random",
+    })
+    item = db.update_project_item(item["id"], params={})
+    project = db.get_project(project["id"])
+    assert studio.resolve_generation(project, item, FakeProfile(max_inputs=0))["params"]["seed"] == -1
+
+
+def test_resolution_requires_a_reference_for_edit_profiles(temp_db):
+    project = studio.create_project("No anchor", "free")
+    item = studio.add_items(project["id"], [{"kind": "panel", "prompt": "panel"}])[0]
+    try:
+        studio.resolve_generation(project, item, FakeProfile(max_inputs=1))
+    except studio.StudioError as exc:
+        assert "needs a reference" in str(exc)
+    else:  # pragma: no cover - guard
+        raise AssertionError("expected StudioError")
+
+
+def test_import_sessions_is_idempotent(temp_db):
+    db.create_job({
+        "id": "c" * 32,
+        "profile": "sdxl_fast",
+        "prompt": "clip one",
+        "session": "coastline",
+        "status": "succeeded",
+        "created_at": db.now_iso(),
+    })
+    db.update_job("c" * 32, outputs=["c" * 32 + "/clip.mp4"])
+    result = studio.import_sessions()
+    imported = {entry["name"]: entry for entry in result["imported"]}
+    assert "coastline" in imported
+    project_id = imported["coastline"]["id"]
+    assert db.get_job("c" * 32)["project_id"] == project_id
+    imported_items = db.list_project_items(project_id)
+    assert imported_items[0]["chosen_job_id"] == "c" * 32
+    assert db.get_job("c" * 32)["item_id"] == imported_items[0]["id"]
+    assert len(db.jobs_for_item(imported_items[0]["id"])) == 1
+    assert db.get_project(project_id)["kind"] == "video"
+
+    again = studio.import_sessions()
+    assert again["imported"] == []
+    assert "coastline" in again["skipped"]
+
+
+def test_templates_are_loaded(temp_db):
+    templates = {template["id"]: template for template in studio.load_templates()}
+    assert set(templates) == {"single", "series", "edit", "clip", "clip_series"}
+    assert {t["kind"] for t in templates.values() if t["id"] in {"clip", "clip_series"}} == {"video"}
+    assert templates["single"]["items"] == [] and templates["clip"]["items"] == []
+    assert all(t.get("draft_prompt") for k, t in templates.items() if k != "edit")
+    for template_id in ("series", "clip_series"):
+        assert all(item.get("prompt") for item in templates[template_id]["items"])
+    assert all(t["samples"] == [] for t in templates.values())
+    assert not any("rail_name" in t for k, t in templates.items() if k != "edit")
+
+
+def test_legacy_template_ids_still_resolve(temp_db):
+    for legacy, current in studio.LEGACY_TEMPLATE_IDS.items():
+        assert studio.get_template(legacy)["id"] == current
+    assert studio.get_template(studio.DEFAULT_TEMPLATE)["name"] == "Canvas"
+
+
+def test_template_samples_only_expose_existing_files(monkeypatch, tmp_path):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    (samples / "present.png").write_bytes(b"png")
+    nested = samples / "nested"
+    nested.mkdir()
+    (nested / "present.mp4").write_bytes(b"mp4")
+    monkeypatch.setattr(config, "STUDIO_SAMPLES_DIR", samples)
+
+    normalized = studio._normalize_samples([
+        {"label": "Present", "file": "present.png"},
+        {"label": "Missing", "file": "missing.png"},
+        {
+            "label": "Video",
+            "media": "video",
+            "file": "nested/present.mp4",
+            "poster": "nested/missing.png",
+        },
+    ])
+
+    assert normalized == [
+        {
+            "label": "Present",
+            "media": "image",
+            "url": "/studio-samples/present.png",
+        },
+        {
+            "label": "Video",
+            "media": "video",
+            "url": "/studio-samples/nested/present.mp4",
+        },
+    ]
+
+
+def test_template_samples_reject_outside_and_symlink_escapes(
+    monkeypatch,
+    tmp_path,
+):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"outside")
+    (samples / "escape.png").symlink_to(outside)
+    monkeypatch.setattr(config, "STUDIO_SAMPLES_DIR", samples)
+
+    normalized = studio._normalize_samples([
+        {"label": "Traversal", "file": "../outside.png"},
+        {"label": "Symlink", "file": "escape.png"},
+        {
+            "label": "Poster",
+            "file": "inside.png",
+            "poster": "../outside.png",
+        },
+        {"label": "Absolute", "file": str(outside)},
+    ])
+
+    assert normalized == []
+
+
+def test_template_samples_omit_only_invalid_poster(monkeypatch, tmp_path):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    (samples / "inside.png").write_bytes(b"inside")
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"outside")
+    monkeypatch.setattr(config, "STUDIO_SAMPLES_DIR", samples)
+
+    normalized = studio._normalize_samples([{
+        "label": "Inside",
+        "file": "inside.png",
+        "poster": "../outside.png",
+    }])
+
+    assert normalized == [{
+        "label": "Inside",
+        "media": "image",
+        "url": "/studio-samples/inside.png",
+    }]
+
+
+def test_template_samples_omit_unresolvable_optional_refs(monkeypatch, tmp_path):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    (samples / "loop").symlink_to(samples / "loop")
+    (samples / "valid.png").write_bytes(b"valid")
+    monkeypatch.setattr(config, "STUDIO_SAMPLES_DIR", samples)
+
+    normalized = studio._normalize_samples([
+        {"label": "Loop", "file": "loop/image.png"},
+        {"label": "NUL", "file": "bad\0name.png"},
+        {
+            "label": "Valid with bad poster",
+            "file": "valid.png",
+            "poster": "loop/poster.png",
+        },
+    ])
+
+    assert normalized == [{
+        "label": "Valid with bad poster",
+        "media": "image",
+        "url": "/studio-samples/valid.png",
+    }]
+
+
+def test_template_sample_urls_quote_reserved_path_components(monkeypatch, tmp_path):
+    samples = tmp_path / "samples"
+    samples.mkdir()
+    reserved = samples / "nested #1"
+    reserved.mkdir()
+    (reserved / "front #1.png").write_bytes(b"reserved")
+    monkeypatch.setattr(config, "STUDIO_SAMPLES_DIR", samples)
+
+    normalized = studio._normalize_samples([{
+        "label": "Reserved",
+        "file": "nested #1/front #1.png",
+    }])
+
+    assert normalized == [{
+        "label": "Reserved",
+        "media": "image",
+        "url": "/studio-samples/nested%20%231/front%20%231.png",
+    }]
+
+
+def test_starters_preserve_project_behavior(temp_db):
+    character = studio.create_project("Character", "series")
+    motion = studio.create_project("Motion", "clip_series")
+
+    assert db.get_project(character["id"])["settings"]["description"]
+    assert db.get_project(motion["id"])["settings"]["description"]
+    assert len(db.list_project_items(character["id"])) == len(
+        studio.get_template("series")["items"]
+    )
+    assert len(db.list_project_items(motion["id"])) == len(
+        studio.get_template("clip_series")["items"]
+    )
+
+
+def test_new_project_templates_are_flat():
+    source = (config.STATIC_DIR / "studio.js").read_text(encoding="utf-8")
+    assert 'createElement("optgroup")' not in source
+    assert 'ids: ["single", "series", "edit"]' in source
+    assert 'ids: ["clip", "clip_series"]' in source
+    assert "Create Your Own" not in source
+    assert "renderStudioTemplates" not in source
+    html = (config.TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
+    assert "studio-template-list" not in html
+    assert "template?.samples || []" in source
+
+
+def test_project_description_and_pins(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Pinned", "template": "series",
+        }).json()
+        assert project["settings"]["description"]
+        assert project["pins"] == []
+
+        upload = _upload("pin" + "0" * 29)
+        pinned = client.post(f"/api/studio/projects/{project['id']}/pins", json={
+            "upload_id": upload["id"],
+        })
+        assert pinned.status_code == 200, pinned.text
+        assert [pin["id"] for pin in pinned.json()["pins"]] == [upload["id"]]
+
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "view", "prompt": "front"}],
+        }).json()["items"][0]
+        job_id = "9" * 32
+        output_dir = config.OUTPUT_DIR / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "frame.png").write_bytes(b"frame")
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "front",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(job_id, outputs=[f"{job_id}/frame.png"])
+        from_take = client.post(f"/api/studio/projects/{project['id']}/pins", json={
+            "job_id": job_id,
+        })
+        assert from_take.status_code == 200, from_take.text
+        pin_ids = [pin["id"] for pin in from_take.json()["pins"]]
+        assert upload["id"] in pin_ids and len(pin_ids) == 2
+
+        removed = client.delete(
+            f"/api/studio/projects/{project['id']}/pins/{upload['id']}"
+        )
+        assert removed.status_code == 200
+        assert [pin["id"] for pin in removed.json()["pins"]] != [upload["id"]]
+
+
+def test_project_pins_fill_free_reference_slots(temp_db):
+    project = studio.create_project("Pinned refs", "series")
+    upload = _upload("pin" + "1" * 29)
+    settings = dict(project["settings"])
+    settings["pins"] = [upload["id"]]
+    db.update_project(project["id"], settings=settings)
+    project = db.get_project(project["id"])
+    item = studio.add_items(project["id"], [{"kind": "view", "prompt": "front"}])[0]
+    resolved = studio.resolve_generation(project, item, FakeProfile(max_inputs=2), None)
+    assert upload["id"] in resolved["reference_ids"]
+
+
+def test_studio_api_round_trip(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        templates = client.get("/api/studio/templates").json()["templates"]
+        assert {item["id"] for item in templates} >= {"single", "edit"}
+
+        created = client.post("/api/studio/projects", json={
+            "name": "Night Market",
+            "template": "free",
+        })
+        assert created.status_code == 200
+        project = created.json()
+        assert project["name"] == "Night Market"
+
+        added = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [
+                {"kind": "panel", "label": "One", "prompt": "stalls"},
+                {"kind": "panel", "label": "Two", "prompt": "lanterns"},
+            ],
+        }).json()
+        assert [item["label"] for item in added["items"]] == ["One", "Two"]
+
+        patched = client.patch(f"/api/studio/projects/{project['id']}", json={
+            "name": "Night Market 2",
+        }).json()
+        assert patched["name"] == "Night Market 2"
+
+        listed = client.get("/api/studio/projects").json()["projects"]
+        assert listed[0]["item_count"] == 2
+
+        deleted = client.delete(f"/api/studio/projects/{project['id']}").json()
+        assert deleted["deleted"] == project["id"]
+        assert client.get(f"/api/studio/projects/{project['id']}").status_code == 404
+
+
+def test_studio_output_folder_follows_project_name(temp_db_for_api, monkeypatch):
+    from app import main, media
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Night Market", "template": "free",
+        }).json()
+        drafted = client.post(f"/api/studio/projects/{project['id']}/draft", json={
+            "prompt": "a lantern stall", "count": 1, "profile": "sdxl_fast",
+        })
+        assert drafted.status_code == 200, drafted.text
+        job = drafted.json()["jobs"][0]
+        row = db.get_job(job["id"])
+        assert row["output_subdir"] == f"night-market-{job['id']}"
+
+        folder = media.output_dir(job["id"], row["output_subdir"])
+        assert folder.name == row["output_subdir"]
+        (folder / "frame.png").write_bytes(b"frame")
+        db.update_job(job["id"], outputs=[f"{row['output_subdir']}/frame.png"])
+
+        assert main._job_output_dir(job["id"]) == folder
+        served = client.get(f"/media/outputs/{row['output_subdir']}/frame.png")
+        assert served.status_code == 200
+        assert served.content == b"frame"
+
+
+def test_studio_lock_and_accept_via_api(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Lock via API",
+            "template": "free",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "panel", "label": "Panel", "prompt": "the dock"}],
+        }).json()["items"][0]
+
+        job_id = "d" * 32
+        output_dir = config.OUTPUT_DIR / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "image.png").write_bytes(b"png")
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "the dock",
+            "status": "succeeded",
+            "params": {"seed": 11},
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(job_id, outputs=[f"{job_id}/image.png"])
+
+        locked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": job_id,
+            "continue_from": "edit",
+        })
+        assert locked.status_code == 200
+        locked = locked.json()
+        assert locked["stage"] == "locked"
+        assert locked["anchor"]["seed"] == 11
+        assert locked["anchor"]["upload_id"]
+        assert locked["items"][0]["chosen_job_id"] == job_id
+
+        accepted = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/accept",
+            json={"job_id": job_id},
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["stage"] == "producing"
+
+
+def test_studio_rejects_foreign_take(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        first = client.post("/api/studio/projects", json={"name": "First"}).json()
+        second = client.post("/api/studio/projects", json={"name": "Second"}).json()
+        item = client.post(f"/api/studio/projects/{first['id']}/items", json={
+            "items": [{"kind": "panel", "prompt": "panel"}],
+        }).json()["items"][0]
+        job_id = "e" * 32
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "panel",
+            "status": "succeeded",
+            "outputs": [f"{job_id}/image.png"],
+            "project_id": second["id"],
+            "created_at": db.now_iso(),
+        })
+        response = client.post(
+            f"/api/studio/projects/{first['id']}/items/{item['id']}/accept",
+            json={"job_id": job_id},
+        )
+        assert response.status_code == 404
+
+
+def test_deleting_a_take_clears_the_chosen_reference(temp_db):
+    project = studio.create_project("Deletes", "free")
+    item = studio.add_items(project["id"], [{"kind": "item", "prompt": "panel"}])[0]
+    job = db.create_job({
+        "id": "5" * 32,
+        "profile": "sdxl_fast",
+        "prompt": "panel",
+        "status": "succeeded",
+        "project_id": project["id"],
+        "item_id": item["id"],
+        "created_at": db.now_iso(),
+    })
+    db.update_project_item(
+        item["id"],
+        chosen_job_id=job["id"],
+        chosen_upload_id="upload-1",
+    )
+    assert db.delete_job(job["id"]) is True
+    refreshed = db.get_project_item(item["id"])
+    assert refreshed["chosen_job_id"] is None
+    assert refreshed["chosen_upload_id"] is None
+
+
+def test_studio_view_is_wired(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        html = client.get("/").text
+        assert 'id="view-studio"' in html
+        assert 'id="view-create"' in html
+        assert 'id="create-panel-recipes"' in html
+        assert 'id="recipes-tray"' not in html
+        assert 'id="studio-modal"' not in html
+        assert 'id="session"' not in html
+        assert 'id="studio-project-list"' in html
+        assert 'id="studio-project-media"' in html
+        assert 'id="studio-template-samples"' in html
+        assert 'id="studio-board"' in html
+        assert 'id="studio-inspector-body"' in html
+        assert 'id="view-switch"' in html
+        assert 'id="view-studio-btn"' in html
+        assert 'id="btn-studio"' not in html
+        assert 'id="studio-legacy"' not in html
+        assert 'id="studio-rename-project"' not in html
+        assert 'id="btn-import-sessions"' not in html
+        assert "/static/studio.js" in html
+        assert client.get("/static/studio.js").status_code == 200
+        assert client.get("/static/app.css").status_code == 200
+        templates = client.get("/api/studio/templates").json()["templates"]
+        starters = {
+            item["id"]: item
+            for item in templates
+            if item["id"] in {"series", "clip_series"}
+        }
+        assert set(starters) == {"series", "clip_series"}
+        assert all(item["samples"] == [] for item in starters.values())
+
+
+def test_studio_draft_and_produce_jobs(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+
+    def get_without_model_check(profile_id, check_models=True):
+        return original_get(profile_id, check_models=False)
+
+    monkeypatch.setattr(main.registry, "get", get_without_model_check)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Draft flow",
+            "template": "free",
+        }).json()
+        drafted = client.post(f"/api/studio/projects/{project['id']}/draft", json={
+            "prompt": "a brass lighthouse at dusk",
+            "count": 2,
+            "profile": "sdxl_fast",
+        })
+        assert drafted.status_code == 200
+        payload = drafted.json()
+        assert len(payload["jobs"]) == 2
+        seeds = {job["params"]["seed"] for job in payload["jobs"]}
+        assert len(seeds) == 2
+        assert all(int(seed) >= 0 for seed in seeds)
+        item_id = payload["item"]["id"]
+        assert len(db.jobs_for_item(item_id)) == 2
+
+        output_dir = config.OUTPUT_DIR / ("a" * 32)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "image.png").write_bytes(b"png")
+        anchor_id = "a" * 32
+        db.create_job({
+            "id": anchor_id,
+            "profile": "sdxl_fast",
+            "prompt": "a brass lighthouse at dusk",
+            "status": "succeeded",
+            "params": {"seed": 5},
+            "project_id": project["id"],
+            "item_id": item_id,
+            "created_at": db.now_iso(),
+        })
+        db.update_job(anchor_id, outputs=[f"{anchor_id}/image.png"])
+        locked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": anchor_id,
+        })
+        assert locked.status_code == 200
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item_id}/generate",
+            json={},
+        )
+        assert produced.status_code == 200
+        job = produced.json()
+        assert job["profile"] == "flux3_edit"
+        assert [item["id"] for item in job["inputs"]]
+        assert job["inputs"][0]["id"] == locked.json()["anchor"]["upload_id"]
+
+        revised = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item_id}/revise",
+            json={"revision": "warmer light"},
+        )
+        assert revised.status_code == 200
+        assert "warmer light" in revised.json()["prompt"]
+
+
+def test_studio_lock_rejects_video_takes_in_image_projects(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Video lock"}).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "item", "prompt": "clip"}],
+        }).json()["items"][0]
+        job_id = "1" * 32
+        output_dir = config.OUTPUT_DIR / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "clip.mp4").write_bytes(b"mp4")
+        db.create_job({
+            "id": job_id,
+            "profile": "wan_t2v",
+            "prompt": "clip",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(job_id, outputs=[f"{job_id}/clip.mp4"])
+        response = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": job_id,
+        })
+        assert response.status_code == 400
+        assert "must be a still" in response.json()["detail"]
+
+
+def _video_job(job_id: str, project_id: str, item_id: str, name: str = "clip.mp4",
+               params: dict | None = None) -> None:
+    output_dir = config.OUTPUT_DIR / job_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / name).write_bytes(b"mp4")
+    db.create_job({
+        "id": job_id,
+        "profile": "wan_t2v",
+        "prompt": "clip",
+        "status": "succeeded",
+        "params": params or {},
+        "project_id": project_id,
+        "item_id": item_id,
+        "created_at": db.now_iso(),
+    })
+    db.update_job(job_id, outputs=[f"{job_id}/{name}"])
+
+
+def test_video_project_drafts_locks_and_restyles(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Clip flow", "template": "clip",
+        }).json()
+        assert project["kind"] == "video"
+        assert project["settings"]["draft_profile"] == "wan_t2v"
+        assert project["output_media"] == "video"
+
+        drafted = client.post(f"/api/studio/projects/{project['id']}/draft", json={
+            "prompt": "a lantern swinging on a pier",
+            "count": 1,
+            "profile": "wan_t2v",
+        })
+        assert drafted.status_code == 200
+        assert drafted.json()["jobs"][0]["profile"] == "wan_t2v"
+        item_id = drafted.json()["item"]["id"]
+
+        clip_id = "c" * 32
+        _video_job(clip_id, project["id"], item_id)
+        locked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": clip_id,
+        })
+        assert locked.status_code == 200, locked.text
+        anchor = locked.json()["anchor"]
+        assert anchor["media"] == "video"
+        assert anchor["output"].endswith("clip.mp4")
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item_id}/generate", json={},
+        )
+        assert produced.status_code == 200, produced.text
+        job = produced.json()
+        assert job["profile"] == "vace_edit"
+        assert job["inputs"][0]["id"] == anchor["upload_id"]
+
+
+def test_video_project_animates_a_locked_still(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Animate", "template": "clip",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot", "prompt": "the pier at dawn"}],
+        }).json()["items"][0]
+        still_id = "d" * 32
+        output_dir = config.OUTPUT_DIR / still_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "still.png").write_bytes(b"png")
+        db.create_job({
+            "id": still_id,
+            "profile": "sdxl_fast",
+            "prompt": "the pier at dawn",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(still_id, outputs=[f"{still_id}/still.png"])
+        locked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": still_id,
+        })
+        assert locked.status_code == 200, locked.text
+        assert locked.json()["anchor"]["media"] == "image"
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/generate", json={},
+        )
+        assert produced.status_code == 200, produced.text
+        job = produced.json()
+        assert job["profile"] == "wan_i2v"
+        assert job["inputs"][0]["id"] == locked.json()["anchor"]["upload_id"]
+
+
+def test_rekinded_image_project_animates_its_locked_still(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Grown into video", "template": "free",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot", "prompt": "the pier at dawn"}],
+        }).json()["items"][0]
+        still_id = "f" * 32
+        output_dir = config.OUTPUT_DIR / still_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "still.png").write_bytes(b"png")
+        db.create_job({
+            "id": still_id,
+            "profile": "sdxl_fast",
+            "prompt": "the pier at dawn",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(still_id, outputs=[f"{still_id}/still.png"])
+        locked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": still_id,
+        })
+        assert locked.status_code == 200, locked.text
+        rekinded = client.patch(f"/api/studio/projects/{project['id']}", json={
+            "kind": "video",
+        })
+        assert rekinded.status_code == 200, rekinded.text
+        assert rekinded.json()["output_media"] == "video"
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/generate", json={},
+        )
+        assert produced.status_code == 200, produced.text
+        job = produced.json()
+        assert job["profile"] == "wan_i2v"
+        assert job["inputs"][0]["id"] == locked.json()["anchor"]["upload_id"]
+
+
+def test_video_project_seed_mode_reuses_the_prompt_and_seed(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Seed clips", "template": "clip",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot", "prompt": ""}],
+        }).json()["items"][0]
+        clip_id = "e" * 32
+        _video_job(clip_id, project["id"], item["id"], params={"seed": 21})
+        locked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": clip_id, "continue_from": "seed",
+        })
+        assert locked.status_code == 200, locked.text
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/generate", json={},
+        )
+        assert produced.status_code == 200, produced.text
+        job = produced.json()
+        assert job["profile"] == "wan_t2v"
+        assert job["params"]["seed"] == 21
+        assert job["inputs"] == []
+
+
+def test_studio_seed_mode_on_a_still_anchor_rerolls_text_to_video(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Seed still", "template": "clip",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot", "prompt": "the pier at dawn"}],
+        }).json()["items"][0]
+        still_id = "9" * 32
+        output_dir = config.OUTPUT_DIR / still_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "still.png").write_bytes(b"png")
+        db.create_job({
+            "id": still_id,
+            "profile": "sdxl_fast",
+            "prompt": "the pier at dawn",
+            "status": "succeeded",
+            "params": {"seed": 33},
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(still_id, outputs=[f"{still_id}/still.png"])
+        locked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": still_id, "continue_from": "seed",
+        })
+        assert locked.status_code == 200, locked.text
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/generate", json={},
+        )
+        assert produced.status_code == 200, produced.text
+        job = produced.json()
+        assert job["profile"] == "wan_t2v"
+        assert job["params"]["seed"] == 33
+        assert job["inputs"] == []
+
+
+def test_relocking_a_clip_after_an_animate_lock_falls_back_to_edit(
+    temp_db_for_api,
+):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Stale animate", "template": "clip",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot", "prompt": "pier"}],
+        }).json()["items"][0]
+        still_id = "7" * 32
+        output_dir = config.OUTPUT_DIR / still_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "still.png").write_bytes(b"png")
+        db.create_job({
+            "id": still_id,
+            "profile": "sdxl_fast",
+            "prompt": "pier",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(still_id, outputs=[f"{still_id}/still.png"])
+        animated = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": still_id, "continue_from": "animate",
+        })
+        assert animated.status_code == 200, animated.text
+        assert client.post(
+            f"/api/studio/projects/{project['id']}/unlock",
+        ).status_code == 200
+
+        clip_id = "8" * 32
+        _video_job(clip_id, project["id"], item["id"])
+        relocked = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": clip_id,
+        })
+        assert relocked.status_code == 200, relocked.text
+        assert relocked.json()["anchor"]["continuation"] == "edit"
+
+
+def test_anchor_geometry_outside_the_target_profile_is_dropped(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Big still", "template": "clip",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot", "prompt": "pier"}],
+        }).json()["items"][0]
+        still_id = "6" * 32
+        output_dir = config.OUTPUT_DIR / still_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "still.png").write_bytes(b"png")
+        db.create_job({
+            "id": still_id,
+            "profile": "flux3_klein",
+            "prompt": "pier",
+            "status": "succeeded",
+            "params": {"width": 1328, "height": 1328, "steps": 6, "cfg": 4.5, "seed": 5},
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(still_id, outputs=[f"{still_id}/still.png"])
+        assert client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": still_id,
+        }).status_code == 200
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/generate", json={},
+        )
+        assert produced.status_code == 200, produced.text
+        params = produced.json()["params"]
+        assert int(params["width"]) <= 1280
+        assert int(params["height"]) <= 1280
+        assert params["steps"] == 6
+        assert params["cfg"] == 4.5
+        assert params["seed"] == 5
+
+
+def test_anchor_presets_without_a_target_option_are_dropped(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "High still", "template": "clip",
+        }).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot", "prompt": "pier"}],
+        }).json()["items"][0]
+        still_id = "5" * 32
+        output_dir = config.OUTPUT_DIR / still_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "still.png").write_bytes(b"png")
+        db.create_job({
+            "id": still_id,
+            "profile": "sdxl_fast",
+            "prompt": "pier",
+            "status": "succeeded",
+            "params": {"presets": {"quality": "high", "aspect": "16:9"}},
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(still_id, outputs=[f"{still_id}/still.png"])
+        assert client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": still_id,
+        }).status_code == 200
+
+        produced = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/generate", json={},
+        )
+        assert produced.status_code == 200, produced.text
+        presets = produced.json()["params"].get("presets") or {}
+        assert presets.get("quality") != "high"
+        assert presets.get("aspect") == "16:9"
+
+
+def test_studio_stitch_joins_accepted_clips(temp_db_for_api, monkeypatch):
+    from app import main
+
+    async def fake_stitch(job_ids, *, fps=None):
+        return {
+            "id": "stitch1",
+            "path": "stitched/stitch1.mp4",
+            "url": "/media/outputs/stitched/stitch1.mp4",
+            "clips": len(job_ids),
+            "duration_s": 4.2,
+            "width": 848,
+            "height": 480,
+            "bytes": 100,
+            "source_jobs": list(job_ids),
+        }
+
+    monkeypatch.setattr(main.stitch, "stitch", fake_stitch)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Join", "template": "clip",
+        }).json()
+        items = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "shot"}, {"kind": "shot"}],
+        }).json()["items"]
+        for job_id, item in zip(("f" * 32, "g" * 32), items, strict=True):
+            _video_job(job_id, project["id"], item["id"])
+            accepted = client.post(
+                f"/api/studio/projects/{project['id']}/items/{item['id']}/accept",
+                json={"job_id": job_id},
+            )
+            assert accepted.status_code == 200
+
+        result = client.post(f"/api/studio/projects/{project['id']}/stitch")
+        assert result.status_code == 200, result.text
+        payload = result.json()
+        assert payload["stitch"]["clips"] == 2
+        assert payload["stitch"]["source_jobs"] == ["f" * 32, "g" * 32]
+        assert payload["project"]["stage"] == "done"
+        assert payload["project"]["settings"]["last_stitch"]["url"].endswith(".mp4")
+
+
+def test_studio_stitch_needs_two_clips(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Too short", "template": "clip",
+        }).json()
+        response = client.post(f"/api/studio/projects/{project['id']}/stitch")
+        assert response.status_code == 400
+        assert "two" in response.json()["detail"]
+
+
+def test_resolution_skips_references_of_the_wrong_media(temp_db):
+    _upload("anchor-upload", "video")
+    project = studio.create_project("Clips", "video")
+    db.update_project(project["id"], anchor=_anchor(
+        media="video", output="a" * 32 + "/clip.mp4",
+    ))
+    item = studio.add_items(project["id"], [{"kind": "shot", "prompt": ""}])[0]
+    project = db.get_project(project["id"])
+
+    clip_profile = FakeProfile("vace_edit", max_inputs=1, input_kind="video")
+    resolved = studio.resolve_generation(project, item, clip_profile)
+    assert resolved["reference_ids"] == ["anchor-upload"]
+
+    explicit = studio.resolve_generation(
+        project, item, clip_profile, reference_ids=["anchor-upload"],
+    )
+    assert explicit["reference_ids"] == ["anchor-upload"]
+
+    still_profile = FakeProfile("flux3_edit", max_inputs=2, input_kind="image")
+    with pytest.raises(studio.StudioError):
+        studio.resolve_generation(project, item, still_profile)
+
+    with pytest.raises(studio.StudioError):
+        studio.resolve_generation(
+            project, item, clip_profile, reference_ids=["not-a-video"],
+        )
+
+
+def test_templates_ship_sequences():
+    templates = {template["id"]: template for template in studio.load_templates()}
+    assert {"single", "series", "clip_series"} <= set(templates)
+    assert templates["series"]["kind"] == "image"
+    assert templates["series"]["layout"] == "strip"
+    assert templates["series"]["settings"]["reference_order"] == "previous-first"
+    assert len(templates["series"]["items"]) >= 3
+    assert templates["single"]["layout"] == "grid"
+    assert templates["clip_series"]["kind"] == "video"
+    assert templates["clip_series"]["layout"] == "shots"
+    assert templates["clip_series"]["settings"]["draft_profile"] == "wan_t2v"
+    for old in ("character_sheet", "environment", "storyboard"):
+        assert studio.get_template(old)["id"] == "series"
+    for old in ("shot_sequence", "motion_cycle"):
+        assert studio.get_template(old)["id"] == "clip_series"
+
+
+def test_create_from_template_materialises_items(temp_db):
+    project = studio.create_project("Strip", "series")
+    items = db.list_project_items(project["id"])
+    assert project["kind"] == "image"
+    assert items[0]["label"] == "Wide"
+    assert items[0]["prompt"].startswith("the same subject")
+
+
+def test_studio_batch_adds_items_and_takes(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Batch"}).json()
+        added = client.post(f"/api/studio/projects/{project['id']}/batch", json={
+            "prompts": "one\ntwo\n\n three ",
+        })
+        assert added.status_code == 200, added.text
+        payload = added.json()
+        assert [item["prompt"] for item in payload["items"]] == ["one", "two", "three"]
+        assert payload["jobs"] == []
+
+        generated = client.post(f"/api/studio/projects/{project['id']}/batch", json={
+            "prompts": ["four", "five"],
+            "generate": True,
+        })
+        assert generated.status_code == 200, generated.text
+        jobs = generated.json()["jobs"]
+        assert len(jobs) == 2
+        assert {job["profile"] for job in jobs} == {"sdxl_fast"}
+        for job in jobs:
+            assert db.get_job(job["id"])["item_id"]
+
+        empty = client.post(f"/api/studio/projects/{project['id']}/batch", json={
+            "prompts": "  \n ",
+        })
+        assert empty.status_code == 400
+
+
+def test_studio_exports_sheet_and_zip(temp_db_for_api):
+    import zipfile
+
+    from PIL import Image
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Exports", "template": "series",
+        }).json()
+        items = project["items"][:2]
+        for index, item in enumerate(items):
+            job_id = str(index + 1) * 32
+            output_dir = config.OUTPUT_DIR / job_id
+            output_dir.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (96, 48), (30 * (index + 1), 60, 90)).save(
+                output_dir / "frame.png",
+            )
+            db.create_job({
+                "id": job_id,
+                "profile": "sdxl_fast",
+                "prompt": item["prompt"] or "panel",
+                "status": "succeeded",
+                "project_id": project["id"],
+                "item_id": item["id"],
+                "created_at": db.now_iso(),
+            })
+            db.update_job(job_id, outputs=[f"{job_id}/frame.png"])
+            accepted = client.post(
+                f"/api/studio/projects/{project['id']}/items/{item['id']}/accept",
+                json={"job_id": job_id},
+            )
+            assert accepted.status_code == 200
+
+        sheet = client.post(f"/api/studio/projects/{project['id']}/export", json={
+            "format": "sheet",
+        })
+        assert sheet.status_code == 200, sheet.text
+        sheet_payload = sheet.json()
+        assert sheet_payload["format"] == "sheet"
+        assert sheet_payload["items"] == 2
+        sheet_path = config.OUTPUT_DIR / sheet_payload["path"]
+        with Image.open(sheet_path) as image:
+            assert image.width >= 96
+        kept = sheet_payload["project"]["settings"]["exports"]["sheet"]
+        assert kept["path"] == sheet_payload["path"]
+
+        again = client.post(f"/api/studio/projects/{project['id']}/export", json={
+            "format": "sheet",
+        })
+        assert again.status_code == 200
+        assert not sheet_path.exists(), "the previous sheet should be replaced"
+        new_path = config.OUTPUT_DIR / again.json()["path"]
+        assert new_path.is_file()
+
+        bundle = client.post(f"/api/studio/projects/{project['id']}/export", json={
+            "format": "zip",
+        })
+        assert bundle.status_code == 200, bundle.text
+        zip_payload = bundle.json()
+        assert zip_payload["items"] == 2
+        with zipfile.ZipFile(config.OUTPUT_DIR / zip_payload["path"]) as archive_file:
+            assert len(archive_file.namelist()) == 2
+
+        deleted = client.delete(f"/api/studio/projects/{project['id']}")
+        assert deleted.status_code == 200
+        assert not new_path.exists(), "exports go away with their project"
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required")
+def test_studio_slideshow_export(temp_db_for_api):
+    from PIL import Image
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Slides", "template": "series",
+        }).json()
+        for index, item in enumerate(project["items"][:2]):
+            job_id = str(index + 3) * 32
+            output_dir = config.OUTPUT_DIR / job_id
+            output_dir.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (64, 64), (40, 90 * (index + 1), 120)).save(
+                output_dir / "frame.png",
+            )
+            db.create_job({
+                "id": job_id,
+                "profile": "sdxl_fast",
+                "prompt": item["prompt"] or "panel",
+                "status": "succeeded",
+                "project_id": project["id"],
+                "item_id": item["id"],
+                "created_at": db.now_iso(),
+            })
+            db.update_job(job_id, outputs=[f"{job_id}/frame.png"])
+            accepted = client.post(
+                f"/api/studio/projects/{project['id']}/items/{item['id']}/accept",
+                json={"job_id": job_id},
+            )
+            assert accepted.status_code == 200
+
+        clip = client.post(f"/api/studio/projects/{project['id']}/export", json={
+            "format": "mp4", "seconds": 0.3,
+        })
+        assert clip.status_code == 200, clip.text
+        payload = clip.json()
+        path = config.OUTPUT_DIR / payload["path"]
+        assert path.is_file() and path.stat().st_size > 0
+        assert payload["duration_s"] == 0.6
+        assert payload["project"]["settings"]["exports"]["mp4"]["format"] == "mp4"
+
+
+def test_studio_exports_need_accepted_takes(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Empty"}).json()
+        for fmt in ("sheet", "zip", "mp4"):
+            response = client.post(
+                f"/api/studio/projects/{project['id']}/export", json={"format": fmt},
+            )
+            assert response.status_code == 400, fmt
+        bad = client.post(
+            f"/api/studio/projects/{project['id']}/export", json={"format": "pdf"},
+        )
+        assert bad.status_code == 400
+        assert "format" in bad.json()["detail"]
+
+
+def test_accept_without_anchor_keeps_draft(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={"name": "No anchor"}).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "item", "prompt": "panel"}],
+        }).json()["items"][0]
+        job_id = "2" * 32
+        output_dir = config.OUTPUT_DIR / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "image.png").write_bytes(b"png")
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "panel",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(job_id, outputs=[f"{job_id}/image.png"])
+        accepted = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/accept",
+            json={"job_id": job_id},
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["stage"] == "draft"
+
+
+def test_relock_reuses_the_registered_upload(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Reuse"}).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "item", "prompt": "panel"}],
+        }).json()["items"][0]
+        job_id = "3" * 32
+        output_dir = config.OUTPUT_DIR / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "image.png").write_bytes(b"png")
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "panel",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(job_id, outputs=[f"{job_id}/image.png"])
+        first = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": job_id,
+        }).json()
+        second = client.post(f"/api/studio/projects/{project['id']}/lock", json={
+            "job_id": job_id,
+        }).json()
+        assert first["anchor"]["upload_id"] == second["anchor"]["upload_id"]
+        assert len(db.list_uploads(limit=10)) == 1
+
+
+def test_item_update_rejects_bad_params(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Validate"}).json()
+        item = client.post(f"/api/studio/projects/{project['id']}/items", json={
+            "items": [{"kind": "item", "prompt": "panel"}],
+        }).json()["items"][0]
+        response = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}",
+            json={"params": "not-an-object"},
+        )
+        assert response.status_code == 400
+
+
+def test_delete_project_can_remove_files(temp_db_for_api):
+    from app import config as settings
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Remove"}).json()
+        job_id = "4" * 32
+        output_dir = settings.OUTPUT_DIR / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / "image.png"
+        output.write_bytes(b"png")
+        thumb = settings.DATA_DIR / "thumbnails" / f"{job_id}.jpg"
+        thumb.parent.mkdir(parents=True, exist_ok=True)
+        thumb.write_bytes(b"jpg")
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "panel",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(job_id, outputs=[f"{job_id}/image.png"])
+
+        response = client.delete(
+            f"/api/studio/projects/{project['id']}?keep_jobs=false",
+        )
+        assert response.status_code == 200
+        assert db.get_job(job_id) is None
+        assert not output.exists()
+        assert not thumb.exists()
+
+
+def test_project_delete_keeps_jobs_by_default(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Keep jobs"}).json()
+        job_id = "f" * 32
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "kept",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "created_at": db.now_iso(),
+        })
+        client.delete(f"/api/studio/projects/{project['id']}")
+        kept = db.get_job(job_id)
+        assert kept is not None
+        assert kept["project_id"] is None
+
+
+def test_cast_prompts_and_references_merge_into_resolution(temp_db):
+    project = studio.create_project("Cast", "free")
+    _upload("anchor-upload")
+    _upload("mira-upload")
+    project = db.update_project(project["id"], anchor=_anchor())
+    asset = db.create_project_asset({
+        "id": "cast" * 8,
+        "project_id": project["id"],
+        "name": "Mira",
+        "role": "character",
+        "prompt": "silver braid, green coat",
+        "negative": "hat",
+        "upload_id": "mira-upload",
+    })
+    item = studio.add_items(project["id"], [{
+        "kind": "panel",
+        "prompt": "on the pier",
+        "asset_ids": [asset["id"]],
+    }])[0]
+    assert item["asset_ids"] == [asset["id"]]
+
+    resolved = studio.resolve_generation(project, item, FakeProfile(max_inputs=2))
+    assert "on the pier" in resolved["prompt"]
+    assert "silver braid, green coat" in resolved["prompt"]
+    assert "blurry" in resolved["negative"] and "hat" in resolved["negative"]
+    assert resolved["reference_ids"] == ["anchor-upload", "mira-upload"]
+
+    # Asset references fill free slots only, and never outrank the anchor.
+    tight = studio.resolve_generation(project, item, FakeProfile(max_inputs=1))
+    assert tight["reference_ids"] == ["anchor-upload"]
+
+    # A video profile ignores a still cast reference but still takes its prompt.
+    _upload("clip-upload", "video")
+    video_project = {
+        **project,
+        "anchor": {
+            **_anchor(),
+            "upload_id": "clip-upload",
+            "output": "clip.mp4",
+            "media": "video",
+        },
+    }
+    clip = studio.resolve_generation(
+        video_project,
+        {**item, "asset_ids": [asset["id"]]},
+        FakeProfile("vace_edit", max_inputs=1, input_kind="video"),
+    )
+    assert clip["reference_ids"] == ["clip-upload"]
+    assert "silver braid" in clip["prompt"]
+
+
+def test_deleting_an_asset_detaches_it_from_items(temp_db):
+    project = studio.create_project("Cast cleanup", "free")
+    asset = db.create_project_asset({
+        "id": "cast" * 8,
+        "project_id": project["id"],
+        "name": "Style",
+        "role": "style",
+        "prompt": "ink wash",
+    })
+    item = studio.add_items(project["id"], [{
+        "prompt": "temple",
+        "asset_ids": [asset["id"]],
+    }])[0]
+    assert db.delete_project_asset(asset["id"]) is True
+    assert db.get_project_asset(asset["id"]) is None
+    assert db.get_project_item(item["id"])["asset_ids"] == []
+    assert db.list_project_assets(project["id"]) == []
+
+
+def test_asset_api_round_trip(temp_db_for_api):
+    from app.main import app
+
+    _upload("cast-upload")
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Cast API", "template": "series",
+        }).json()
+        item = project["items"][0]
+        created = client.post(f"/api/studio/projects/{project['id']}/assets", json={
+            "name": "Mira",
+            "role": "character",
+            "prompt": "silver braid",
+            "upload_id": "cast-upload",
+        })
+        assert created.status_code == 200, created.text
+        detail = created.json()
+        assert detail["assets"][0]["name"] == "Mira"
+        asset_id = detail["assets"][0]["id"]
+
+        updated = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}",
+            json={"asset_ids": [asset_id]},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["asset_ids"] == [asset_id]
+
+        renamed = client.post(
+            f"/api/studio/projects/{project['id']}/assets/{asset_id}",
+            json={"name": "Mira V2", "role": "style"},
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["assets"][0]["name"] == "Mira V2"
+
+        # A cast member cannot be borrowed from another project.
+        other = client.post("/api/studio/projects", json={
+            "name": "Other", "template": "series",
+        }).json()
+        foreign = client.post(
+            f"/api/studio/projects/{other['id']}/items/{other['items'][0]['id']}",
+            json={"asset_ids": [asset_id]},
+        )
+        assert foreign.status_code == 400
+
+        dropped = client.delete(
+            f"/api/studio/projects/{project['id']}/assets/{asset_id}",
+        )
+        assert dropped.status_code == 200
+        assert dropped.json()["assets"] == []
+        assert dropped.json()["items"][0]["asset_ids"] == []
+
+
+def test_studio_ui_snapshot_describes_the_open_project(temp_db):
+    from app import main
+
+    project = studio.create_project("Snapshot", "comic")
+    asset = db.create_project_asset({
+        "id": "cast" * 8,
+        "project_id": project["id"],
+        "name": "Mira",
+        "role": "character",
+        "prompt": "silver braid",
+        "upload_id": "mira-upload",
+    })
+    item = db.list_project_items(project["id"])[0]
+    db.update_project_item(item["id"], asset_ids=[asset["id"]], chosen_job_id="abc")
+
+    snapshot = main._studio_ui_snapshot({
+        "project_id": project["id"],
+        "item_id": item["id"],
+    })
+    assert snapshot["name"] == "Snapshot"
+    assert snapshot["template"] == "series"
+    assert snapshot["item_count"] == 4
+    assert snapshot["accepted_count"] == 1
+    assert snapshot["selected_item"]["id"] == item["id"]
+    assert snapshot["selected_item"]["assets"] == ["Mira"]
+    assert snapshot["assets"][0]["role"] == "character"
+    assert len(snapshot["board"]) == 4
+    assert "anchor" not in snapshot
+
+
+def test_studio_ui_snapshot_falls_back_to_the_latest_project(temp_db):
+    from app import main
+
+    studio.create_project("First", "free")
+    latest = studio.create_project("Latest", "hero")
+    snapshot = main._studio_ui_snapshot({})
+    assert snapshot["id"] == latest["id"]
+    assert main._studio_ui_snapshot({"project_id": "missing"})["id"] == latest["id"]
+
+
+def test_asset_saved_from_a_take_reuses_its_upload(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Cast from take", "template": "series",
+        }).json()
+        item = project["items"][0]
+        job_id = "ab" * 16
+        output_dir = config.OUTPUT_DIR / job_id
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "frame.png").write_bytes(b"\x89PNG\r\n\x1a\nframe")
+        db.create_job({
+            "id": job_id,
+            "profile": "sdxl_fast",
+            "prompt": "front view",
+            "status": "succeeded",
+            "project_id": project["id"],
+            "item_id": item["id"],
+            "created_at": db.now_iso(),
+        })
+        db.update_job(job_id, outputs=[f"{job_id}/frame.png"])
+
+        first = client.post(f"/api/studio/projects/{project['id']}/assets", json={
+            "name": "Mira", "role": "character", "job_id": job_id,
+        })
+        assert first.status_code == 200, first.text
+        character = first.json()["assets"][0]
+        assert character["upload_id"]
+        assert character["source_job_id"] == job_id
+
+        second = client.post(f"/api/studio/projects/{project['id']}/assets", json={
+            "name": "House style", "role": "style", "job_id": job_id,
+        })
+        assert second.status_code == 200, second.text
+        style = next(
+            asset for asset in second.json()["assets"] if asset["name"] == "House style"
+        )
+        assert style["upload_id"] == character["upload_id"]
+        assert len(db.list_uploads()) == 1
+
+        missing = client.post(f"/api/studio/projects/{project['id']}/assets", json={
+            "name": "Ghost", "role": "prop", "job_id": "cd" * 16,
+        })
+        assert missing.status_code == 404
+
+
+def test_studio_ui_snapshot_only_claims_a_project_in_studio(temp_db):
+    from app import main
+
+    project = studio.create_project("Context", "comic")
+    assert main._studio_ui_snapshot({"view": "create"}) is None
+    assert main._studio_ui_snapshot({"view": "studio"}) is None
+    assert main._studio_ui_snapshot({
+        "view": "create",
+        "project_id": project["id"],
+    })["name"] == "Context"
+    assert main._studio_ui_snapshot({
+        "view": "studio",
+        "project_id": project["id"],
+    })["name"] == "Context"
+    # The terminal `kiyora ask` path sends no browser state at all.
+    assert main._studio_ui_snapshot({})["name"] == "Context"
+
+
+def _file_upload(upload_id: str, name: str, kind: str = "image") -> dict:
+    path = config.INPUT_DIR / f"{upload_id}_{name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n" + upload_id.encode())
+    return db.create_upload({
+        "id": upload_id,
+        "original_name": name,
+        "stored_name": path.name,
+        "path": str(path),
+        "mime": "image/png" if kind == "image" else "video/mp4",
+        "size": path.stat().st_size,
+        "kind": kind,
+        "created_at": db.now_iso(),
+    })
+
+
+def test_batch_edit_makes_one_item_per_source_and_runs_the_edit_profile(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _file_upload("src-one", "harbor.png")
+    _file_upload("src-two", "market.png")
+    _file_upload("clip-one", "clip.mp4", kind="video")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Retouch", "template": "edit",
+        }).json()
+        assert project["settings"]["workflow"] == "edit"
+        base = f"/api/studio/projects/{project['id']}"
+
+        wrong = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["clip-one"], "prompt": "warm light",
+        })
+        assert wrong.status_code == 400
+        assert "edits image" in wrong.json()["detail"]
+        assert client.post(f"{base}/batch-edit", json={"upload_ids": []}).status_code == 400
+
+        added = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["src-one", "src-two", "src-one"],
+            "prompt": "warm golden-hour light",
+            "generate": True,
+        })
+        assert added.status_code == 200, added.text
+        payload = added.json()
+        assert [item["label"] for item in payload["items"]] == ["harbor", "market"]
+        assert [item["reference_ids"] for item in payload["items"]] == [["src-one"], ["src-two"]]
+        jobs = payload["jobs"]
+        assert len(jobs) == 2
+        assert {job["profile"] for job in jobs} == {"flux3_edit"}
+        assert [db.get_job(job["id"])["inputs"] for job in jobs] == [["src-one"], ["src-two"]]
+
+
+def _unlocked_profiles(monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+
+
+def _fake_enqueue(monkeypatch, fail_on: int | None = None):
+    """Replace job creation: the Nth call (1-based) fails like a renderer going away."""
+    from app import main
+    from app.workflows import WorkflowError
+
+    calls = {"n": 0, "profiles": []}
+
+    def make(data):
+        calls["n"] += 1
+        calls["profiles"].append(data.profile)
+        if calls["n"] == fail_on:
+            raise WorkflowError("Renderer is no longer ready")
+        return db.create_job({
+            "id": f"{calls['n']:032d}", "profile": data.profile, "prompt": data.prompt,
+            "status": "queued", "project_id": data.project_id, "item_id": data.item_id,
+            "created_at": db.now_iso(),
+        })
+
+    monkeypatch.setattr(main, "_make_job", make)
+    return calls
+
+
+def test_resume_keeps_the_default_profile_the_failed_batch_ran_on(temp_db_for_api, monkeypatch):
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    calls = _fake_enqueue(monkeypatch, fail_on=2)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Defaulted"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        client.patch(base, json={"settings": {**project["settings"], "draft_profile": "sdxl_fast"}})
+        failed = client.post(f"{base}/batch", json={"prompts": "one\ntwo", "generate": True})
+        body = failed.json()
+        assert failed.status_code == 400 and body["options"]["profile"] == "sdxl_fast"
+
+        # The project's default changes before the user resumes.
+        client.patch(base, json={"settings": {
+            **client.get(base).json()["settings"], "draft_profile": "sdxl_photo",
+        }})
+        resumed = client.post(f"{base}/run-pending", json={
+            **body["options"], "item_ids": [i["id"] for i in body["items"] if i["pending"]],
+        })
+        assert resumed.status_code == 200
+    assert calls["profiles"] == ["sdxl_fast"] * 3
+
+
+def test_batch_failing_after_some_takes_reports_them_and_resumes_without_repeating(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    calls = _fake_enqueue(monkeypatch, fail_on=2)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Batch"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        failed = client.post(f"{base}/batch", json={
+            "prompts": "one\ntwo", "generate": True, "profile": "sdxl_photo",
+        })
+        body = failed.json()
+        assert failed.status_code == 400 and body["partial"] is True
+        assert "Renderer is no longer ready" in body["detail"]
+        assert "1 of 2 queued" in body["detail"] and "stay on the board" in body["detail"]
+        assert len(body["items"]) == 2 and len(body["jobs"]) == 1
+        assert [i["pending"] for i in body["project"]["items"]] == [False, True]
+        # The response echoes the profile the request ran with, so a resume cannot change it.
+        assert body["options"]["profile"] == "sdxl_photo"
+
+        resumed = client.post(f"{base}/run-pending", json={
+            **body["options"], "item_ids": [i["id"] for i in body["items"] if i["pending"]],
+        })
+        assert resumed.status_code == 200 and len(resumed.json()["jobs"]) == 1
+        board = client.get(base).json()["items"]
+        assert len(board) == 2 and all(len(i["jobs"]) == 1 for i in board)
+    assert calls["n"] == 3
+    assert calls["profiles"] == ["sdxl_photo"] * 3
+
+
+def test_batch_checks_the_renderer_before_writing_anything(temp_db_for_api, monkeypatch):
+    from app import main
+    from app.workflows import WorkflowError
+
+    _unlocked_profiles(monkeypatch)
+
+    async def not_ready(profile):
+        raise WorkflowError("Profile needs a verified renderer")
+
+    monkeypatch.setattr(main, "_ensure_runtime_ready", not_ready)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Batch"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        refused = client.post(f"{base}/batch", json={"prompts": "one\ntwo", "generate": True})
+        assert refused.status_code == 400 and "partial" not in refused.json()
+        assert client.get(base).json()["items"] == []
+
+
+async def test_overlapping_run_pending_requests_queue_one_take(temp_db_for_api, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    gate = asyncio.Event()
+
+    async def runtime_job(data):
+        await gate.wait()
+        return db.create_job({
+            "id": f"{len(db.jobs_for_item(data.item_id)):032d}", "profile": data.profile,
+            "prompt": data.prompt, "status": "queued", "project_id": data.project_id,
+            "item_id": data.item_id, "created_at": db.now_iso(),
+        })
+
+    monkeypatch.setattr(main, "_make_runtime_job", runtime_job)
+    async with main.app.router.lifespan_context(main.app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://kiyora.test",
+    ) as client:
+        project = (await client.post("/api/studio/projects", json={"name": "Race"})).json()
+        base = f"/api/studio/projects/{project['id']}"
+        item = (await client.post(f"{base}/items", json={
+            "items": [{"kind": "view", "prompt": "front"}],
+        })).json()["items"][0]
+        first = asyncio.create_task(client.post(f"{base}/run-pending", json={}))
+        second = asyncio.create_task(client.post(f"{base}/run-pending", json={}))
+        for _ in range(50):
+            await asyncio.sleep(0)
+        gate.set()
+        results = await asyncio.gather(first, second)
+    assert sorted(r.status_code for r in results) == [200, 400]
+    assert len(db.jobs_for_item(item["id"])) == 1
+
+
+async def test_a_running_batch_and_run_pending_cannot_both_queue_its_item(
+    temp_db_for_api, monkeypatch,
+):
+    import asyncio
+
+    import httpx
+
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    entered, gate = asyncio.Event(), asyncio.Event()
+
+    async def runtime_job(data):
+        entered.set()
+        await gate.wait()
+        return db.create_job({
+            "id": f"{len(db.jobs_for_item(data.item_id)):032d}", "profile": data.profile,
+            "prompt": data.prompt, "status": "queued", "project_id": data.project_id,
+            "item_id": data.item_id, "created_at": db.now_iso(),
+        })
+
+    monkeypatch.setattr(main, "_make_runtime_job", runtime_job)
+    async with main.app.router.lifespan_context(main.app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://kiyora.test",
+    ) as client:
+        project = (await client.post("/api/studio/projects", json={"name": "Race"})).json()
+        base = f"/api/studio/projects/{project['id']}"
+        batch = asyncio.create_task(
+            client.post(f"{base}/batch", json={"prompts": "one", "generate": True})
+        )
+        await entered.wait()  # the item is on the board; its first take is not queued yet
+        pending = asyncio.create_task(client.post(f"{base}/run-pending", json={}))
+        for _ in range(50):
+            await asyncio.sleep(0)
+        gate.set()
+        results = await asyncio.gather(batch, pending)
+    assert [r.status_code for r in results] == [200, 400]
+    assert sum(len(db.jobs_for_item(i["id"])) for i in db.list_project_items(project["id"])) == 1
+
+
+def test_draft_checks_the_renderer_before_writing_the_item(temp_db_for_api, monkeypatch):
+    from app import main
+    from app.workflows import WorkflowError
+
+    _unlocked_profiles(monkeypatch)
+
+    async def not_ready(profile):
+        raise WorkflowError("Profile needs a verified renderer")
+
+    monkeypatch.setattr(main, "_ensure_runtime_ready", not_ready)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Draft"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        refused = client.post(f"{base}/draft", json={"prompt": "a lamp", "count": 2})
+        assert refused.status_code == 400 and "partial" not in refused.json()
+        assert client.get(base).json()["items"] == []
+
+
+def test_a_draft_that_fails_part_way_keeps_its_item_and_reports_the_takes(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    _fake_enqueue(monkeypatch, fail_on=2)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Draft"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        failed = client.post(f"{base}/draft", json={"prompt": "a lamp", "count": 2})
+        body = failed.json()
+        assert failed.status_code == 400 and body["partial"] is True
+        assert "1 of 2 takes queued" in body["detail"] and body["remaining"] == 1
+        assert len(body["jobs"]) == 1 and body["item"]["id"]
+        board = client.get(base).json()["items"]
+        assert [i["id"] for i in board] == [body["item"]["id"]] and len(board[0]["jobs"]) == 1
+
+
+def test_run_pending_skips_items_with_takes_in_flight(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _file_upload("src-a", "a.png")
+    _file_upload("src-b", "b.png")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Pending", "template": "edit",
+        }).json()
+        base = f"/api/studio/projects/{project['id']}"
+        assert client.post(f"{base}/run-pending", json={}).status_code == 400
+        client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["src-a", "src-b"], "prompt": "cooler tones",
+        })
+        first = client.post(f"{base}/run-pending", json={})
+        assert first.status_code == 200, first.text
+        assert len(first.json()["jobs"]) == 2
+        assert client.post(f"{base}/run-pending", json={}).status_code == 400
+
+
+def test_pending_is_decided_by_the_server_across_all_visible_takes(temp_db_for_api):
+    from app import main
+
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Old take", "template": "single",
+        }).json()
+        base = f"/api/studio/projects/{project['id']}"
+        item = client.post(f"{base}/items", json={
+            "items": [{"kind": "view", "prompt": "front"}],
+        }).json()["items"][0]
+        # One running take, older than 41 failed ones: past the 40-take display cap.
+        for index in range(42):
+            db.create_job({
+                "id": f"{index:032d}", "profile": "sdxl_fast", "prompt": "front",
+                "status": "running" if index == 0 else "failed",
+                "project_id": project["id"], "item_id": item["id"],
+                "created_at": f"2026-01-01T00:{index // 60:02d}:{index % 60:02d}Z",
+            })
+        detail = client.get(base).json()
+        assert detail["active"] == 1
+        view = next(i for i in detail["items"] if i["id"] == item["id"])
+        assert view["pending"] is False
+        assert main._studio_pending_items(project["id"]) == []
+        nothing = client.post(f"{base}/run-pending", json={})
+        assert nothing.status_code == 400 and "Nothing is waiting" in nothing.text
+
+
+def test_import_copies_cast_pins_and_look_between_projects(temp_db_for_api):
+    from app.main import app
+
+    _file_upload("ref-face", "face.png")
+    with TestClient(app) as client:
+        source = client.post("/api/studio/projects", json={"name": "Source"}).json()
+        target = client.post("/api/studio/projects", json={"name": "Target"}).json()
+        client.post(f"/api/studio/projects/{source['id']}/assets", json={
+            "name": "Mira", "role": "character", "prompt": "silver braid",
+            "upload_id": "ref-face",
+        })
+        client.patch(f"/api/studio/projects/{source['id']}", json={
+            "settings": {**source["settings"], "negative": "blurry", "prompt_suffix": "film grain"},
+        })
+        client.post(f"/api/studio/projects/{source['id']}/pins", json={"upload_id": "ref-face"})
+
+        base = f"/api/studio/projects/{target['id']}/import"
+        same = client.post(base.replace(target["id"], source["id"]), json={
+            "source_project_id": source["id"],
+        })
+        assert same.status_code == 400
+
+        done = client.post(base, json={"source_project_id": source["id"], "look": True})
+        assert done.status_code == 200, done.text
+        body = done.json()
+        assert body["counts"] == {"assets": 1, "pins": 1, "look": 1, "skipped": 0}
+        assert [asset["name"] for asset in body["project"]["assets"]] == ["Mira"]
+        assert body["project"]["assets"][0]["upload_id"] == "ref-face"
+        assert [pin["id"] for pin in body["project"]["pins"]] == ["ref-face"]
+        assert body["project"]["settings"]["negative"] == "blurry"
+        assert body["project"]["settings"]["prompt_suffix"] == "film grain"
+
+        again = client.post(base, json={"source_project_id": source["id"]}).json()
+        assert again["counts"]["assets"] == 0
+        assert again["counts"]["pins"] == 0
+        assert len(again["project"]["assets"]) == 1
+
+
+def test_bundle_round_trips_assets_into_another_project(temp_db_for_api):
+    import io
+    import json
+    import zipfile
+
+    from app.main import app
+
+    _file_upload("ref-prop", "lantern.png")
+    with TestClient(app) as client:
+        source = client.post("/api/studio/projects", json={"name": "Lantern Club"}).json()
+        target = client.post("/api/studio/projects", json={"name": "Elsewhere"}).json()
+        client.post(f"/api/studio/projects/{source['id']}/assets", json={
+            "name": "Lantern", "role": "prop", "prompt": "brass lantern",
+            "upload_id": "ref-prop",
+        })
+        client.post(f"/api/studio/projects/{source['id']}/pins", json={"upload_id": "ref-prop"})
+
+        exported = client.get(f"/api/studio/projects/{source['id']}/bundle")
+        assert exported.status_code == 200
+        assert "lantern-club-assets.zip" in exported.headers["content-disposition"]
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as bundle:
+            manifest = json.loads(bundle.read("manifest.json"))
+            assert manifest["format"] == "kiyora-studio-assets"
+            assert len([n for n in bundle.namelist() if n.startswith("media/")]) == 1
+
+        imported = client.post(
+            f"/api/studio/projects/{target['id']}/import-bundle",
+            files={"file": ("bundle.zip", exported.content, "application/zip")},
+        )
+        assert imported.status_code == 200, imported.text
+        body = imported.json()
+        assert body["counts"]["assets"] == 1
+        assert body["counts"]["pins"] == 1
+        asset = body["project"]["assets"][0]
+        assert asset["name"] == "Lantern" and asset["role"] == "prop"
+        copied = db.get_upload(asset["upload_id"])
+        assert copied["id"] != "ref-prop"
+        assert copied["kind"] == "image"
+
+        bad = client.post(
+            f"/api/studio/projects/{target['id']}/import-bundle",
+            files={"file": ("nope.zip", b"not a zip", "application/zip")},
+        )
+        assert bad.status_code == 400
+
+
+@pytest.mark.parametrize("late_failure", ["missing_file", "sqlite_error"])
+def test_bundle_import_is_all_or_nothing(temp_db_for_api, late_failure):
+    import io
+    import json
+    import zipfile
+
+    project = db.create_project({
+        "id": "target", "name": "Target",
+        "settings": {"pins": ["keep"], "prompt_suffix": "old"},
+    })
+    manifest = {
+        "format": "kiyora-studio-assets", "version": 1,
+        "project": {"name": "Source", "look": {"prompt_suffix": "new"}},
+        "assets": [
+            {"name": "First", "role": "prop", "file": "media/000_a.png", "original_name": "a.png"},
+            {"name": "Second", "role": "prop", "file": "media/001_b.png", "original_name": "b.png"},
+        ],
+        "pins": [{"file": "media/000_a.png", "original_name": "a.png"}],
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("manifest.json", json.dumps(manifest))
+        bundle.writestr("media/000_a.png", b"\x89PNG\r\n" + b"a")
+        if late_failure == "sqlite_error":
+            bundle.writestr("media/001_b.png", b"\x89PNG\r\n" + b"b")
+
+    expected = studio_transfer.TransferError
+    if late_failure == "sqlite_error":
+        # A real failure after the uploads and cast rows are inserted.
+        with db.connect() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_settings BEFORE UPDATE ON projects "
+                "BEGIN SELECT RAISE(ABORT, 'settings write failed'); END"
+            )
+        expected = sqlite3.DatabaseError
+    with pytest.raises(expected):
+        studio_transfer.read_bundle(project["id"], buffer.getvalue(), look=True)
+
+    assert db.get_project("target")["settings"] == project["settings"]
+    assert db.list_project_assets("target") == []
+    assert db.list_uploads() == []
+    assert list(config.INPUT_DIR.iterdir()) == []
+
+
+def test_bundle_import_holds_the_write_lock_while_merging_settings(temp_db_for_api):
+    db.create_project({"id": "target", "name": "Target", "settings": {"prompt_suffix": "old"}})
+    seen = {}
+
+    def merge(settings):
+        # A concurrent settings save must wait for the import, not be overwritten by it.
+        other = sqlite3.connect(config.DB_PATH, timeout=0)
+        try:
+            other.execute("UPDATE projects SET name = 'edited' WHERE id = 'target'")
+        except sqlite3.OperationalError as exc:
+            seen["blocked"] = str(exc)
+        finally:
+            other.close()
+        return settings
+
+    db.import_project_bundle("target", uploads=[], assets=[], merge_settings=merge)
+    assert "locked" in seen["blocked"]
+
+
+def test_in_app_import_is_all_or_nothing(temp_db_for_api):
+    db.create_project({"id": "source", "name": "Source", "settings": {
+        "pins": ["p"], "prompt_suffix": "grain",
+    }})
+    db.create_project({"id": "target", "name": "Target", "settings": {"prompt_suffix": "old"}})
+    for name in ("First", "Second"):
+        db.create_project_asset({
+            "id": f"a-{name}", "project_id": "source", "name": name, "role": "prop",
+        })
+    _file_upload("p", "p.png")
+    with db.connect() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_second BEFORE INSERT ON project_assets WHEN NEW.name = 'Second' "
+            "BEGIN SELECT RAISE(ABORT, 'insert failed'); END"
+        )
+    with pytest.raises(sqlite3.DatabaseError):
+        studio_transfer.copy_between(
+            "source", "target", look=True, allow=lambda upload: True,
+        )
+    assert db.list_project_assets("target") == []
+    assert db.get_project("target")["settings"] == {"prompt_suffix": "old"}
+
+
+def _sized_upload(upload_id: str, size: int) -> None:
+    path = config.INPUT_DIR / f"{upload_id}.png"
+    path.write_bytes(b"\x89PNG\r\n" + b"x" * (size - 6))
+    db.create_upload({
+        "id": upload_id, "original_name": path.name, "stored_name": path.name,
+        "path": str(path), "mime": "image/png", "size": size, "kind": "image",
+        "created_at": db.now_iso(),
+    })
+
+
+def test_export_refuses_what_import_would_reject_and_round_trips_at_the_boundary(
+    temp_db_for_api, monkeypatch,
+):
+    monkeypatch.setattr(config, "MAX_UPLOAD_BYTES", 8192)
+    db.create_project({"id": "source", "name": "Source"})
+    db.create_project({"id": "target", "name": "Target"})
+    allow = lambda upload: True  # noqa: E731
+    for index in range(6):
+        _sized_upload(f"pin{index}", 7000)
+    db.update_project("source", settings={"pins": [f"pin{index}" for index in range(3)]})
+    bundle = studio_transfer.build_bundle("source", allow=allow)
+    assert len(bundle) <= studio_transfer.max_bundle_bytes()
+    assert studio_transfer.read_bundle("target", bundle)["pins"] == 3
+
+    db.update_project("source", settings={"pins": [f"pin{index}" for index in range(6)]})
+    with pytest.raises(studio_transfer.TransferError, match="at most"):
+        studio_transfer.build_bundle("source", allow=allow)
+    _sized_upload("big", 9000)
+    db.update_project("source", settings={"pins": ["big"]})
+    with pytest.raises(studio_transfer.TransferError, match="upload size limit"):
+        studio_transfer.build_bundle("source", allow=allow)
+
+
+def test_a_damaged_media_member_is_a_client_error_and_leaves_nothing_behind(temp_db_for_api):
+    import io
+    import json
+    import zipfile
+
+    db.create_project({"id": "target", "name": "Target"})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("manifest.json", json.dumps({
+            "format": "kiyora-studio-assets", "version": 1,
+            "assets": [{"name": "Lamp", "file": "media/000_a.png", "original_name": "a.png"}],
+        }))
+        bundle.writestr("media/000_a.png", b"\x89PNG\r\n" + b"PAYLOAD" * 40)
+    damaged = bytearray(buffer.getvalue())
+    damaged[damaged.index(b"PAYLOAD")] ^= 0xFF
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/studio/projects/target/import-bundle",
+            files={"file": ("bundle.zip", bytes(damaged), "application/zip")},
+        )
+    assert response.status_code == 400 and "damaged" in response.text
+    assert db.list_project_assets("target") == [] and db.list_uploads() == []
+    assert list(config.INPUT_DIR.iterdir()) == []
+
+
+@pytest.mark.parametrize("version", [[], "1", True, 0, "x"])
+def test_bundle_manifest_version_must_be_a_positive_integer(temp_db_for_api, version):
+    import io
+    import json
+    import zipfile
+
+    db.create_project({"id": "target", "name": "Target"})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("manifest.json", json.dumps({
+            "format": "kiyora-studio-assets", "version": version,
+        }))
+    with pytest.raises(studio_transfer.TransferError):
+        studio_transfer.read_bundle("target", buffer.getvalue())
+
+
+def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_api):
+    from app import main
+
+    with TestClient(main.app) as client:
+        project = client.post(
+            "/api/studio/projects", json={"name": "Area", "template": "series"}
+        ).json()
+        item = client.get(f"/api/studio/projects/{project['id']}").json()["items"][0]
+        url = f"/api/studio/projects/{project['id']}/items/{item['id']}"
+
+        region = {"shape": "rect", "x": 0.1, "y": 0.2, "w": 0.5, "h": 0.4, "source": "job:abc"}
+        saved = client.post(url, json={"params": {"region": region}})
+        assert saved.status_code == 200
+        assert saved.json()["params"]["region"]["w"] == 0.5
+
+        for bad in (
+            {"x": 0.8, "y": 0, "w": 0.5, "h": 0.5},
+            {"x": 0, "y": 0, "w": 0.001, "h": 0.5},
+            {"x": "a", "y": 0, "w": 0.5, "h": 0.5},
+        ):
+            assert client.post(url, json={"params": {"region": bad}}).status_code == 400
+
+        cleared = client.post(url, json={"params": {"region": None}})
+        assert "region" not in cleared.json()["params"]
+
+    resolved = studio.resolve_generation(
+        {"id": "p", "settings": {}, "anchor": {}},
+        {"params": {"region": region}, "prompt": "x", "asset_ids": []},
+        FakeProfile(max_inputs=0),
+    )
+    assert "region" not in resolved["params"]
+
+
+def _real_png_upload(upload_id: str, size=(400, 300)) -> dict:
+    from PIL import Image
+
+    path = config.INPUT_DIR / f"{upload_id}_real.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, (20, 90, 160)).save(path)
+    return db.create_upload({
+        "id": upload_id,
+        "original_name": "real.png",
+        "stored_name": path.name,
+        "path": str(path),
+        "mime": "image/png",
+        "size": path.stat().st_size,
+        "kind": "image",
+        "created_at": db.now_iso(),
+    })
+
+
+def test_region_edit_crops_then_composites_only_inside_the_area(tmp_path):
+    import io
+
+    from PIL import Image
+
+    from app import region_edit
+
+    source = tmp_path / "src.png"
+    Image.new("RGB", (400, 300), (20, 90, 160)).save(source)
+    region = {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}
+    prepared = region_edit.prepare(source, region)
+    crop = Image.open(io.BytesIO(prepared.crop_png))
+    assert max(crop.size) >= 768 and all(side % 16 == 0 for side in crop.size)
+    assert prepared.plan["inner"] == [100, 75, 300, 225]
+
+    generated = io.BytesIO()
+    Image.new("RGB", crop.size, (250, 10, 10)).save(generated, "PNG")
+    out = Image.open(io.BytesIO(region_edit.composite(source, prepared.plan, generated.getvalue())))
+    assert out.size == (400, 300)
+    assert out.getpixel((200, 150)) == (250, 10, 10)
+    assert out.getpixel((5, 5)) == (20, 90, 160)
+    assert out.getpixel((395, 295)) == (20, 90, 160)
+
+
+def test_studio_job_with_area_sends_crop_and_full_image_and_needs_an_edit_profile(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _real_png_upload("area-src")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Retouch", "template": "edit",
+        }).json()
+        base = f"/api/studio/projects/{project['id']}"
+        item = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["area-src"], "prompt": "make the sky violet",
+        }).json()["items"][0]
+        region = {"x": 0.1, "y": 0.1, "w": 0.4, "h": 0.3, "source": "upload:area-src"}
+        client.post(f"{base}/items/{item['id']}", json={"params": {"region": region}})
+
+        made = client.post(f"{base}/items/{item['id']}/generate", json={})
+        assert made.status_code == 200, made.text
+        job = db.get_job(made.json()["id"])
+        crop_id, full_id = job["inputs"]
+        assert full_id == "area-src" and crop_id != full_id
+        assert job["params"]["region_edit"]["inner"] == [40, 30, 200, 120]
+        assert job["params"]["region_edit"]["source_upload_id"] == full_id
+        assert "second image" in job["prompt"]
+        assert "region" not in job["params"]
+
+        text_only = client.post(f"{base}/items/{item['id']}/generate", json={"profile": "sdxl_fast"})
+        assert text_only.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_save_outputs_pastes_area_edit_back_into_the_source(temp_db_for_api):
+    import io
+
+    from PIL import Image
+
+    import app.main as main
+    from app.jobs import JobManager
+
+    record = _real_png_upload("paste-src")
+    from app import region_edit
+
+    plan = {
+        "source_upload_id": record["id"],
+        **region_edit.prepare(record["path"], {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}).plan,
+    }
+    job = db.create_job({
+        "id": "area-job", "profile": "flux3_edit", "prompt": "x", "status": "running",
+        "policy_rating": "public", "policy_origin": "core", "backend": "local",
+        "mode": "local", "params": {"region_edit": plan},
+    })
+    generated = io.BytesIO()
+    Image.new("RGB", tuple(plan["crop_size"]), (250, 10, 10)).save(generated, "PNG")
+
+    class Client:
+        async def view(self, filename, subfolder="", type_="output"):
+            return generated.getvalue()
+
+    class Backend:
+        id = "local"
+        is_local = True
+
+        def client(self):
+            return Client()
+
+    worker = JobManager(main.registry, main.backends, main.lora_registry)
+    worker._owned_outputs[job["id"]] = set()
+    entry = {"outputs": {"9": {"images": [
+        {"filename": "gen.jpg", "subfolder": "", "type": "output"}
+    ]}}}
+    outputs = await worker._save_outputs(job["id"], entry, Backend())
+
+    assert outputs[0].endswith(".png")
+    with Image.open(config.OUTPUT_DIR / outputs[0]) as out:
+        assert out.size == (400, 300)
+        assert out.getpixel((200, 150)) == (250, 10, 10)
+        assert out.getpixel((2, 2)) == (20, 90, 160)

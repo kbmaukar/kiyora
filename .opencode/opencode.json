@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["docs/assistant-map.md"],
+  "providers": {
+    "opencode-go": {
+      "models": {
+        "deepseek-v4.1-flash": {
+          "limit": {
+            "context": 500000,
+            "input": 500000,
+            "output": 65536
+          }
+        }
+      }
+    }
+  },
+  "compaction": {
+    "auto": true,
+    "background": true,
+    "keep": { "tokens": 12000 },
+    "buffer": "20%"
+  }
+}

@@ -1,0 +1,88 @@
+# Kiyora — repository guide
+
+Kiyora is a local, single-user prompt-to-media studio in front of ComfyUI. A browser
+talks to a FastAPI app, the app queues jobs and drives ComfyUI over its HTTP/WebSocket
+API, and results are stored under `data/` (gitignored).
+
+- **Stack:** Python 3.12, FastAPI, Jinja2, vanilla JS, SQLite (WAL), no build step.
+- **Ports:** UI `127.0.0.1:7860`, ComfyUI `127.0.0.1:8188`, prompt LLM `127.0.0.1:8080`.
+- **One GPU job at a time**, by design. Localhost only by default.
+
+The product is **Kiyora** and the assistant is **Kira**. Use those names everywhere
+(code, `KIYORA_*` variables, `kiyora.db`, `X-Kiyora-*` headers, docs).
+
+## Where to look
+
+Read this file first, then only what the task needs.
+
+| Need | Read |
+|---|---|
+| Module, API and UI index; where to change what | [docs/assistant-map.md](docs/assistant-map.md) |
+| Commands, services, host and WSL nuances, FLUX 3 patch | [docs/operations.md](docs/operations.md) |
+| Profiles, Local vs Paid, data layout, API routes | [docs/reference.md](docs/reference.md) |
+| Studio projects (draft → lock → produce, cast, batch, exports) | [docs/studio.md](docs/studio.md) |
+| Kira: agents, sandbox, tools, landing, context | [docs/kira.md](docs/kira.md) |
+| Config and paths | [docs/configuration.md](docs/configuration.md) |
+| MCP server | [docs/mcp.md](docs/mcp.md) |
+| Visual and verbal identity | `BRANDS.md` (repo root, checkout only) |
+| Tests and CI | `CONTRIBUTING.md` (repo root, checkout only) |
+
+## Everyday commands
+
+```bash
+kiyora start [-p PORT]   # start the UI (KIYORA_NO_BROWSER=1 skips opening)
+kiyora status            # Kiyora / ComfyUI / LLM readiness
+kiyora doctor            # GPU, RAM, model and service checks
+.venv/bin/ruff check .
+.venv/bin/pytest -q -n auto -m critical   # the fast tier CI requires
+```
+
+The full command list (stop, restart, free, logs, ask, mcp, lora, kira, services) is
+in [docs/operations.md](docs/operations.md).
+
+## Layout
+
+```
+app/                 FastAPI app, job queue, ComfyUI client, Studio, Kira, CLI
+workflows/<id>/      manifest.json (fields, param → node map) + workflow.json (ComfyUI graph)
+studio/templates/    Studio project templates (JSON)
+templates/, static/  single page, CSS and vanilla JS (app.js, studio.js, compare.js)
+.opencode/           Kira agents, skills and the typed-tool plugin
+docs/, tests/        documentation, pytest suite
+data/                runtime state: inputs, outputs, logs, SQLite (gitignored)
+```
+
+A profile is available when every path in its manifest's `requires_models` exists
+under `KIYORA_MODELS_DIR`. Adding a profile needs only the two JSON files.
+
+## Invariants
+
+- **One job at a time.** Restarting the app kills in-flight jobs and marks them
+  `interrupted`.
+- **Local vs Paid:** a job's mode follows the backend it actually ran on, never the
+  header toggle. Paid generation asks for confirmation unless the operator turns
+  `paid_confirm` off. External agent tools are Local-only unless the operator opts
+  in; Kira's typed tools cannot enqueue paid GPU jobs, and assistant model billing is
+  separate.
+- **Studio takes are jobs.** One helper builds every Studio job and calls
+  `_make_job()`, so validation, LoRA and spend rules never fork.
+- **Content policy:** shipped workflows and samples are standard/SFW. Rated content
+  comes only from an explicit overlay with an enabled advanced policy.
+- **Kira's filesystem isolation needs bubblewrap and covers interactive Chat.**
+  With bubblewrap available and
+  `KIYORA_CHAT_SANDBOX` at `auto` or `strict`, Guide sees only its staged runtime,
+  Admin reads the repo read-only and Workspace writes only its own clone. Without it
+  (`off`, or `auto` with no bubblewrap) no filesystem policy applies. The mask covers
+  credential directories only, not repo files such as `.env`. Details:
+  [docs/kira.md](docs/kira.md).
+- **Never put models on `/mnt/c` or `/mnt/e`** (9p reads are ~100× slower).
+- **Never commit `data/`.** It is runtime state.
+
+## Conventions
+
+- No frameworks or build step: keep the frontend vanilla JS/CSS.
+- Small modules, type hints, `from __future__ import annotations`, explicit errors,
+  structured `event()` logging.
+- Tests should be proportionate to the change; see `CONTRIBUTING.md` (repo root).
+- When behaviour changes, update the matching doc. Keep this file short: put detail in
+  `docs/` and link to it.

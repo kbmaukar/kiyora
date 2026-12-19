@@ -1,0 +1,91 @@
+{
+  "contract": "kiyora-output-capabilities-v1",
+  "endpoint": "GET /api/profiles?mode=local",
+  "profiles": {
+    "sdxl_fast": {
+      "output_capabilities": {
+        "native_high": {
+          "contract": "kiyora-output-capabilities-v1",
+          "supported": true,
+          "kind": "native_generation_preset",
+          "preset": "high",
+          "declared_model_availability": true,
+          "availability_basis": "declared model files and profile enabled flag only",
+          "gpu_fit_status": "unverified",
+          "warning": "High can require substantially more VRAM; this metadata does not claim runtime size-specific fit.",
+          "default_aspect_dimensions": {
+            "aspect": "2:3",
+            "width": 1024,
+            "height": 1536
+          },
+          "steps": 4,
+          "width_bounds": {
+            "min": 512,
+            "max": 1536,
+            "step": 64
+          },
+          "height_bounds": {
+            "min": 512,
+            "max": 1536,
+            "step": 64
+          }
+        }
+      }
+    },
+    "flux3_klein": {
+      "output_capabilities": {
+        "native_high": {
+          "contract": "kiyora-output-capabilities-v1",
+          "supported": true,
+          "kind": "native_generation_preset",
+          "preset": "high",
+          "declared_model_availability": true,
+          "availability_basis": "declared model files and profile enabled flag only",
+          "gpu_fit_status": "unverified",
+          "warning": "High can require substantially more VRAM; this metadata does not claim runtime size-specific fit.",
+          "default_aspect_dimensions": {
+            "aspect": "2:3",
+            "width": 1024,
+            "height": 1472
+          },
+          "steps": 20
+        }
+      }
+    },
+    "sdxl_photo": {
+      "output_capabilities": {
+        "native_high": {
+          "contract": "kiyora-output-capabilities-v1",
+          "supported": true,
+          "kind": "native_generation_preset",
+          "preset": "high",
+          "declared_model_availability": true,
+          "availability_basis": "declared model files and profile enabled flag only",
+          "gpu_fit_status": "unverified",
+          "warning": "High can require substantially more VRAM; this metadata does not claim runtime size-specific fit.",
+          "default_aspect_dimensions": {
+            "aspect": "2:3",
+            "width": 1024,
+            "height": 1472
+          },
+          "steps": 35
+        }
+      }
+    },
+    "sdxl_edit": {
+      "output_capabilities": null
+    }
+  },
+  "excluded": [
+    "flux3_edit",
+    "sdxl_edit",
+    "sdxl_inpaint",
+    "upscale",
+    "remove_bg",
+    "all video profiles",
+    "all paid profiles"
+  ],
+  "read_only": true,
+  "gpu_fit_status": "unverified",
+  "warning": "High can require more VRAM"
+}

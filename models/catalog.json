@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-16T00:00:00Z",
+  "bundles": [
+    {
+      "id": "starter-image-sdxl",
+      "name": "SDXL Lightning",
+      "kind": "image",
+      "default": true,
+      "description": "No-login four-step SDXL image checkpoint with a single public artifact.",
+      "variants": [
+        {
+          "id": "starter-image-sdxl-4step",
+          "name": "SDXL Lightning 4-step",
+          "default": true,
+          "repository": "ByteDance/SDXL-Lightning",
+          "revision": "c9a24f48e1c025556787b0c58dd67a091ece2e44",
+          "auth": "none",
+          "gated": false,
+          "license": {
+            "id": "openrail-plus-plus",
+            "name": "CreativeML Open RAIL++-M",
+            "url": "https://huggingface.co/ByteDance/SDXL-Lightning/blob/c9a24f48e1c025556787b0c58dd67a091ece2e44/LICENSE.md"
+          },
+          "source_bytes_total": 6938040682,
+          "disk_bytes_total": 6938040682,
+          "requirements": {
+            "vram_min_mib": 6144,
+            "vram_recommended_mib": 8192,
+            "ram_min_mib": 12288,
+            "ram_recommended_mib": 16384,
+            "backends": ["cuda"],
+            "os": ["linux", "windows", "macos"],
+            "architectures": ["x86_64", "arm64"]
+          },
+          "artifacts": [
+            {
+              "id": "checkpoint",
+              "role": "checkpoint",
+              "repository": "ByteDance/SDXL-Lightning",
+              "revision": "c9a24f48e1c025556787b0c58dd67a091ece2e44",
+              "source": "sdxl_lightning_4step.safetensors",
+              "destination": "checkpoints/sdxl_lightning_4step.safetensors",
+              "url": "https://huggingface.co/ByteDance/SDXL-Lightning/resolve/c9a24f48e1c025556787b0c58dd67a091ece2e44/sdxl_lightning_4step.safetensors",
+              "source_bytes": 6938040682,
+              "disk_bytes": 6938040682,
+              "sha256": "e0d996ee0013e79d9d3561f50fcafb9a17e3ff07b780358e3b66d67932c4d490",
+              "auth": "none"
+            }
+          ],
+          "profiles": [],
+          "fallback_variant_ids": ["starter-image-ssd-1b"],
+          "rating": "public",
+          "notes": "SFW catalog artifact. T013 must map or replace a workflow profile before setup exposes it."
+        },
+        {
+          "id": "starter-image-sdxl-4step-mac",
+          "name": "SDXL Lightning 4-step (Apple Silicon)",
+          "default": false,
+          "repository": "ByteDance/SDXL-Lightning",
+          "revision": "c9a24f48e1c025556787b0c58dd67a091ece2e44",
+          "auth": "none",
+          "gated": false,
+          "license": {
+            "id": "openrail-plus-plus",
+            "name": "CreativeML Open RAIL++-M",
+            "url": "https://huggingface.co/ByteDance/SDXL-Lightning/blob/c9a24f48e1c025556787b0c58dd67a091ece2e44/LICENSE.md"
+          },
+          "source_bytes_total": 6938040682,
+          "disk_bytes_total": 6938040682,
+          "requirements": {
+            "vram_min_mib": null,
+            "vram_recommended_mib": null,
+            "ram_min_mib": null,
+            "ram_recommended_mib": null,
+            "backends": ["mps"],
+            "os": ["macos"],
+            "architectures": ["arm64"],
+            "os_min_version": "14.0",
+            "unified_memory_min_mib": null,
+            "unified_memory_recommended_mib": 32768
+          },
+          "artifacts": [
+            {
+              "id": "checkpoint",
+              "role": "checkpoint",
+              "repository": "ByteDance/SDXL-Lightning",
+              "revision": "c9a24f48e1c025556787b0c58dd67a091ece2e44",
+              "source": "sdxl_lightning_4step.safetensors",
+              "destination": "checkpoints/sdxl_lightning_4step.safetensors",
+              "url": "https://huggingface.co/ByteDance/SDXL-Lightning/resolve/c9a24f48e1c025556787b0c58dd67a091ece2e44/sdxl_lightning_4step.safetensors",
+              "source_bytes": 6938040682,
+              "disk_bytes": 6938040682,
+              "sha256": "e0d996ee0013e79d9d3561f50fcafb9a17e3ff07b780358e3b66d67932c4d490",
+              "auth": "none"
+            }
+          ],
+          "profiles": ["sdxl_lightning_mac"],
+          "fallback_variant_ids": [],
+          "rating": "public",
+          "notes": "Apple Silicon MPS variant reusing the pinned public all-in-one checkpoint. The 32 GiB unified-memory floor is a provisional combined recommendation, not a measured minimum; runtime verification is required."
+        },
+        {
+          "id": "starter-image-ssd-1b",
+          "name": "Segmind SSD-1B",
+          "default": false,
+          "repository": "segmind/SSD-1B",
+          "revision": "60987f37e94cd59c36b1cba832b9f97b57395a10",
+          "auth": "none",
+          "gated": false,
+          "license": {
+            "id": "apache-2.0",
+            "name": "Apache License 2.0",
+            "url": "https://www.apache.org/licenses/LICENSE-2.0"
+          },
+          "source_bytes_total": 4465671322,
+          "disk_bytes_total": 4465671322,
+          "requirements": {
+            "vram_min_mib": 4096,
+            "vram_recommended_mib": 6144,
+            "ram_min_mib": 12288,
+            "ram_recommended_mib": 16384,
+            "backends": ["cuda"],
+            "os": ["linux", "windows"],
+            "architectures": ["x86_64"]
+          },
+          "artifacts": [
+            {
+              "id": "checkpoint",
+              "role": "checkpoint",
+              "repository": "segmind/SSD-1B",
+              "revision": "60987f37e94cd59c36b1cba832b9f97b57395a10",
+              "source": "SSD-1B-A1111.safetensors",
+              "destination": "checkpoints/ssd-1b-a1111.safetensors",
+              "url": "https://huggingface.co/segmind/SSD-1B/resolve/60987f37e94cd59c36b1cba832b9f97b57395a10/SSD-1B-A1111.safetensors",
+              "source_bytes": 4465671322,
+              "disk_bytes": 4465671322,
+              "sha256": "1895a00bfc769a00b0c0c43a95e433e79e9db8a85402b45a33e8448785bde94d",
+              "auth": "none"
+            }
+          ],
+          "profiles": [],
+          "fallback_variant_ids": [],
+          "rating": "public",
+          "notes": "Apache-2.0 distilled SDXL-compatible checkpoint for lower-resource installations. Profile wiring remains T013 scope."
+        }
+      ]
+    },
+    {
+      "id": "starter-video-wan22",
+      "name": "Wan 2.2 TI2V",
+      "kind": "video",
+      "default": true,
+      "description": "No-login Wan 2.2 video weights with declared 14B-to-5B fallback.",
+      "variants": [
+        {
+          "id": "starter-video-wan22-t2v-14b",
+          "name": "Wan 2.2 T2V 14B FP8",
+          "default": false,
+          "repository": "Comfy-Org/Wan-2.2",
+          "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+          "auth": "none",
+          "gated": false,
+          "license": {
+            "id": "apache-2.0",
+            "name": "Apache License 2.0",
+            "url": "https://www.apache.org/licenses/LICENSE-2.0"
+          },
+          "source_bytes_total": 35577569479,
+          "disk_bytes_total": 35577569479,
+          "requirements": {
+            "vram_min_mib": 16384,
+            "vram_recommended_mib": 24576,
+            "ram_min_mib": 32768,
+            "ram_recommended_mib": 49152,
+            "backends": ["cuda"],
+            "os": ["linux", "windows"],
+            "architectures": ["x86_64"]
+          },
+          "artifacts": [
+            {
+              "id": "high-noise",
+              "role": "diffusion",
+              "repository": "Comfy-Org/Wan-2.2",
+              "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+              "source": "split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+              "destination": "diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+              "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+              "source_bytes": 14293923632,
+              "disk_bytes": 14293923632,
+              "sha256": "cad711ae211c8b23455ec68cd6a190a33a3d874234a77eb57266d73f8f0e6c9f",
+              "auth": "none"
+            },
+            {
+              "id": "low-noise",
+              "role": "diffusion",
+              "repository": "Comfy-Org/Wan-2.2",
+              "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+              "source": "split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+              "destination": "diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+              "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+              "source_bytes": 14293923632,
+              "disk_bytes": 14293923632,
+              "sha256": "e71b96d7c82e638694c5e7fb98fac4bfb0e4ddc5fbbb4b1df40da8f0f1278a97",
+              "auth": "none"
+            },
+            {
+              "id": "text-encoder",
+              "role": "text_encoder",
+              "repository": "Comfy-Org/Wan-2.2",
+              "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+              "source": "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              "destination": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              "source_bytes": 6735906897,
+              "disk_bytes": 6735906897,
+              "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68",
+              "auth": "none"
+            },
+            {
+              "id": "vae",
+              "role": "vae",
+              "repository": "Comfy-Org/Wan-2.2",
+              "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+              "source": "split_files/vae/wan_2.1_vae.safetensors",
+              "destination": "vae/wan_2.1_vae.safetensors",
+              "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/vae/wan_2.1_vae.safetensors",
+              "source_bytes": 253815318,
+              "disk_bytes": 253815318,
+              "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+              "auth": "none"
+            }
+          ],
+          "profiles": [],
+          "fallback_variant_ids": ["starter-video-wan22-ti2v-5b"],
+          "rating": "public",
+          "notes": "Primary high-capacity variant. T013 must map a compatible paid/local workflow before setup exposure."
+        },
+        {
+          "id": "starter-video-wan22-ti2v-5b",
+          "name": "Wan 2.2 TI2V 5B",
+          "default": true,
+          "repository": "Comfy-Org/Wan-2.2",
+          "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+          "auth": "none",
+          "gated": false,
+          "license": {
+            "id": "apache-2.0",
+            "name": "Apache License 2.0",
+            "url": "https://www.apache.org/licenses/LICENSE-2.0"
+          },
+          "source_bytes_total": 18144966705,
+          "disk_bytes_total": 18144966705,
+          "requirements": {
+            "vram_min_mib": 8192,
+            "vram_recommended_mib": 12288,
+            "ram_min_mib": 16384,
+            "ram_recommended_mib": 32768,
+            "backends": ["cuda"],
+            "os": ["linux", "windows"],
+            "architectures": ["x86_64"]
+          },
+          "artifacts": [
+            {
+              "id": "diffusion",
+              "role": "diffusion",
+              "repository": "Comfy-Org/Wan-2.2",
+              "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+              "source": "split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+              "destination": "diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+              "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+              "source_bytes": 9999658848,
+              "disk_bytes": 9999658848,
+              "sha256": "456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e",
+              "auth": "none"
+            },
+            {
+              "id": "text-encoder",
+              "role": "text_encoder",
+              "repository": "Comfy-Org/Wan-2.2",
+              "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+              "source": "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              "destination": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+              "source_bytes": 6735906897,
+              "disk_bytes": 6735906897,
+              "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68",
+              "auth": "none"
+            },
+            {
+              "id": "vae",
+              "role": "vae",
+              "repository": "Comfy-Org/Wan-2.2",
+              "revision": "5df3a4a3ed0628002308022198249dbbbd045d09",
+              "source": "split_files/vae/wan2.2_vae.safetensors",
+              "destination": "vae/wan2.2_vae.safetensors",
+              "url": "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/vae/wan2.2_vae.safetensors",
+              "source_bytes": 1409400960,
+              "disk_bytes": 1409400960,
+              "sha256": "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156",
+              "auth": "none"
+            }
+          ],
+          "profiles": [],
+          "fallback_variant_ids": [],
+          "rating": "public",
+          "notes": "Default video fallback. T013 must map a compatible local workflow before setup exposure."
+        }
+      ]
+    }
+  ]
+}

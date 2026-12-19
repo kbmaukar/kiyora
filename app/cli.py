@@ -1,0 +1,1051 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import importlib.util
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from . import config, processes, stack
+
+PID_FILE = config.STATE_DIR / "kiyora-ui.pid"
+META_FILE = config.STATE_DIR / "kiyora-ui.json"
+PORT_FILE = config.STATE_DIR / "kiyora-ui.port"
+LOG_FILE = config.LOG_DIR / "kiyora-ui.log"
+
+
+class CLIError(RuntimeError):
+    pass
+
+
+def _read_pid() -> int | None:
+    try:
+        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
+def _pid_alive(pid: int | None) -> bool:
+    return processes.pid_alive(pid)
+
+
+def _pid_is_kiyora_ui(pid: int) -> bool:
+    metadata = _metadata()
+    identity = _process_identity(pid)
+    expected = metadata.get("identity")
+    return (
+        bool(identity)
+        and isinstance(expected, dict)
+        and metadata.get("pid") == pid
+        and _same_identity(identity, expected)
+    )
+
+
+def _process_argv(pid: int) -> list[str] | None:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        if raw:
+            return [
+                part.decode("utf-8", "replace")
+                for part in raw.split(b"\x00")
+                if part
+            ]
+    except OSError:
+        try:
+            result = subprocess.run(
+                ["ps", "-ww", "-p", str(pid), "-o", "command="],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            value = result.stdout.strip()
+            return shlex.split(value) if result.returncode == 0 and value else None
+        except (OSError, ValueError):
+            return None
+
+
+def _process_start_id(pid: int) -> str | None:
+    stat = processes.linux_stat(pid)
+    if stat is not None:
+        return stat["start_id"]
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        value = result.stdout.strip()
+        return value if result.returncode == 0 and value else None
+    except OSError:
+        return None
+
+
+def _process_cwd(pid: int) -> str | None:
+    try:
+        return str(Path(f"/proc/{pid}/cwd").resolve(strict=True))
+    except OSError:
+        try:
+            result = subprocess.run(
+                ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode == 0:
+                for line in result.stdout.splitlines():
+                    if line.startswith("n"):
+                        return line[1:]
+        except OSError:
+            pass
+    return None
+
+
+def _process_identity(pid: int) -> dict[str, Any] | None:
+    start_id = _process_start_id(pid)
+    argv = _process_argv(pid)
+    cwd = _process_cwd(pid)
+    if start_id is None or not argv or cwd is None:
+        return None
+    return {
+        "start_id": start_id,
+        "argv": argv,
+        "cwd": cwd,
+    }
+
+
+def _same_identity(current: dict[str, Any], expected: dict[str, Any]) -> bool:
+    return (
+        current.get("start_id") == expected.get("start_id")
+        and current.get("argv") == expected.get("argv")
+        and current.get("cwd") == expected.get("cwd")
+    )
+
+
+def _port() -> int:
+    try:
+        return int(PORT_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return config.PORT
+
+
+def _metadata() -> dict[str, Any]:
+    try:
+        value = json.loads(META_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _probe_host(host: str) -> str:
+    if host in {"", "0.0.0.0", "*"}:
+        return "127.0.0.1"
+    if host in {"::", "[::]"}:
+        return "::1"
+    return host
+
+
+def _base_url(port: int | None = None, host: str | None = None) -> str:
+    selected_port = port or _port()
+    selected_host = _probe_host(host or str(_metadata().get("host") or config.HOST))
+    formatted = f"[{selected_host}]" if ":" in selected_host and not selected_host.startswith("[") else selected_host
+    return f"http://{formatted}:{selected_port}"
+
+
+async def _health(port: int, host: str) -> dict[str, Any] | None:
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            response = await client.get(f"{_base_url(port, host)}/api/health")
+        if response.is_success:
+            value = response.json()
+            return value if isinstance(value, dict) else None
+    except (httpx.HTTPError, ValueError, TypeError):
+        pass
+    return None
+
+
+async def _wait_for_health(
+    process: subprocess.Popen,
+    port: int,
+    host: str,
+    boot_id: str,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise CLIError(
+                f"Kiyora exited before becoming ready (code {process.returncode})"
+            )
+        health = await _health(port, host)
+        if (
+            health is not None
+            and health.get("app") == config.APP_NAME
+            and health.get("boot_id") == boot_id
+        ):
+            return health
+        await asyncio.sleep(0.2)
+    raise CLIError(f"Kiyora did not become ready at {_base_url(port, host)}")
+
+
+def _resolved_child_env(host: str, port: int, boot_id: str) -> dict[str, str]:
+    env = os.environ.copy()
+    env.update(config.resolved_path_environment())
+    env.update(
+        {
+            "KIYORA_HOST": host,
+            "KIYORA_PORT": str(port),
+            "KIYORA_BOOT_ID": boot_id,
+        }
+    )
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    return env
+
+
+def _start_ui(*, port: int, host: str, open_browser: bool) -> dict[str, Any]:
+    if not 1 <= port <= 65535:
+        raise CLIError("port must be between 1 and 65535")
+    pid = _read_pid()
+    if _pid_alive(pid):
+        metadata = _metadata()
+        if not _pid_is_kiyora_ui(pid):
+            raise CLIError(f"PID file points to a process that is not Kiyora: {pid}")
+        running_port = int(metadata.get("port") or _port())
+        running_host = str(metadata.get("host") or config.HOST)
+        health = asyncio.run(_health(running_port, running_host))
+        if (
+            health is not None
+            and bool(metadata.get("boot_id"))
+            and health.get("boot_id") == metadata.get("boot_id")
+        ):
+            return {
+                "started": False,
+                "already_running": True,
+                "pid": pid,
+                "url": _base_url(running_port, running_host),
+            }
+        raise CLIError(
+            f"Kiyora PID {pid} is alive but is not answering the health endpoint"
+        )
+
+    for required in (
+        config.ASSETS_DIR / "templates" / "index.html",
+        config.ASSETS_DIR / "static",
+        config.ASSETS_DIR / "workflows",
+    ):
+        if not required.exists():
+            raise CLIError(f"packaged asset is missing: {required}")
+
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    config.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    boot_id = uuid.uuid4().hex
+    env = _resolved_child_env(host, port, boot_id)
+    with LOG_FILE.open("ab") as log_file:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                host,
+                "--port",
+                str(port),
+            ],
+            cwd=str(config.STATE_DIR),
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=env,
+        )
+    identity = _process_identity(process.pid)
+    if identity is None:
+        _stop_pid(process.pid, force=True)
+        raise CLIError("could not verify the spawned Kiyora process identity")
+    PID_FILE.write_text(f"{process.pid}\n", encoding="utf-8")
+    PORT_FILE.write_text(f"{port}\n", encoding="utf-8")
+    META_FILE.write_text(
+        json.dumps(
+            {
+                "pid": process.pid,
+                "host": host,
+                "port": port,
+                "boot_id": boot_id,
+                "identity": identity,
+            },
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    try:
+        asyncio.run(_wait_for_health(process, port, host, boot_id))
+    except CLIError:
+        _stop_pid(process.pid, force=True, expected_identity=identity)
+        PID_FILE.unlink(missing_ok=True)
+        PORT_FILE.unlink(missing_ok=True)
+        META_FILE.unlink(missing_ok=True)
+        raise
+    url = _base_url(port, host)
+    if open_browser:
+        webbrowser.open(url)
+    return {"started": True, "already_running": False, "pid": process.pid, "url": url}
+
+
+def _stop_pid(
+    pid: int,
+    *,
+    force: bool = False,
+    expected_identity: dict[str, Any] | None = None,
+) -> None:
+    if not _pid_alive(pid):
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (OSError, ProcessLookupError):
+        with contextlib.suppress(OSError, ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + (5.0 if not force else 1.0)
+    while _pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if force and _pid_alive(pid):
+        if (
+            expected_identity is not None
+            and not _same_identity(_process_identity(pid) or {}, expected_identity)
+        ):
+            raise CLIError(f"Kiyora PID {pid} changed before forced stop")
+        with contextlib.suppress(OSError, ProcessLookupError):
+            os.killpg(pid, signal.SIGKILL)
+        force_deadline = time.monotonic() + 5.0
+        while _pid_alive(pid) and time.monotonic() < force_deadline:
+            time.sleep(0.1)
+    if _pid_alive(pid):
+        raise CLIError(f"Kiyora PID {pid} did not stop; retry with --force")
+
+
+def _stop_ui(
+    *,
+    force: bool = False,
+    expected_pid: int | None = None,
+    expected_boot_id: str | None = None,
+    expected_host: str | None = None,
+    expected_port: int | None = None,
+) -> dict[str, Any]:
+    pid = _read_pid()
+    metadata = _metadata()
+    if (
+        (expected_pid is not None and pid != expected_pid)
+        or (expected_boot_id is not None and metadata.get("boot_id") != expected_boot_id)
+        or (expected_host is not None and metadata.get("host") != expected_host)
+        or (expected_port is not None and metadata.get("port") != expected_port)
+    ):
+        raise CLIError("managed Kiyora instance changed before the stop request")
+    if not _pid_alive(pid):
+        PID_FILE.unlink(missing_ok=True)
+        PORT_FILE.unlink(missing_ok=True)
+        META_FILE.unlink(missing_ok=True)
+        return {"stopped": False, "already_stopped": True}
+    assert pid is not None
+    if not _pid_is_kiyora_ui(pid):
+        raise CLIError(f"PID file points to a process that is not Kiyora: {pid}")
+    _stop_pid(
+        pid,
+        force=force,
+        expected_identity=metadata.get("identity")
+        if isinstance(metadata.get("identity"), dict)
+        else None,
+    )
+    PID_FILE.unlink(missing_ok=True)
+    PORT_FILE.unlink(missing_ok=True)
+    META_FILE.unlink(missing_ok=True)
+    return {"stopped": True, "already_stopped": False, "pid": pid}
+
+
+def _tail(path: Path, lines: int) -> list[str]:
+    if not path.is_file():
+        raise CLIError(f"log file does not exist: {path}")
+    content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return content[-max(0, lines) :]
+
+
+def _follow(path: Path) -> None:
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        handle.seek(0, os.SEEK_END)
+        try:
+            while True:
+                line = handle.readline()
+                if line:
+                    print(line, end="", flush=True)
+                else:
+                    time.sleep(0.2)
+        except KeyboardInterrupt:
+            return
+
+
+def _print_json(value: Any) -> None:
+    print(json.dumps(value, indent=2, sort_keys=True, default=str))
+
+
+async def _stack_status() -> dict[str, Any]:
+    return await stack.StackManager().all_status()
+
+
+def managed_instance(*, pid: int, host: str | None = None, port: int | None = None) -> bool:
+    metadata = _metadata()
+    return (
+        _read_pid() == pid
+        and _pid_is_kiyora_ui(pid)
+        and (host is None or metadata.get("host") == host)
+        and (port is None or metadata.get("port") == port)
+        and bool(metadata.get("boot_id"))
+        and os.environ.get("KIYORA_BOOT_ID", "") == metadata.get("boot_id")
+    )
+
+
+def managed_endpoint() -> tuple[str, int] | None:
+    metadata = _metadata()
+    host = metadata.get("host")
+    port = metadata.get("port")
+    if not isinstance(host, str) or not isinstance(port, int):
+        return None
+    return host, port
+
+
+def restart_environment(*, host: str, port: int) -> dict[str, str]:
+    return _resolved_child_env(
+        host,
+        port,
+        str(_metadata().get("boot_id") or os.environ["KIYORA_BOOT_ID"]),
+    )
+
+
+def _cmd_start(args: argparse.Namespace) -> int:
+    result = _start_ui(
+        port=args.port,
+        host=args.host,
+        open_browser=not args.no_browser
+        and os.getenv("KIYORA_NO_BROWSER", "0").lower() not in {"1", "true", "yes"},
+    )
+    if args.json:
+        _print_json(result)
+    elif result["already_running"]:
+        print(f"Kiyora is already running at {result['url']}")
+    else:
+        print(f"Kiyora: {result['url']}")
+    return 0
+
+
+def _cmd_up(args: argparse.Namespace) -> int:
+    ui = _start_ui(
+        port=args.port,
+        host=args.host,
+        open_browser=not args.no_browser
+        and os.getenv("KIYORA_NO_BROWSER", "0").lower() not in {"1", "true", "yes"},
+    )
+    services = asyncio.run(stack.StackManager().start_all())
+    if args.json:
+        _print_json({"ui": ui, "stack": services})
+    elif ui["already_running"]:
+        print(f"Kiyora is already running at {ui['url']}")
+    else:
+        print(f"Kiyora: {ui['url']}")
+    return 0
+
+
+def _cmd_stop(args: argparse.Namespace) -> int:
+    result = _stop_ui(
+        force=args.force,
+        expected_pid=args.expected_pid,
+        expected_boot_id=args.expected_boot_id,
+        expected_host=args.expected_host,
+        expected_port=args.expected_port,
+    )
+    if args.json:
+        _print_json(result)
+    elif result["already_stopped"]:
+        print("Kiyora is not running")
+    else:
+        print("Kiyora stopped")
+    return 0
+
+
+def _cmd_restart(args: argparse.Namespace) -> int:
+    metadata = _metadata()
+    if args.host is None:
+        args.host = str(metadata.get("host") or config.HOST)
+    if args.port is None:
+        args.port = int(metadata.get("port") or _port())
+    _stop_ui(
+        force=args.force,
+        expected_pid=args.expected_pid,
+        expected_boot_id=args.expected_boot_id,
+        expected_host=args.expected_host,
+        expected_port=args.expected_port,
+    )
+    return _cmd_start(args)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    pid = _read_pid()
+    metadata = _metadata()
+    port = int(metadata.get("port") or _port())
+    host = str(metadata.get("host") or config.HOST)
+    health = asyncio.run(_health(port, host))
+    running = (
+        _pid_alive(pid)
+        and health is not None
+        and bool(metadata.get("boot_id"))
+        and health.get("boot_id") == metadata.get("boot_id")
+    )
+    owned = bool(pid and running and _pid_is_kiyora_ui(pid))
+    result = {
+        "ui": {
+            "running": owned,
+            "pid": pid if owned else None,
+            "url": _base_url(port, host),
+            "health": health,
+        },
+        "stack": asyncio.run(_stack_status()),
+    }
+    if args.json:
+        _print_json(result)
+    else:
+        ui = result["ui"]
+        print(f"Kiyora: {'running' if ui['running'] else 'stopped'}  {ui['url']}")
+        for service in result["stack"]["services"].values():
+            print(f"{service.get('label') or service['id']}: {service['state']}")
+    return 0
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    services = None
+    overlay_report = None
+    overlay_error = None
+    if args.overlay:
+        try:
+            from . import overlays
+
+            overlay_report = overlays.validate_content()
+        except Exception as exc:
+            overlay_error = f"{exc.__class__.__name__}: {exc}"
+    else:
+        services = asyncio.run(_stack_status())
+    result = {
+        "config": str(config.CONFIG_FILE),
+        "data_dir": str(config.DATA_DIR),
+        "state_dir": str(config.STATE_DIR),
+        "assets_dir": str(config.ASSETS_DIR),
+        "models_dir": str(config.MODELS_DIR),
+        "models_present": config.MODELS_DIR.exists(),
+        "assets_present": all(
+            (
+                (config.ASSETS_DIR / "templates" / "index.html").is_file(),
+                (config.ASSETS_DIR / "static").is_dir(),
+                (config.ASSETS_DIR / "workflows").is_dir(),
+                (config.ASSETS_DIR / "studio" / "templates").is_dir(),
+                (config.ASSETS_DIR / ".opencode" / "agents" / "kira-guide.md").is_file(),
+                (config.ASSETS_DIR / "docs" / "assistant-map.md").is_file(),
+            )
+        ),
+        "stack": services,
+        "overlays": overlay_report,
+        "overlay_error": overlay_error,
+    }
+    _print_json(result)
+    return 0 if result["assets_present"] and overlay_error is None else 1
+
+
+def _cmd_logs(args: argparse.Namespace) -> int:
+    paths = {
+        "ui": LOG_FILE,
+        "comfy": stack.STATE_DIR / "comfyui.log",
+        "llm": stack.STATE_DIR / "llm.log",
+    }
+    path = paths[args.service]
+    if args.follow:
+        _follow(path)
+    else:
+        for line in _tail(path, args.lines):
+            print(line)
+    return 0
+
+
+def _cmd_free(args: argparse.Namespace) -> int:
+    result = asyncio.run(
+        stack.StackManager().free_memory(include_llm=args.llm)
+    )
+    if args.json:
+        _print_json(result)
+    else:
+        print("ComfyUI cache unload requested")
+        if result["llm_stopped"]:
+            print("LLM stopped")
+    return 0
+
+
+def _model_coordinator():
+    from .model_setup import ModelSetupCoordinator
+
+    manager = stack.StackManager()
+    return ModelSetupCoordinator(
+        runtime_manager=manager.comfy_runtime,
+        renderer_starter=lambda: manager.start("comfy"),
+        llm_runtime_manager=manager.llm_runtime,
+        external_renderer_configured=config.COMFY_COMMAND is not None,
+    )
+
+
+async def _wait_for_model_operations(coordinator, operations: list[dict]) -> list[dict]:
+    return await asyncio.gather(
+        *(coordinator.wait(item["operation_id"]) for item in operations)
+    )
+
+
+def _print_setup_plan(
+    plan: dict[str, Any],
+    *,
+    stream=None,
+) -> None:
+    target = stream or sys.stdout
+    print(
+        f"Hardware: {plan['hardware'].get('os')} / "
+        f"{plan['hardware'].get('arch')}",
+        file=target,
+    )
+    llm = plan.get("llm")
+    if llm:
+        action = llm.get("action")
+        print(
+            "Local Qwen: "
+            + (
+                f"ready ({llm.get('kind')})"
+                if llm.get("ready")
+                else "external reuse"
+                if action == "reuse_external"
+                else "managed provision + start"
+                if action == "provision_managed"
+                else "managed start"
+                if action == "start_managed"
+                else "managed reuse"
+                if action == "reuse_managed"
+                else "partial/unavailable"
+            ),
+            file=target,
+        )
+        print(
+            "Local Qwen transfer: "
+            f"{llm.get('source_bytes') or 0} bytes; "
+            f"disk: {llm.get('disk_bytes') or 0} bytes",
+            file=target,
+        )
+    print(
+        "ComfyUI: "
+        + (
+            "verified MPS"
+            if plan["runtime"].get("completion_ready")
+            else "managed install + start"
+            if plan["runtime"].get("action") == "install_managed"
+            else "managed start"
+            if plan["runtime"].get("action") == "start_managed"
+            else "managed reuse"
+            if plan["runtime"].get("action") == "reuse_managed"
+            else "ready"
+            if plan["runtime"]["ready"]
+            else "install"
+            if plan["runtime"]["install"] and not plan["runtime"]["blocked"]
+            else "blocked"
+        ),
+        file=target,
+    )
+    selected = set(
+        plan.get("requested_variant_ids") or plan["recommended"]
+    )
+    for item in plan["variants"]:
+        marker = "*" if item["variant_id"] in selected else " "
+        print(
+            f"{marker} {item['bundle_id']}/{item['variant_id']}: "
+            f"{item['fit_label']}",
+            file=target,
+        )
+    print("Selected: " + ", ".join(selected), file=target)
+    if plan.get("override_exceeds_specs"):
+        print("Over-spec override: enabled", file=target)
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    coordinator = _model_coordinator()
+
+    async def run() -> dict[str, Any]:
+        plan = await coordinator.preview(
+            variant_ids=args.variant or None,
+            override_exceeds_specs=args.override_exceeds_specs,
+        )
+        if args.plan:
+            return {"plan": plan}
+        if plan["blocked"]:
+            raise CLIError("Setup is blocked by runtime or disk requirements")
+        if not args.yes and not sys.stdin.isatty():
+            raise CLIError(
+                "Setup requires one confirmation; rerun interactively or pass --yes"
+            )
+        if not args.yes:
+            _print_setup_plan(
+                plan,
+                stream=sys.stderr if args.json else None,
+            )
+            prompt = "Install the selected Kiyora setup? [y/N] "
+            if args.json:
+                sys.stderr.write(prompt)
+                sys.stderr.flush()
+                answer = input().strip()
+            else:
+                answer = input(prompt).strip()
+            if answer.lower() not in {"y", "yes"}:
+                raise CLIError("Setup cancelled")
+        result = await coordinator.confirm(
+            variant_ids=args.variant or None,
+            override_exceeds_specs=args.override_exceeds_specs,
+            preview_token=plan["token"],
+        )
+        result["completed_operations"] = await _wait_for_model_operations(
+            coordinator,
+            result["operations"],
+        )
+        llm_operation = (result.get("llm") or {}).get("operation")
+        if llm_operation:
+            result["completed_llm_operation"] = (
+                await coordinator.wait_llm_operation(
+                    llm_operation["operation_id"],
+                )
+            )
+        completed_llm = result.get("completed_llm_operation")
+        partial_reasons = []
+        if completed_llm and completed_llm.get("state") in {
+            "failed",
+            "cancelled",
+        }:
+            partial_reasons.append(
+                (completed_llm.get("error") or {}).get("message")
+                or f"Local Qwen setup was {completed_llm['state']}."
+            )
+        elif (result.get("llm") or {}).get("partial"):
+            reasons = (result.get("llm") or {}).get("reasons") or []
+            partial_reasons.extend(
+                reason.get("message")
+                for reason in reasons
+                if isinstance(reason, dict) and reason.get("message")
+            )
+            if not partial_reasons:
+                partial_reasons.append("Local Qwen remains unavailable.")
+        result["partial"] = bool(partial_reasons)
+        result["partial_reasons"] = partial_reasons
+        failed = [
+            item
+            for item in result["completed_operations"]
+            if item["state"] == "failed"
+        ]
+        if failed:
+            detail = failed[0].get("error") or {}
+            raise CLIError(
+                f"Setup model operation failed: "
+                f"{detail.get('code') or failed[0].get('variant_id')}"
+            )
+        return result
+
+    from .model_setup import SetupModelError
+
+    try:
+        result = asyncio.run(run())
+    except SetupModelError as exc:
+        raise CLIError(f"{exc.code}: {exc.message}") from exc
+    if args.json:
+        _print_json(result)
+    elif "plan" in result:
+        _print_setup_plan(result["plan"])
+    else:
+        print("Kiyora setup complete")
+        for operation in result["completed_operations"]:
+            print(f"{operation['variant_id']}: {operation['state']}")
+        llm = result.get("completed_llm_operation")
+        if llm:
+            print(f"Local Qwen: {llm['state']}")
+            if llm.get("error"):
+                print(
+                    "Renderer setup remains available; retry Local Qwen from "
+                    "Settings → Models.",
+                )
+        if result.get("partial"):
+            print("Setup partial: " + " ".join(result["partial_reasons"]))
+    return 0
+
+
+def _cmd_models(args: argparse.Namespace) -> int:
+    coordinator = _model_coordinator()
+
+    async def run() -> dict[str, Any]:
+        if args.models_action == "list":
+            return await coordinator.catalog_public()
+        if args.models_action in {"install", "verify", "repair"}:
+            operation = await coordinator.operation(
+                args.models_action,
+                args.bundle_id,
+                args.variant_id,
+                override_exceeds_specs=args.override_exceeds_specs,
+            )
+            operation = await coordinator.wait(operation["operation_id"])
+            if operation["state"] == "failed":
+                detail = operation.get("error") or {}
+                raise CLIError(
+                    f"Model operation failed: "
+                    f"{detail.get('code') or operation.get('variant_id')}"
+                )
+            return operation
+        raise CLIError("unsupported model command")
+
+    from .model_setup import SetupModelError
+
+    try:
+        result = asyncio.run(run())
+    except SetupModelError as exc:
+        raise CLIError(f"{exc.code}: {exc.message}") from exc
+    if args.json:
+        _print_json(result)
+    elif args.models_action == "list":
+        for item in result["variants"]:
+            print(
+                f"{item['bundle_id']}/{item['variant_id']}: "
+                f"{item['fit_label']}"
+            )
+    else:
+        _print_json(result)
+    return 0
+
+
+async def _ask(message: str, *, admin: bool) -> str:
+    binary = Path(config.OPENCODE_BIN).expanduser()
+    if not binary.is_file():
+        located = shutil.which(config.OPENCODE_BIN)
+        if located is None:
+            raise CLIError(
+                "opencode CLI not found. Install it or set KIYORA_OPENCODE_BIN."
+            )
+        binary = Path(located)
+    agent = "kira-admin" if admin else "kira-guide"
+    command = [
+        str(binary),
+        "run",
+        "--format",
+        "json",
+        "--agent",
+        agent,
+        "--archived",
+    ]
+    if admin:
+        command.append("--auto")
+    command.append(message)
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=str(config.ASSETS_DIR),
+        env=os.environ.copy(),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    assert process.stdout is not None
+    chunks: list[str] = []
+    while line := await process.stdout.readline():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "text":
+            part = event.get("part") or {}
+            chunks.append(str(part.get("text") or ""))
+    stderr = b""
+    if process.stderr is not None:
+        stderr = await process.stderr.read()
+    code = await process.wait()
+    if code:
+        detail = stderr.decode("utf-8", "replace").strip()
+        raise CLIError(f"OpenCode exited with {code}" + (f": {detail}" if detail else ""))
+    return "".join(chunks).strip()
+
+
+def _cmd_ask(args: argparse.Namespace) -> int:
+    answer = asyncio.run(_ask(" ".join(args.question), admin=args.admin))
+    if not answer:
+        raise CLIError("Kira returned an empty response")
+    print(answer)
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    if importlib.util.find_spec("mcp") is None:
+        raise CLIError("The MCP server needs the extra: pip install 'kiyora[mcp]'")
+    from . import mcp_server
+
+    # stdout carries the protocol on stdio, so only errors may be printed.
+    mcp_server.run(args.transport, host=args.host, port=args.port)
+    return 0
+
+
+def _cmd_lora(args: argparse.Namespace) -> int:
+    from . import lora_cli
+
+    return int(lora_cli.main(args.rest))
+
+
+def _cmd_kira(args: argparse.Namespace) -> int:
+    from . import kira_cli
+
+    return int(kira_cli.main(args.rest))
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kiyora",
+        description="Run and inspect the portable Kiyora studio.",
+    )
+    subcommands = parser.add_subparsers(dest="command", required=True)
+
+    start = subcommands.add_parser("start", help="start only the Kiyora UI")
+    start.add_argument("-p", "--port", type=int, default=config.PORT)
+    start.add_argument("--host", default=config.HOST)
+    start.add_argument("--no-browser", action="store_true")
+    start.add_argument("--json", action="store_true")
+    start.set_defaults(handler=_cmd_start)
+
+    up = subcommands.add_parser("up", help="start the UI and configured services")
+    up.add_argument("-p", "--port", type=int, default=config.PORT)
+    up.add_argument("--host", default=config.HOST)
+    up.add_argument("--no-browser", action="store_true")
+    up.add_argument("--json", action="store_true")
+    up.set_defaults(handler=_cmd_up)
+
+    stop = subcommands.add_parser("stop", help="stop only the Kiyora UI")
+    stop.add_argument("--force", action="store_true")
+    stop.add_argument("--json", action="store_true")
+    stop.add_argument("--expected-pid", type=int, help=argparse.SUPPRESS)
+    stop.add_argument("--expected-boot-id", help=argparse.SUPPRESS)
+    stop.add_argument("--expected-host", help=argparse.SUPPRESS)
+    stop.add_argument("--expected-port", type=int, help=argparse.SUPPRESS)
+    stop.set_defaults(handler=_cmd_stop)
+
+    restart = subcommands.add_parser("restart", help="restart the Kiyora UI")
+    restart.add_argument("-p", "--port", type=int, default=None)
+    restart.add_argument("--host", default=None)
+    restart.add_argument("--force", action="store_true")
+    restart.add_argument("--no-browser", action="store_true")
+    restart.add_argument("--json", action="store_true")
+    restart.add_argument("--expected-pid", type=int, help=argparse.SUPPRESS)
+    restart.add_argument("--expected-boot-id", help=argparse.SUPPRESS)
+    restart.add_argument("--expected-host", help=argparse.SUPPRESS)
+    restart.add_argument("--expected-port", type=int, help=argparse.SUPPRESS)
+    restart.set_defaults(handler=_cmd_restart)
+
+    status = subcommands.add_parser("status", help="show UI and service state")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(handler=_cmd_status)
+
+    doctor = subcommands.add_parser("doctor", help="report package and runtime health")
+    doctor.add_argument("--overlay", action="store_true")
+    doctor.set_defaults(handler=_cmd_doctor)
+
+    logs = subcommands.add_parser("logs", help="show Kiyora service logs")
+    logs.add_argument("service", choices=("ui", "comfy", "llm"), nargs="?", default="ui")
+    logs.add_argument("-f", "--follow", action="store_true")
+    logs.add_argument("-n", "--lines", type=int, default=100)
+    logs.set_defaults(handler=_cmd_logs)
+
+    free = subcommands.add_parser("free", help="ask ComfyUI to unload cached models")
+    free.add_argument("--llm", action="store_true")
+    free.add_argument("--json", action="store_true")
+    free.set_defaults(handler=_cmd_free)
+
+    setup = subcommands.add_parser(
+        "setup",
+        help="detect and install the recommended public model setup",
+    )
+    setup.add_argument("--variant", action="append")
+    setup.add_argument("--override-exceeds-specs", action="store_true")
+    setup.add_argument("--yes", action="store_true")
+    setup.add_argument("--plan", action="store_true")
+    setup.add_argument("--json", action="store_true")
+    setup.set_defaults(handler=_cmd_setup)
+
+    models = subcommands.add_parser(
+        "models",
+        help="list and maintain installed model bundles",
+    )
+    models.set_defaults(handler=_cmd_models)
+    model_actions = models.add_subparsers(
+        dest="models_action",
+        required=True,
+    )
+    model_list = model_actions.add_parser("list")
+    model_list.add_argument("--json", action="store_true")
+    for action in ("install", "verify", "repair"):
+        command = model_actions.add_parser(action)
+        command.add_argument("bundle_id")
+        command.add_argument("variant_id")
+        command.add_argument("--override-exceeds-specs", action="store_true")
+        command.add_argument("--json", action="store_true")
+
+    ask = subcommands.add_parser("ask", help="ask Kira from the terminal")
+    ask.add_argument("--admin", action="store_true")
+    ask.add_argument("question", nargs="+")
+    ask.set_defaults(handler=_cmd_ask)
+
+    for name, text, handler in (
+        ("lora", "search, add, verify and convert LoRAs", _cmd_lora),
+        ("kira", "list and land Kira workspace clones", _cmd_kira),
+    ):
+        delegated = subcommands.add_parser(name, help=text, add_help=False)
+        delegated.add_argument("rest", nargs=argparse.REMAINDER)
+        delegated.set_defaults(handler=handler)
+
+    mcp = subcommands.add_parser(
+        "mcp", help="serve Kiyora to external agents over the Model Context Protocol",
+    )
+    mcp.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+    mcp.add_argument("--host", default="127.0.0.1", help="streamable-http bind (loopback only)")
+    mcp.add_argument("--port", type=int, default=7861, help="streamable-http port")
+    mcp.set_defaults(handler=_cmd_mcp)
+    return parser
+
+
+_DELEGATED = {"lora": _cmd_lora, "kira": _cmd_kira}
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in _DELEGATED:
+        # These forward everything, including --help, to their own parsers.
+        return int(_DELEGATED[argv[0]](argparse.Namespace(rest=argv[1:])))
+    args = _parser().parse_args(argv)
+    try:
+        return int(args.handler(args))
+    except (CLIError, stack.StackError, OSError) as exc:
+        print(f"kiyora: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

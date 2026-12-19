@@ -1,0 +1,100 @@
+import json
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_gallery_contract_endpoints_and_filters_are_wired():
+    fixture = json.loads(
+        (ROOT / "tests/fixtures/gallery_api_contract.json").read_text()
+    )
+    js = (ROOT / "static/outputs.js").read_text()
+    html = (ROOT / "templates/outputs.html").read_text()
+
+    assert fixture["contract"] == "kiyora-gallery-v1"
+    assert "/api/gallery?${apiParams}" in js
+    assert "/api/gallery/${escapeId(id)}/${action}" in js
+    assert "/api/gallery/bulk?mode=${mode}" in js
+    assert 'apiParams.set("folder", state.folder)' in js
+    assert 'id="outputs-folder"' in html
+    assert 'id="outputs-tag"' in html
+    assert 'id="outputs-trash-toggle"' in html
+    assert 'id="outputs-select-page"' in html
+    assert 'id="outputs-bulk-result"' in html
+    assert 'role="status" aria-live="polite"' in html
+    assert "next.disabled = state.offset + PAGE_SIZE >= total" in js
+    assert 'option.textContent = `${selectedFolder} · 0`' in js
+    assert 'option.textContent = `${selectedTag} · 0`' in js
+    assert "grid.inert = true" in js
+    assert "state.actionable = false" in js
+    assert "viewOwns(ids, actionView)" in js
+    assert '[data-open], [data-folder]' in js
+    assert "actionToken !== state.organizeToken" in js
+    assert "actionView !== state.view" in js
+    assert "state.organizeView = actionView" in js
+    assert '() => closeOrganize()' in js
+    assert 'submit.disabled = false;' in js
+
+
+def test_gallery_bulk_reports_distinct_item_outcomes_without_hard_delete():
+    js = (ROOT / "static/outputs.js").read_text()
+    html = (ROOT / "templates/outputs.html").read_text()
+
+    assert "body.updated || []" in js
+    assert "body.unchanged || []" in js
+    assert "body.failed || []" in js
+    assert "new Set([...groups.unchanged, ...groups.failed.keys()])" in js
+    assert "updated: response.changed" in js
+    assert "/api/jobs/" not in js or "use-as-input" in js
+    assert 'data-delete=' not in html
+    assert "method: \"DELETE\"" not in js
+
+
+def test_gallery_reference_uses_reviewed_registration_and_prefill_only():
+    js = (ROOT / "static/outputs.js").read_text()
+    app = (ROOT / "static/app.js").read_text()
+
+    assert 'method: item.reference.method || "POST"' in js
+    assert "sessionStorage.setItem(HANDOFF_KEY" in js
+    assert 'reference=gallery' in js
+    assert 'sessionStorage.removeItem(GALLERY_HANDOFF_KEY)' in app
+    assert "profileAcceptsReference(profile, kind)" in app
+    assert "preferredEditProfile(kind)" in app
+    assert "profile = galleryReferenceProfile(kind)" in app
+    assert "profileAcceptsReference(profile, kind)" in app
+    assert "state.uploads = [...base, upload].slice(0, max)" in app
+    consume = app[app.index("function consumeGalleryReference"):app.index(
+        "/* ---------- jobs ---------- */"
+    )]
+    assert "generate(" not in consume
+    assert "/api/jobs/" not in consume
+    assert "Review the prompt, then Generate." in consume
+
+
+def test_gallery_preserves_scope_focus_and_both_theme_media_controls():
+    html = (ROOT / "templates/outputs.html").read_text()
+    js = (ROOT / "static/outputs.js").read_text()
+    css = (ROOT / "static/outputs.css").read_text()
+
+    assert "data-scope-mode" not in html
+    assert '["paid", "local"].includes(body.dataset.mode)' in js
+    assert 'id="outputs-organize-dialog"' in html
+    assert "dialog.close" in js and "status.focus()" in js
+    assert 'data-home-url="{{ home_url }}"' in html
+    assert ".output-action:focus-visible" in css
+    assert "0 0 0 2px #e7eef7, 0 0 0 4px #0a0e14" in css
+    assert ".output-card.selected" in css
+    assert ".output-card.failed" in css
+
+
+def test_gallery_fixture():
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/t024-gallery-fixture.js")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert "gallery 207 outcomes and Create reference handoff fixture: PASS" in result.stdout

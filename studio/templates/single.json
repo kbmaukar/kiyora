@@ -1,0 +1,17 @@
+{
+  "id": "single",
+  "name": "Canvas",
+  "kind": "image",
+  "layout": "grid",
+  "description": "Find the look in cheap drafts, lock the best one, then render a finished image from it.",
+  "settings": {
+    "draft_profile": "sdxl_fast",
+    "produce_profile": "flux3_edit",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "anchor-first"
+  },
+  "items": [],
+  "export": "image",
+  "draft_prompt": "a ceramic teapot on a wooden table by a window, soft morning light, product photograph"
+}

@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "runtime_kinds": ["managed", "adopted"],
+    "reason_codes": [
+      "ready",
+      "remote_filesystem_unknown",
+      "filesystem_authority_unknown",
+      "managed_models_root_unknown",
+      "folder_not_reported",
+      "non_native_absolute_path",
+      "path_unavailable",
+      "not_writable",
+      "outside_authority",
+      "unsafe_path"
+    ],
+    "selected_path_requires": [
+      "loopback_runtime_url",
+    "verified_filesystem_authority",
+      "absolute_path",
+    "canonical_path_within_authorized_root",
+      "writable_local_destination_or_writable_existing_ancestor"
+    ]
+  },
+  "cases": [
+    {
+      "id": "managed-local-writable",
+      "runtime": {
+        "kind": "managed",
+        "url": "http://127.0.0.1:8188",
+        "filesystem_authority": "verified_local"
+      },
+      "folder": "checkpoints",
+      "models_subdir": "managed/models",
+      "reported_folders": {},
+      "installable": true,
+      "reason_code": "ready"
+    },
+    {
+      "id": "adopted-local-reported-writable",
+      "runtime": {
+        "kind": "adopted",
+        "url": "http://localhost:8188",
+        "filesystem_authority": "verified_local",
+        "authorized_subdirs": ["external/models"]
+      },
+      "folder": "loras",
+      "reported_subdirs": ["external/models/loras"],
+      "installable": true,
+      "reason_code": "ready"
+    },
+    {
+      "id": "adopted-local-second-candidate",
+      "runtime": {
+        "kind": "adopted",
+        "url": "http://[::1]:8188",
+        "filesystem_authority": "verified_local",
+        "authorized_subdirs": ["external/models"]
+      },
+      "folder": "vae",
+      "reported_subdirs": ["relative/models", "external/models/vae"],
+      "installable": true,
+      "reason_code": "ready"
+    },
+    {
+      "id": "adopted-loopback-authority-unknown",
+      "runtime": {"kind": "adopted", "url": "http://127.0.0.1:8188"},
+      "folder": "checkpoints",
+      "reported_subdirs": ["external/models/checkpoints"],
+      "installable": false,
+      "reason_code": "filesystem_authority_unknown"
+    },
+    {
+      "id": "adopted-remote-unknown",
+      "runtime": {"kind": "adopted", "url": "https://gpu.example.test:8188"},
+      "folder": "checkpoints",
+      "reported_paths": ["/srv/comfy/models/checkpoints"],
+      "installable": false,
+      "reason_code": "remote_filesystem_unknown"
+    },
+    {
+      "id": "adopted-unreported-folder",
+      "runtime": {
+        "kind": "adopted",
+        "url": "http://127.0.0.1:8188",
+        "filesystem_authority": "verified_local",
+        "authorized_subdirs": ["external/models"]
+      },
+      "folder": "diffusion_models",
+      "reported_folders": {},
+      "installable": false,
+      "reason_code": "folder_not_reported"
+    },
+    {
+      "id": "adopted-local-relative-only",
+      "runtime": {
+        "kind": "adopted",
+        "url": "http://127.0.0.1:8188",
+        "filesystem_authority": "verified_local",
+        "authorized_subdirs": ["external/models"]
+      },
+      "folder": "clip",
+      "reported_subdirs": ["relative/clip"],
+      "installable": false,
+      "reason_code": "unsafe_path"
+    }
+  ]
+}

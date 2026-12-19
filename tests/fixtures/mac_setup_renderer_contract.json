@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "renderer_contract": "kiyora-comfy-runtime-plan-v1",
+  "runtime_id": "macos-arm64-mps",
+  "variant_id": "starter-image-sdxl-4step-mac",
+  "profile_id": "sdxl_lightning_mac",
+  "required_plan_actions": [
+    "install_managed",
+    "start_managed",
+    "reuse_managed"
+  ],
+  "verification": {
+    "status": "verified_mps",
+    "completion_ready": true,
+    "endpoint_ready": true
+  },
+  "scenarios": [
+    {
+      "id": "install-then-start",
+      "action": "install_managed",
+      "installed": false,
+      "running": false
+    },
+    {
+      "id": "start-stopped-managed",
+      "action": "start_managed",
+      "installed": true,
+      "running": false
+    },
+    {
+      "id": "reuse-running-managed",
+      "action": "reuse_managed",
+      "installed": true,
+      "running": true
+    },
+    {
+      "id": "blocked-external",
+      "action": null,
+      "installed": false,
+      "running": true,
+      "external": true
+    }
+  ]
+}

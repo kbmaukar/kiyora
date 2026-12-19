@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Metrics · Kiyora</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="/static/icon-512.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon-180.png">
+  <script src="/static/theme.js?v={{ asset_version }}"></script>
+  <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
+  <link rel="stylesheet" href="/static/metrics.css?v={{ asset_version }}">
+</head>
+<body class="metrics-page" data-mode="{{ mode }}">
+  <header class="topbar">
+    <a class="brand" href="{{ home_url }}" title="Back to Kiyora">
+      {% include "_brand_mark.html" %}
+      <span class="brand-name">Kiyora</span>
+    </a>
+    <div class="top-actions">
+      <a class="ghost small" href="{{ outputs_url }}">Outputs</a>
+      <a class="ghost small" href="{{ home_url }}">Back to Kiyora</a>
+    </div>
+  </header>
+
+  <main class="metrics-main">
+    <div class="metrics-page-head">
+      <div>
+        <h1>Metrics</h1>
+        <p class="muted tiny">
+          Detailed usage across every job. The studio pane keeps the four live
+          essentials; this page is the full picture.
+        </p>
+      </div>
+      <span class="tiny muted">Snapshot {{ generated }}</span>
+    </div>
+
+    <section class="metrics-card-grid">
+      {% for card in cards %}
+      <div class="metric-card">
+        <div class="metric-value">{{ card.value }}</div>
+        <div class="metric-label">{{ card.label }}</div>
+      </div>
+      {% endfor %}
+    </section>
+
+    <div class="metrics-columns">
+      <section class="panel metrics-block">
+        <h2>Status</h2>
+        {% if status_rows %}
+        <div class="status-list">
+          {% for row in status_rows %}
+          <div class="status-row">
+            <span class="status-pill status-{{ row.status }}">
+              <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-{{ row.status }}"></use></svg>
+              {{ row.status }}
+            </span>
+            <b>{{ row.n }}</b>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="muted tiny">No jobs yet.</p>
+        {% endif %}
+      </section>
+
+      <section class="panel metrics-block">
+        <h2>Last 7 days</h2>
+        <div class="trend-list">
+          {% for row in day_rows %}
+          <div class="metric-row trend-row" title="{{ row.date }} · {{ row.n }} job{{ '' if row.n == 1 else 's' }}">
+            <span>{{ row.day }}</span>
+            <div class="metric-track"><div class="metric-fill" style="width: {{ row.width }}%"></div></div>
+            <span>{{ row.n }}</span>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+    </div>
+
+    <section class="panel metrics-block">
+      <h2>By profile</h2>
+      {% if profile_rows %}
+      <table class="metrics-table">
+        <thead>
+          <tr><th>Profile</th><th>Runs</th><th>Success</th><th>Avg</th><th class="volume-col">Volume</th></tr>
+        </thead>
+        <tbody>
+          {% for row in profile_rows %}
+          <tr>
+            <td>{{ row.name }}</td>
+            <td>{{ row.n }}</td>
+            <td>{{ row.success_pct }}%</td>
+            <td>{{ row.avg }}</td>
+            <td><div class="metric-track"><div class="metric-fill" style="width: {{ row.width }}%"></div></div></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted tiny">No profile history yet.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel metrics-block">
+      <h2>Recent jobs</h2>
+      {% if recent_rows %}
+      <table class="metrics-table recent-table">
+        <thead>
+          <tr><th>Job</th><th>Profile</th><th>Status</th><th>Outputs</th><th>Duration</th><th>When</th></tr>
+        </thead>
+        <tbody>
+          {% for row in recent_rows %}
+          <tr>
+            <td class="recent-title"><a href="{{ row.url }}" title="{{ row.title }}">{{ row.title }}</a></td>
+            <td>{{ row.profile }}</td>
+            <td>
+              <span class="status-pill status-{{ row.status }}">
+                <svg class="status-icon" aria-hidden="true"><use href="/static/icons.svg#status-{{ row.status }}"></use></svg>
+                {{ row.status }}
+              </span>
+            </td>
+            <td>{{ row.outputs }}</td>
+            <td>{{ row.duration }}</td>
+            <td>{{ row.when }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted tiny">No jobs yet.</p>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>

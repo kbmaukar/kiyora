@@ -1,0 +1,28 @@
+{
+  "id": "upscale",
+  "name": "Upscale",
+  "category": "Utility",
+  "description": "Real-ESRGAN 2× or 4× upscale",
+  "kind": "image",
+  "order": 90,
+  "enabled": true,
+  "prompt_optional": true,
+  "requires_models": [
+    "upscale_models/RealESRGAN_x4.pth"
+  ],
+  "input": {"node": "10", "input": "image", "kind": "image"},
+  "params": {
+    "upscale_model": {"node": "20", "input": "model_name"},
+    "filename_prefix": {"node": "40", "input": "filename_prefix"}
+  },
+  "defaults": {"upscale_model": "RealESRGAN_x4.pth"},
+  "fields": [
+    {
+      "key": "upscale_model",
+      "label": "Model",
+      "type": "select",
+      "options": ["RealESRGAN_x4.pth", "RealESRGAN_x2.pth"],
+      "default": "RealESRGAN_x4.pth"
+    }
+  ]
+}

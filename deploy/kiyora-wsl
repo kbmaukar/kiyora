@@ -1,0 +1,553 @@
+#!/usr/bin/env bash
+# Single entry point for the local AI stack.
+set -uo pipefail
+source "$HOME/.config/ai/env.sh"
+
+BIN="$AI_HOME/bin"
+# The repo copy (deploy/kiyora-wsl) is the source of truth; ~/.local/bin/kiyora-wsl is a
+# symlink to it. Resolve the link so KIYORA_APP_DIR is the checkout root.
+_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+APP_DIR="${KIYORA_APP_DIR:-$(cd "$(dirname "$_self")/.." && pwd)}"
+unset _self
+LOG="$HOME/.local/state/ai/kiyora.log"
+STATE_DIR="$HOME/.local/state/ai"
+PORT_FILE="$STATE_DIR/kiyora.port"
+mkdir -p "$STATE_DIR"
+
+app_config_value() {
+  local python="${KIYORA_PYTHON:-$APP_DIR/.venv/bin/python}"
+  [ -x "$python" ] || {
+    echo "Kiyora venv is missing: $python" >&2
+    return 1
+  }
+  (cd "$APP_DIR" && "$python" -c "from app import config; print(config.$1)" 2>/dev/null) ||
+    {
+      echo "could not read Kiyora config for $1" >&2
+      return 1
+    }
+}
+
+PORT="${KIYORA_PORT:-}"
+if [ -z "$PORT" ] && [ -r "$PORT_FILE" ]; then
+  PORT=$(cat "$PORT_FILE" 2>/dev/null)
+fi
+HOST="${KIYORA_HOST:-}"
+STACK_URL=""
+
+resolve_ui_config() {
+  if [ -z "$PORT" ]; then
+    PORT="$(app_config_value PORT)" || return 1
+  fi
+  if [ -z "$HOST" ]; then
+    HOST="$(app_config_value HOST)" || return 1
+  fi
+  STACK_URL="http://127.0.0.1:${PORT}/api/stack"
+}
+
+ui_running() {
+  curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1
+}
+
+ui_open_browser() {
+  local url="http://127.0.0.1:${PORT}"
+  if [ "${KIYORA_NO_BROWSER:-}" = "1" ]; then
+    return 0
+  fi
+  if grep -qi microsoft /proc/version 2>/dev/null; then
+    if command -v wslview >/dev/null 2>&1; then
+      (wslview "$url" >/dev/null 2>&1 &)
+      echo "Opened $url in your browser"
+      return 0
+    elif command -v powershell.exe >/dev/null 2>&1; then
+      (powershell.exe -NoProfile -Command "Start-Process '$url'" >/dev/null 2>&1 &)
+      echo "Opened $url in your browser"
+      return 0
+    elif command -v cmd.exe >/dev/null 2>&1; then
+      (cmd.exe /c start "" "$url" >/dev/null 2>&1 &)
+      echo "Opened $url in your browser"
+      return 0
+    fi
+  fi
+  if command -v xdg-open >/dev/null 2>&1; then
+    (xdg-open "$url" >/dev/null 2>&1 &)
+    echo "Opened $url in your browser"
+    return 0
+  fi
+  if command -v open >/dev/null 2>&1; then
+    (open "$url" >/dev/null 2>&1 &)
+    echo "Opened $url in your browser"
+    return 0
+  fi
+  echo "Open $url in your browser"
+  return 0
+}
+
+ui_start() {
+  local open="${1:-}"
+  if ui_running; then
+    echo "Kiyora is already running on port $PORT"
+    printf '%s\n' "$PORT" > "$PORT_FILE"
+    if [ "$open" = "--open" ]; then ui_open_browser; fi
+    return 0
+  fi
+  for _ in $(seq 1 10); do
+    pgrep -f "[u]vicorn app.main:app" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
+  if pgrep -f "[u]vicorn app.main:app" >/dev/null 2>&1; then
+    echo "Kiyora is already running on another port. Stop it first: kiyora-wsl stop" >&2
+    return 1
+  fi
+  if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${PORT}$"; then
+    hint=""
+    case "$PORT" in
+      8080) hint=" (the prompt LLM)";;
+      8188) hint=" (ComfyUI)";;
+    esac
+    echo "Port $PORT is already in use${hint}. Pick another: kiyora-wsl start -p 7861" >&2
+    return 1
+  fi
+  [ -x "$APP_DIR/.venv/bin/uvicorn" ] || {
+    echo "Missing venv. Run: cd $APP_DIR && uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python -e '.[dev]'"
+    return 1
+  }
+  [ -x "$BIN/ensure-models.sh" ] && "$BIN/ensure-models.sh"
+  echo "Starting Kiyora on port $PORT (log: $LOG)…"
+  cd "$APP_DIR" || return 1
+  KIYORA_HOST="$HOST" KIYORA_PORT="$PORT" \
+    setsid nohup .venv/bin/uvicorn app.main:app --host "$HOST" --port "$PORT" \
+    >>"$LOG" 2>&1 &
+  disown 2>/dev/null || true
+  for _ in $(seq 1 60); do
+    ui_running && {
+      printf '%s\n' "$PORT" > "$PORT_FILE"
+      echo "Kiyora: running  http://127.0.0.1:${PORT}"
+      if [ "$open" = "--open" ]; then
+        ui_open_browser
+      fi
+      echo "Use the power toggle in the header to start ComfyUI + LLM."
+      return 0
+    }
+    sleep 1
+  done
+  echo "Failed to start. Last log lines:"
+  tail -20 "$LOG"
+  return 1
+}
+
+ui_stop() {
+  if ! pkill -f "[u]vicorn app.main:app" 2>/dev/null; then
+    echo "Kiyora not running"
+    rm -f "$PORT_FILE"
+    return 0
+  fi
+  for _ in $(seq 1 40); do
+    if ! ui_running && ! pgrep -f "[u]vicorn app.main:app" >/dev/null 2>&1; then
+      rm -f "$PORT_FILE"
+      echo "Kiyora stopped"
+      return 0
+    fi
+    sleep 0.5
+  done
+  pkill -9 -f "[u]vicorn app.main:app" 2>/dev/null || true
+  rm -f "$PORT_FILE"
+  echo "Kiyora stopped (forced)"
+}
+
+services_start() {
+  if ! ui_running; then
+    echo "Kiyora is not running. Start it first: kiyora-wsl start" >&2
+    return 1
+  fi
+  resp=$(curl -s -w '\n%{http_code}' -X POST "$STACK_URL" \
+    -H 'Content-Type: application/json' -d '{"action":"start"}')
+  code=$(printf '%s' "$resp" | tail -n1)
+  body=$(printf '%s' "$resp" | sed '$d')
+  if [ "$code" = "200" ]; then
+    echo "Services are starting in parallel. Watch the header dots in the UI."
+  else
+    echo "Could not start services (HTTP $code): $body" >&2
+    return 1
+  fi
+}
+
+services_stop() {
+  force=0
+  [ "${1:-}" = "--force" ] && force=1
+  body='{"action":"stop"}'
+  [ "$force" = "1" ] && body='{"action":"stop","force":true}'
+  if ui_running && curl -sf "$STACK_URL" >/dev/null 2>&1; then
+    resp=$(curl -s -w '\n%{http_code}' -X POST "$STACK_URL" \
+      -H 'Content-Type: application/json' -d "$body")
+    code=$(printf '%s' "$resp" | tail -n1)
+    detail=$(printf '%s' "$resp" | sed '$d')
+    if [ "$code" != "200" ]; then
+      echo "Could not stop services (HTTP $code): $detail" >&2
+      echo "A job may be running. Finish or cancel it first, or run: kiyora-wsl services stop --force" >&2
+      return 1
+    fi
+    echo "ComfyUI and LLM stopped"
+  else
+    pkill -f "[m]ain.py --listen 127.0.0.1 --port 8188" 2>/dev/null && echo "ComfyUI stopped" || echo "ComfyUI not running"
+    pkill -f "[l]lama-server.*--port 8080" 2>/dev/null && echo "LLM stopped" || true
+  fi
+}
+
+free_memory() {
+  want_llm=0
+  for arg in "$@"; do
+    case "$arg" in
+      --llm) want_llm=1 ;;
+      *) echo "usage: kiyora-wsl free [--llm]" >&2; return 2 ;;
+    esac
+  done
+  python3 - "$want_llm" <<'PY'
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+
+want_llm = len(sys.argv) > 1 and sys.argv[1] == "1"
+url = (os.environ.get("KIYORA_COMFY_URL") or "").strip().rstrip("/") or "http://127.0.0.1:8188"
+MB = 1024 * 1024
+
+
+def gpu_used():
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3,
+        )
+        return int(float(out.stdout.splitlines()[0]))
+    except Exception:
+        return None
+
+
+def ram_available():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return round(int(line.split()[1]) / 1024)
+    except OSError:
+        pass
+    return None
+
+
+def vram_free():
+    try:
+        with urllib.request.urlopen(url + "/system_stats", timeout=5) as response:
+            devices = json.load(response).get("devices") or []
+        return round(int(devices[0]["vram_free"]) / MB) if devices else None
+    except Exception:
+        return None
+
+
+def queue_busy():
+    try:
+        with urllib.request.urlopen(url + "/queue", timeout=5) as response:
+            data = json.load(response)
+        return len(data.get("queue_running") or []) + len(data.get("queue_pending") or [])
+    except Exception:
+        return 0
+
+
+def find_pids(parts):
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as handle:
+                cmd = handle.read().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if all(part in cmd for part in parts):
+            found.append(int(entry))
+    return found
+
+
+def delta(before, after):
+    if before is None or after is None:
+        return ""
+    return f"  ({after - before:+d} MB)"
+
+
+def line(label, before, after):
+    if before is None and after is None:
+        return
+    print(f"  {label:<11} {before if before is not None else '—':>6} → "
+          f"{after if after is not None else '—':>6} MB{delta(before, after)}")
+
+
+comfy_up = vram_free() is not None
+llm_pids = find_pids(("llama-server", "--port", "8080")) if want_llm else []
+
+if not comfy_up and not llm_pids:
+    print("ComfyUI is not running; nothing to unload.", file=sys.stderr)
+    if want_llm:
+        print("The LLM is not running either.", file=sys.stderr)
+    sys.exit(1)
+
+if comfy_up:
+    gpu_before = gpu_used()
+    ram_before = ram_available()
+    free_before = vram_free()
+    busy = queue_busy()
+    try:
+        request = urllib.request.Request(
+            url + "/free",
+            data=json.dumps({"unload_models": True, "free_memory": True}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(request, timeout=10).read()
+    except Exception as exc:
+        print(f"ComfyUI did not accept the unload request: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    free_after = free_before
+    for _ in range(8):
+        time.sleep(0.4)
+        free_after = vram_free()
+        if free_before is None or free_after is None or free_after - free_before >= 128:
+            break
+    time.sleep(0.3)
+    gpu_after = gpu_used()
+    print("ComfyUI: unloaded cached models and emptied the CUDA cache.")
+    line("VRAM free", free_before, free_after)
+    line("GPU used", gpu_before, gpu_after)
+    if busy:
+        print(f"  Note: {busy} prompt(s) were active; ComfyUI applies the unload "
+              "when its queue drains.")
+
+if llm_pids:
+    for pid in llm_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    for _ in range(50):
+        if not find_pids(("llama-server", "--port", "8080")):
+            break
+        time.sleep(0.2)
+    remaining = find_pids(("llama-server", "--port", "8080"))
+    if remaining:
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        for _ in range(25):
+            if not find_pids(("llama-server", "--port", "8080")):
+                break
+            time.sleep(0.2)
+        remaining = find_pids(("llama-server", "--port", "8080"))
+    if remaining:
+        print(f"LLM: still running (pids {remaining}); stop it manually.", file=sys.stderr)
+    else:
+        print(f"LLM: stopped {len(llm_pids)} process(es); 'kiyora-wsl llm' or the UI starts it again.")
+
+if comfy_up:
+    ram_after = ram_available()
+    line("RAM avail", ram_before, ram_after)
+    if want_llm:
+        print("RAM includes the LLM stop above.")
+    print("The next job reloads models from disk (usually a few seconds).")
+PY
+}
+
+print_status() {
+  if ui_running && curl -sf "$STACK_URL" >/dev/null 2>&1; then
+    tmp=$(mktemp)
+    curl -s "$STACK_URL" > "$tmp"
+    python3 - "$tmp" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+for key in ("comfy", "llm"):
+    svc = (data.get("services") or {}).get(key, {})
+    label = svc.get("label") or key
+    state = svc.get("state") or "stopped"
+    if state == "running":
+        line = "running  " + (svc.get("url") or "")
+    elif state == "starting":
+        line = "starting (cold start, up to %ss)" % svc.get("start_timeout_s", 180)
+    elif state == "error":
+        line = "error    " + (svc.get("detail") or "not responding")
+    else:
+        line = "stopped"
+    print("%-11s %s" % (label + ":", line))
+if data.get("ready"):
+    print("%-11s %s" % ("Stack:", "ready"))
+elif data.get("summary") == "starting":
+    print("%-11s %s" % ("Stack:", "starting"))
+elif data.get("summary") == "partial":
+    print("%-11s %s" % ("Stack:", "partially on"))
+elif data.get("on"):
+    print("%-11s %s" % ("Stack:", "starting"))
+else:
+    print("%-11s %s" % ("Stack:", "off"))
+PY
+    rm -f "$tmp"
+  else
+    if curl -sf http://127.0.0.1:8188/system_stats >/dev/null 2>&1; then
+      echo "ComfyUI:    running  http://127.0.0.1:8188"
+    else
+      echo "ComfyUI:    stopped"
+    fi
+    if curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1; then
+      echo "LLM:        running  http://127.0.0.1:8080"
+    else
+      echo "LLM:        stopped"
+    fi
+    echo "Stack:      unknown (start the UI with: kiyora-wsl start)"
+  fi
+  if ui_running; then
+    printf '%-11s %s\n' "Kiyora:" "running  http://127.0.0.1:${PORT}"
+  else
+    printf '%-11s %s\n' "Kiyora:" "stopped"
+  fi
+}
+
+ask() {
+  agent="kira-guide"
+  opencode_args=(--agent "$agent")
+  if [ "${1:-}" = "--admin" ]; then
+    agent="kira-admin"
+    opencode_args=(--agent "$agent" --auto)
+    shift
+  fi
+  [ "$#" -gt 0 ] || { echo "usage: kiyora-wsl ask [--admin] \"question\"" >&2; exit 1; }
+  cd "$APP_DIR" || exit 1
+  oc="${KIYORA_OPENCODE_BIN:-}"
+  if [ -z "$oc" ]; then
+    oc="$(app_config_value OPENCODE_BIN)" || exit 1
+  fi
+  [ -x "$oc" ] || oc=$(command -v opencode || true)
+  if [ -z "$oc" ]; then
+    echo "opencode CLI not found. Set KIYORA_OPENCODE_BIN." >&2
+    exit 1
+  fi
+  "$oc" run --format json "${opencode_args[@]}" "$*" \
+    | python3 "$BIN/ask.py"
+}
+
+cmd="${1:-help}"
+shift || true
+
+# `-p/--port` applies to the UI commands; the choice is remembered for
+# status/stop/restart by writing it to $PORT_FILE after a successful start.
+case "$cmd" in
+  start|restart|up)
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p|--port)
+          [ -n "${2:-}" ] || { echo "kiyora-wsl: $1 requires a port" >&2; exit 2; }
+          PORT="$2"
+          shift 2
+          ;;
+        --) shift; break ;;
+        *) break ;;
+      esac
+    done
+    ;;
+esac
+
+case "$cmd" in
+  start|stop|restart|status|up|down|services)
+    resolve_ui_config || exit 1
+    case "$PORT" in
+      ''|*[!0-9]*) echo "kiyora-wsl: invalid port '$PORT'" >&2; exit 2 ;;
+    esac
+    if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+      echo "kiyora-wsl: port must be between 1 and 65535" >&2
+      exit 2
+    fi
+    STACK_URL="http://127.0.0.1:${PORT}/api/stack"
+    ;;
+esac
+
+case "$cmd" in
+  start)        ui_start --open ;;
+  stop)         ui_stop ;;
+  restart)      ui_stop; sleep 1; ui_start ;;
+  status)       print_status ;;
+  up)
+    ui_start --open || exit 1
+    services_start
+    ;;
+  down)
+    services_stop "${1:-}" || exit 1
+    ui_stop || true
+    ;;
+  services)
+    case "${1:-status}" in
+      start) services_start ;;
+      stop)  services_stop "${2:-}" ;;
+      status) print_status ;;
+      *) echo "usage: kiyora-wsl services [start|stop [--force]|status]" >&2; exit 1 ;;
+    esac
+    ;;
+  comfy)        exec "$BIN/comfyui.sh" "$@" ;;
+  free)         free_memory "$@" ;;
+  llm)          exec "$BIN/start-llm.sh" "$@" ;;
+  test|smoke)   exec "$BIN/smoke-test.sh" "$@" ;;
+  doctor|check) exec "$BIN/doctor.sh" "$@" ;;
+  lora)
+    cd "$APP_DIR" || exit 1
+    exec .venv/bin/python -m app.lora_cli "$@"
+    ;;
+  kira)
+    cd "$APP_DIR" || exit 1
+    exec .venv/bin/python -m app.kira_cli "$@"
+    ;;
+  ask|chat)     ask "$@" ;;
+  models|download) exec "$BIN/download-models.sh" "$@" ;;
+  logs)
+    case "${1:-ui}" in
+      *comfy*)  tail -f "$HOME/.local/state/ai/comfyui.log" ;;
+      *llm*)    tail -f "$HOME/.local/state/ai/llm.log" ;;
+      *)        tail -f "$LOG" ;;
+    esac
+    ;;
+  help|-h|--help)
+    cat <<'EOF'
+Usage: kiyora-wsl <command>
+
+  kiyora-wsl start [-p PORT]  start Kiyora and open it in your browser (default: 7860;
+                        set KIYORA_NO_BROWSER=1 to skip)
+  kiyora-wsl stop             stop Kiyora (keeps ComfyUI and the LLM running)
+  kiyora-wsl restart [-p PORT]  restart Kiyora, optionally on another port
+  kiyora-wsl status           readiness for ComfyUI, LLM and Kiyora
+  kiyora-wsl logs [ui|comfy|llm]  follow a log (default: Kiyora)
+  kiyora-wsl doctor           check GPU, RAM, disk, models and services
+
+  kiyora-wsl up [-p PORT]     start Kiyora, then ComfyUI + LLM in parallel
+  kiyora-wsl down [--force]   stop ComfyUI, LLM and Kiyora
+  kiyora-wsl services start   start ComfyUI + LLM, keep Kiyora running
+  kiyora-wsl services stop    stop ComfyUI + LLM, keep Kiyora running
+  kiyora-wsl free [--llm]     unload ComfyUI's cached models (+ stop the LLM)
+
+  kiyora-wsl comfy            start ComfyUI on http://127.0.0.1:8188 (foreground)
+  kiyora-wsl llm              start standard Qwen3-8B on http://127.0.0.1:8080
+  kiyora-wsl test             run the SDXL end-to-end smoke test
+  kiyora-wsl models <pack>    download models: sdxl|flux2|flux3|qwen|wan|vace|llm|all
+  kiyora-wsl lora search|add|list|verify|remove|convert
+  kiyora-wsl kira list        list Kira workspace clones and their branches
+  kiyora-wsl kira land <ref>  fetch a Kira branch into this repo and show the diff
+  kiyora-wsl ask [--admin] "…"  ask the in-app assistant from the terminal
+
+The last port used is remembered, so status, stop and services use it.
+In the UI, the power toggle in the header starts/stops ComfyUI and the LLM
+without running any commands.
+EOF
+    ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    echo "Run 'kiyora-wsl help' for the command list." >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,256 @@
+{
+  "version": 1,
+  "hardware": {
+    "os": "linux",
+    "arch": "x86_64",
+    "runtime": {
+      "cuda": {
+        "state": "compatible",
+        "version": "12.6",
+        "gpu_name": "NVIDIA RTX 4060",
+        "vram_total_mib": 8192,
+        "vram_free_mib": 7168
+      },
+      "rocm": {
+        "state": "unknown",
+        "version": null,
+        "gpu_name": null,
+        "vram_total_mib": null,
+        "vram_free_mib": null
+      },
+      "vulkan": {
+        "state": "missing",
+        "version": null
+      },
+      "cpu": {
+        "state": "compatible"
+      }
+    },
+    "ram_total_mib": 32768,
+    "ram_available_mib": 20480,
+    "disk": {
+      "destination_free_bytes": 40000000000,
+      "staging_free_bytes": 40000000000,
+      "destination_writable": true
+    },
+    "models_root": "models"
+  },
+  "requirement": {
+    "source_bytes_total": 6999999999,
+    "disk_bytes_total": 6999999999,
+    "vram_min_mib": 6144,
+    "vram_recommended_mib": 10240,
+    "ram_min_mib": 16384,
+    "compatible_backends": ["cuda"],
+    "fallback_variant_ids": ["starter-image-sdxl-lite"]
+  },
+  "synthetic_case_note": "The starter-image-sdxl and starter-image-sdxl-lite cases below isolate T008 verdict semantics and are not catalog variant IDs.",
+  "cases": [
+    {
+      "id": "recommended",
+      "override": {
+        "runtime.cuda.vram_total_mib": 12288,
+        "runtime.cuda.vram_free_mib": 11264,
+        "ram_total_mib": 32768,
+        "disk.destination_free_bytes": 30000000000
+      },
+      "verdict": "recommended",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "reason_codes": []
+    },
+    {
+      "id": "minimum-vram",
+      "override": {
+        "runtime.cuda.vram_total_mib": 8192,
+        "runtime.cuda.vram_free_mib": 7168,
+        "ram_total_mib": 32768
+      },
+      "verdict": "runs_slower",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "reason_codes": [
+        {
+          "code": "vram_below_recommended",
+          "detected": 8192,
+          "required": 10240,
+          "blocking": false,
+          "message": "VRAM is below the recommended amount."
+        }
+      ]
+    },
+    {
+      "id": "minimum-ram",
+      "override": {
+        "runtime.cuda.vram_total_mib": 12288,
+        "ram_total_mib": 16384,
+        "ram_available_mib": 12288
+      },
+      "verdict": "runs_slower",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "reason_codes": [
+        {
+          "code": "ram_at_minimum",
+          "detected": 16384,
+          "required": 16384,
+          "blocking": false,
+          "message": "RAM meets the minimum but not the comfortable target."
+        }
+      ]
+    },
+    {
+      "id": "below-minimum-ram-with-viable-fallback",
+      "override": {
+        "runtime.cuda.vram_total_mib": 8192,
+        "ram_total_mib": 12288,
+        "ram_available_mib": 8192
+      },
+      "fallback": {
+        "id": "starter-image-sdxl-lite",
+        "source_bytes_total": 2999999999,
+        "disk_bytes_total": 2999999999,
+        "vram_min_mib": 4096,
+        "vram_recommended_mib": 8192,
+        "ram_min_mib": 8192,
+        "ram_recommended_mib": 16384,
+        "compatible_backends": ["cuda"]
+      },
+      "verdict": "runs_slower",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "selected_variant_id": "starter-image-sdxl-lite",
+      "reason_codes": [
+        {
+          "code": "primary_below_minimum_ram",
+          "detected": 12288,
+          "required": 16384,
+          "blocking": false,
+          "message": "The primary variant is below minimum RAM."
+        },
+        {
+          "code": "fallback_selected",
+          "detected": 12288,
+          "required": 8192,
+          "blocking": false,
+          "message": "The declared lite fallback fits."
+        }
+      ]
+    },
+    {
+      "id": "unknown-runtime-does-not-preselect",
+      "override": {
+        "runtime.cuda.state": "unknown",
+        "runtime.cuda.version": null,
+        "runtime.cuda.vram_total_mib": null,
+        "runtime.cuda.vram_free_mib": null
+      },
+      "verdict": "exceeds_specs",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "selected_variant_id": null,
+      "reason_codes": [
+        {
+          "code": "runtime_unknown",
+          "detected": null,
+          "required": "cuda",
+          "blocking": false,
+          "message": "Runtime compatibility is unknown; the variant is not preselected."
+        }
+      ]
+    },
+    {
+      "id": "confirmed-missing-backend",
+      "override": {
+        "runtime.cuda.state": "missing",
+        "runtime.cuda.version": null,
+        "runtime.cuda.vram_total_mib": null,
+        "runtime.cuda.vram_free_mib": null,
+        "runtime.vulkan.state": "missing",
+        "runtime.cpu.state": "missing"
+      },
+      "verdict": "unsupported",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "reason_codes": [
+        {
+          "code": "no_compatible_backend",
+          "detected": "none",
+          "required": ["cuda"],
+          "blocking": true,
+          "message": "No compatible backend is available."
+        }
+      ]
+    },
+    {
+      "id": "destination-disk-hard-block",
+      "override": {
+        "runtime.cuda.vram_total_mib": 8192,
+        "disk.destination_free_bytes": 999999999,
+        "disk.staging_free_bytes": 999999999,
+        "disk.destination_writable": true
+      },
+      "verdict": "unsupported",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "reason_codes": [
+        {
+          "code": "insufficient_destination_disk",
+          "detected": 999999999,
+          "required": 6999999999,
+          "blocking": true,
+          "message": "Fresh installed files do not fit on the destination."
+        }
+      ]
+    },
+    {
+      "id": "inaccessible-target-hard-block",
+      "override": {
+        "disk.destination_writable": false
+      },
+      "verdict": "unsupported",
+      "evaluated_variant_id": "starter-image-sdxl",
+      "reason_codes": [
+        {
+          "code": "destination_not_writable",
+          "detected": false,
+          "required": true,
+          "blocking": true,
+          "message": "The destination cannot be written."
+        }
+      ]
+    },
+    {
+      "id": "catalog-sdxl-to-ssd1b-5gib",
+      "override": {
+        "runtime.cuda.vram_total_mib": 5120,
+        "runtime.cuda.vram_free_mib": 4608,
+        "ram_total_mib": 16384,
+        "ram_available_mib": 12288
+      },
+      "verdict": "runs_slower",
+      "evaluated_variant_id": "starter-image-sdxl-4step",
+      "selected_variant_id": "starter-image-ssd-1b",
+      "fallback": {
+        "id": "starter-image-ssd-1b",
+        "source_bytes_total": 4465671322,
+        "disk_bytes_total": 4465671322,
+        "sha256": "1895a00bfc769a00b0c0c43a95e433e79e9db8a85402b45a33e8448785bde94d",
+        "vram_min_mib": 4096,
+        "vram_recommended_mib": 6144,
+        "ram_min_mib": 12288,
+        "ram_recommended_mib": 16384,
+        "compatible_backends": ["cuda"]
+      },
+      "reason_codes": [
+        {
+          "code": "primary_below_minimum_vram",
+          "detected": 5120,
+          "required": 6144,
+          "blocking": false,
+          "message": "SDXL Lightning is below minimum VRAM."
+        },
+        {
+          "code": "fallback_selected",
+          "detected": 5120,
+          "required": 4096,
+          "blocking": false,
+          "message": "The declared SSD-1B fallback clears its minimum VRAM."
+        }
+      ]
+    }
+  ]
+}

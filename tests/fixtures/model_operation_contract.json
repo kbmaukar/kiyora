@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "operation": {
+    "operation_id": "op_01",
+    "action": "install",
+    "bundle_id": "starter-image",
+    "variant_id": "starter-image-sdxl",
+    "attempt": 1,
+    "revision": 4,
+    "state": "downloading",
+    "bytes_total": 1000,
+    "bytes_done": 250,
+    "bytes_rate": 125,
+    "eta_seconds": 6,
+    "files": [
+      {
+        "id": "checkpoint",
+        "destination": "checkpoints/example.safetensors",
+        "bytes_total": 1000,
+        "bytes_done": 250,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "downloading",
+        "error": null,
+        "partial_reused": false
+      }
+    ],
+    "allowed_actions": ["pause", "cancel"],
+    "can_pause": true,
+    "can_cancel": true,
+    "can_retry": false,
+    "can_resume": false,
+    "started_at": "2026-12-16T00:00:00Z",
+    "updated_at": "2026-12-16T00:00:02Z",
+    "error": null
+  },
+  "transitions": {
+    "install": {
+      "pending": ["downloading", "cancelled", "failed"],
+      "downloading": ["verifying", "paused", "cancelled", "failed"],
+      "paused": ["downloading", "cancelled"],
+      "verifying": ["ready", "failed"],
+      "cancelled": [],
+      "failed": ["pending"],
+      "ready": []
+    },
+    "verify": {
+      "pending": ["verifying", "cancelled", "failed"],
+      "verifying": ["ready", "failed"],
+      "cancelled": [],
+      "failed": ["pending"],
+      "ready": []
+    },
+    "repair": {
+      "pending": ["downloading", "verifying", "cancelled", "failed"],
+      "downloading": ["verifying", "paused", "cancelled", "failed"],
+      "paused": ["downloading", "cancelled"],
+      "verifying": ["ready", "failed"],
+      "cancelled": [],
+      "failed": ["pending"],
+      "ready": []
+    }
+  },
+  "semantics": {
+    "retry": "new_attempt",
+    "pause": "same_attempt",
+    "resume": "same_attempt",
+    "idle_rate_and_eta": null,
+    "revision": "monotonic per operation; ignore stale UI events",
+    "ready": "all_required_files_verified",
+    "partial_file_policy": "record partial_reused per file and discard only through an explicit repair or retry action",
+    "payload_paths": "relative destination identifiers only",
+    "forbidden": ["download URL", "credentials", "absolute filesystem path", "opaque resume token"]
+  },
+  "examples": [
+    {
+      "state": "paused",
+      "operation_id": "op_01",
+      "attempt": 1,
+      "revision": 7,
+      "bytes_done": 600,
+      "allowed_actions": ["resume", "cancel"],
+      "can_pause": false,
+      "can_cancel": true,
+      "can_retry": false,
+      "can_resume": true
+    },
+    {
+      "state": "pending",
+      "operation_id": "op_01",
+      "attempt": 2,
+      "revision": 9,
+      "bytes_done": 0,
+      "allowed_actions": ["cancel"],
+      "retry_reason": "same operation gets a new attempt and a newer monotonic revision",
+      "can_resume": false
+    },
+    {
+      "state": "downloading",
+      "operation_id": "op_01",
+      "attempt": 2,
+      "revision": 10,
+      "bytes_done": 100,
+      "allowed_actions": ["pause", "cancel"],
+      "can_resume": false
+    },
+    {
+      "state": "failed",
+      "operation_id": "op_01",
+      "attempt": 1,
+      "revision": 8,
+      "bytes_done": 750,
+      "allowed_actions": ["retry"],
+      "can_retry": true,
+      "can_resume": false,
+      "error": {
+        "code": "CHECKSUM_MISMATCH",
+        "message": "Downloaded file did not match the catalog SHA-256.",
+        "retryable": true,
+        "file_id": "checkpoint"
+      }
+    },
+    {
+      "state": "cancelled",
+      "operation_id": "op_cancelled_01",
+      "attempt": 1,
+      "revision": 1,
+      "bytes_done": 600,
+      "allowed_actions": [],
+      "can_pause": false,
+      "can_cancel": false,
+      "can_retry": false,
+      "can_resume": false
+    }
+  ]
+}

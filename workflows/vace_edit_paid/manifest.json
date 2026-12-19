@@ -1,0 +1,255 @@
+{
+  "id": "vace_edit_paid",
+  "name": "Wan VACE 14B",
+  "category": "Edit",
+  "description": "Wan 2.1 VACE 14B · restyle a clip · 480p–720p",
+  "kind": "video",
+  "order": 42,
+  "enabled": true,
+  "notes": "Remote host; filenames under Advanced → Weights → Custom. fp16 wants 48 GB; fp8 and 480p fit 24 GB.",
+  "input": {
+    "node": "50",
+    "input": "video",
+    "kind": "video"
+  },
+  "lora_base": {
+    "node": "37",
+    "model_out": 0
+  },
+  "params": {
+    "prompt": {
+      "node": "6",
+      "input": "text"
+    },
+    "negative": {
+      "node": "7",
+      "input": "text"
+    },
+    "width": [
+      {
+        "node": "60",
+        "input": "width"
+      },
+      {
+        "node": "50",
+        "input": "custom_width"
+      }
+    ],
+    "height": [
+      {
+        "node": "60",
+        "input": "height"
+      },
+      {
+        "node": "50",
+        "input": "custom_height"
+      }
+    ],
+    "length": [
+      {
+        "node": "60",
+        "input": "length"
+      },
+      {
+        "node": "50",
+        "input": "frame_load_cap"
+      }
+    ],
+    "strength": {
+      "node": "60",
+      "input": "strength"
+    },
+    "seed": {
+      "node": "3",
+      "input": "seed"
+    },
+    "steps": {
+      "node": "3",
+      "input": "steps"
+    },
+    "cfg": {
+      "node": "3",
+      "input": "cfg"
+    },
+    "filename_prefix": {
+      "node": "58",
+      "input": "filename_prefix"
+    },
+    "unet_name": {
+      "node": "37",
+      "input": "unet_name"
+    },
+    "clip_name": {
+      "node": "38",
+      "input": "clip_name"
+    },
+    "vae_name": {
+      "node": "39",
+      "input": "vae_name"
+    }
+  },
+  "defaults": {
+    "strength": 1.0,
+    "steps": 20,
+    "cfg": 5.0,
+    "unet_name": "wan2.1_vace_14B_fp16.safetensors",
+    "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae_name": "wan_2.1_vae.safetensors"
+  },
+  "estimate_usd": 0.5,
+  "max_usd": 2.0,
+  "tier": "paid",
+  "default_backend": "paid-gpu",
+  "nsfw_allowed": true,
+  "presets": {
+    "quality": {
+      "label": "Effort",
+      "default": "standard",
+      "options": {
+        "draft": {
+          "label": "Draft \u00b7 12 steps",
+          "params": {
+            "steps": 12
+          }
+        },
+        "standard": {
+          "label": "Standard \u00b7 20 steps",
+          "params": {
+            "steps": 20
+          }
+        },
+        "high": {
+          "label": "High \u00b7 28 steps",
+          "params": {
+            "steps": 28
+          }
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    },
+    "creativity": {
+      "label": "Creativity",
+      "default": "balanced",
+      "options": {
+        "faithful": {
+          "label": "Faithful",
+          "params": {
+            "cfg": 4.0
+          }
+        },
+        "balanced": {
+          "label": "Balanced",
+          "params": {
+            "cfg": 5.0
+          }
+        },
+        "adventurous": {
+          "label": "Adventurous",
+          "params": {
+            "cfg": 6.0
+          }
+        }
+      }
+    },
+    "grid": {
+      "step": 16,
+      "min": 256,
+      "max": 1280
+    }
+  },
+  "fields": [
+    {
+      "key": "width",
+      "label": "Width",
+      "type": "int",
+      "default": 832,
+      "min": 256,
+      "max": 1280,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "type": "int",
+      "default": 480,
+      "min": 256,
+      "max": 1280,
+      "step": 16
+    },
+    {
+      "key": "length",
+      "label": "Frames",
+      "type": "int",
+      "default": 49,
+      "min": 17,
+      "max": 121,
+      "step": 4,
+      "advanced": true
+    },
+    {
+      "key": "strength",
+      "label": "Edit strength",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "advanced": true
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "int",
+      "default": 20,
+      "min": 1,
+      "max": 30,
+      "advanced": true
+    },
+    {
+      "key": "cfg",
+      "label": "CFG",
+      "type": "float",
+      "default": 5.0,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    },
+    {
+      "key": "unet_name",
+      "label": "VACE weights",
+      "type": "text",
+      "default": "wan2.1_vace_14B_fp16.safetensors",
+      "help": "Filename in the paid host's diffusion_models folder.",
+      "allow_empty": false
+    },
+    {
+      "key": "clip_name",
+      "label": "Text encoder",
+      "type": "text",
+      "default": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "help": "Filename in the paid host's text_encoders folder.",
+      "allow_empty": false
+    },
+    {
+      "key": "vae_name",
+      "label": "VAE",
+      "type": "text",
+      "default": "wan_2.1_vae.safetensors",
+      "help": "Wan 2.1 VAE, as used by the 14B models.",
+      "allow_empty": false
+    }
+  ]
+}

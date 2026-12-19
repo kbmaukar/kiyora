@@ -1,0 +1,2104 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.comfy import ComfyClient, ComfyError, ComfyFreeResult
+from app.jobs import JobManager
+
+
+class FakeAssistantProvider:
+    provider_id = "qwen-local"
+
+    def __init__(
+        self,
+        calls: list[str],
+        *,
+        unload_error: str | None = None,
+        reload_error: str | None = None,
+    ) -> None:
+        self.calls = calls
+        self.unload_error = unload_error
+        self.reload_error = reload_error
+        self.capabilities = SimpleNamespace(local_lifecycle=True)
+
+    async def unload(self) -> None:
+        self.calls.append("assistant:unload")
+        if self.unload_error:
+            raise RuntimeError(self.unload_error)
+
+    async def reload(self) -> None:
+        self.calls.append("assistant:reload")
+        if self.reload_error:
+            raise RuntimeError(self.reload_error)
+
+
+class FakeComfyClient:
+    def __init__(
+        self,
+        calls: list[str],
+        *,
+        free_error: str | None = None,
+        submit_error: str | None = None,
+    ) -> None:
+        self.calls = calls
+        self.free_error = free_error
+        self.submit_error = submit_error
+        self.queue_pending: list[list] = []
+        self.queue_running: list[list] = []
+
+    async def free_models(self, *, cancelled=None) -> ComfyFreeResult:
+        self.calls.append("comfy:free")
+        if self.free_error:
+            raise RuntimeError(self.free_error)
+        return ComfyFreeResult(
+            outcome="released",
+            accepted=True,
+            vram_free_before=0,
+            vram_free_after=200 * 1024 * 1024,
+            freed_bytes=200 * 1024 * 1024,
+        )
+
+    async def submit(self, workflow, client_id):
+        self.calls.append("comfy:submit")
+        if self.submit_error:
+            raise RuntimeError(self.submit_error)
+        self.queue_pending = [[1, "prompt-1", {}, {}, []]]
+        return "prompt-1"
+
+    async def upload_image(self, path, name):
+        self.calls.append("comfy:upload")
+        return name
+
+    async def view(self, filename, subfolder="", type_="output"):
+        self.calls.append("comfy:view")
+        return b"output"
+
+    async def interrupt(self) -> None:
+        self.calls.append("comfy:interrupt")
+        self.queue_running = []
+
+    async def remove_from_queue(
+        self,
+        prompt_ids: list[str],
+        *,
+        checked: bool = False,
+    ) -> None:
+        self.calls.append("comfy:remove")
+        self.queue_pending = [
+            row for row in self.queue_pending if row[1] not in prompt_ids
+        ]
+
+    async def queue(self, *, checked: bool = False):
+        return {
+            "queue_running": list(self.queue_running),
+            "queue_pending": list(self.queue_pending),
+        }
+
+
+class FakeBackend:
+    id = "local"
+    url = "http://local"
+    token = ""
+    tier = "local"
+    check_models = False
+    enabled = True
+    rating = "public"
+    origin = "core"
+    hourly_usd = 0.0
+
+    def __init__(self, client: FakeComfyClient, *, local: bool = True) -> None:
+        self._client = client
+        self._local = local
+
+    @property
+    def is_local(self) -> bool:
+        return self._local
+
+    def client(self):
+        return self._client
+
+
+class FakeBackends:
+    def __init__(self, backend: FakeBackend) -> None:
+        self.backend = backend
+        self.default_id = backend.id
+
+    def get(self, backend_id: str):
+        return self.backend if backend_id == self.backend.id else None
+
+    def resolve(self, backend_id: str):
+        backend = self.get(backend_id)
+        if backend is None:
+            raise KeyError(backend_id)
+        return backend
+
+
+def _job(temp_db, job_id: str, *, profile: str = "sdxl_fast"):
+    return temp_db.create_job({
+        "id": job_id,
+        "profile": profile,
+        "prompt": "test",
+        "backend": "local",
+        "mode": "local",
+        "status": "running",
+        "policy_rating": "public",
+        "policy_origin": "core",
+        "started_at": temp_db.now_iso(),
+    })
+
+
+def _manager(
+    monkeypatch,
+    main,
+    backend: FakeBackend,
+    provider: FakeAssistantProvider,
+) -> JobManager:
+    main.registry.reload()
+    main.lora_registry.load()
+    worker = JobManager(
+        main.registry,
+        FakeBackends(backend),
+        main.lora_registry,
+        assistant_provider=provider,
+    )
+
+    async def monitor(*args, **kwargs):
+        return {"outputs": {}}, {}
+
+    async def save_outputs(*args, **kwargs):
+        return ["output.png"]
+
+    async def no_delivery(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(worker, "_save_outputs", save_outputs)
+    monkeypatch.setattr("app.jobs.notifiers.deliver", no_delivery)
+    monkeypatch.setattr("app.jobs.webhooks.deliver", no_delivery)
+    return worker
+
+
+@pytest.mark.asyncio
+async def test_local_job_unloads_freezes_runs_and_reloads(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-success")
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "succeeded"
+    assert saved["metrics"]["comfy_unload"]["outcome"] == "released"
+    assert calls == [
+        "assistant:unload",
+        "comfy:free",
+        "comfy:submit",
+        "assistant:reload",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unverifiable_unload_is_recorded_without_blocking_job(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-unverifiable")
+
+    async def unavailable_free(*, cancelled=None):
+        calls.append("comfy:free")
+        return ComfyFreeResult(
+            outcome="unavailable",
+            accepted=True,
+            vram_free_before=None,
+            vram_free_after=None,
+            freed_bytes=None,
+            warning="VRAM telemetry unavailable",
+        )
+
+    monkeypatch.setattr(client, "free_models", unavailable_free)
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "succeeded"
+    assert saved["metrics"]["comfy_unload"] == {
+        "outcome": "unavailable",
+        "accepted": True,
+        "vram_free_before": None,
+        "vram_free_after": None,
+        "freed_bytes": None,
+        "warning": "VRAM telemetry unavailable",
+    }
+
+
+@pytest.mark.asyncio
+async def test_unknown_unload_outcome_fails_without_submit(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-unknown-outcome")
+
+    async def unknown_free(*, cancelled=None):
+        calls.append("comfy:free")
+        return None
+
+    monkeypatch.setattr(client, "free_models", unknown_free)
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert saved["error_type"] == "ComfyError"
+    assert "unknown outcome" in saved["error"]
+    assert "comfy:submit" not in calls
+    assert calls[-1] == "assistant:reload"
+
+
+@pytest.mark.asyncio
+async def test_local_lifecycle_provider_requires_both_hooks(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = SimpleNamespace(
+        provider_id="bad-local",
+        capabilities=SimpleNamespace(local_lifecycle=True),
+        unload=FakeAssistantProvider(calls).unload,
+    )
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-provider-hooks")
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert "missing unload/reload hooks" in saved["error"]
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "expected_calls"),
+    [
+        ("unload", ["assistant:unload", "assistant:reload"]),
+        ("free", ["assistant:unload", "comfy:free", "assistant:reload"]),
+        (
+            "submit",
+            [
+                "assistant:unload",
+                "comfy:free",
+                "comfy:submit",
+                "assistant:reload",
+            ],
+        ),
+    ],
+)
+async def test_runtime_failures_reload_assistant_before_failing_job(
+    temp_db_for_api,
+    monkeypatch,
+    phase,
+    expected_calls,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(
+        calls,
+        unload_error="unload failed" if phase == "unload" else None,
+    )
+    client = FakeComfyClient(
+        calls,
+        free_error="free failed" if phase == "free" else None,
+        submit_error="submit failed" if phase == "submit" else None,
+    )
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, f"runtime-failure-{phase}")
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert calls == expected_calls
+    assert saved["policy_rating"] == "public"
+
+
+@pytest.mark.asyncio
+async def test_reload_failure_preserves_completed_output_and_records_recovery_error(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls, reload_error="reload failed")
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-reload-failure")
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "succeeded"
+    assert saved["outputs"] == ["output.png"]
+    assert "reload failed" in saved["metrics"]["runtime_recovery_error"]
+    assert calls[-1] == "assistant:reload"
+
+
+@pytest.mark.asyncio
+async def test_already_stopped_local_qwen_does_not_block_or_restart_renderer(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+
+    class AlreadyStoppedProvider(FakeAssistantProvider):
+        async def unload(self) -> bool:
+            self.calls.append("assistant:unload")
+            return False
+
+    provider = AlreadyStoppedProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-llm-already-stopped")
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "succeeded"
+    assert calls == ["assistant:unload", "comfy:free", "comfy:submit"]
+
+
+@pytest.mark.asyncio
+async def test_remote_job_does_not_touch_local_gpu_runtime(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(
+        monkeypatch,
+        main,
+        FakeBackend(client, local=False),
+        provider,
+    )
+    job = _job(temp_db_for_api, "runtime-remote")
+
+    await worker._run(job)
+
+    assert temp_db_for_api.get_job(job["id"])["status"] == "succeeded"
+    assert calls == ["comfy:submit"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_runtime_still_reloads_assistant(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-cancel")
+
+    async def cancelling_monitor(*args, **kwargs):
+        await worker.cancel(job["id"])
+        return {"outputs": {}}, {}
+
+    monkeypatch.setattr(worker, "_monitor", cancelling_monitor)
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "cancelled"
+    assert calls == [
+        "assistant:unload",
+        "comfy:free",
+        "comfy:submit",
+        "comfy:remove",
+        "assistant:reload",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_free_does_not_interrupt_or_fail_job(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-cancel-free")
+    submitted_to_cancel = False
+
+    async def blocking_free(*, cancelled=None):
+        nonlocal submitted_to_cancel
+        calls.append("comfy:free:start")
+        submitted_to_cancel = True
+        await asyncio.sleep(0.01)
+        calls.append("comfy:free:end")
+        raise RuntimeError("late preflight failure")
+
+    monkeypatch.setattr(client, "free_models", blocking_free)
+
+    run = asyncio.create_task(worker._run(job))
+    while not submitted_to_cancel:
+        await asyncio.sleep(0)
+    cancelled = await worker.cancel(job["id"])
+    await run
+
+    assert cancelled["status"] == "cancelled"
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "cancelled"
+    assert saved["error_type"] == "cancelled"
+    assert "comfy:interrupt" not in calls
+    assert "comfy:submit" not in calls
+    assert calls[-1] == "assistant:reload"
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_submit_uses_owned_prompt_when_submit_returns(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-cancel-submit")
+    submitting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocking_submit(workflow, client_id):
+        calls.append("comfy:submit:start")
+        submitting.set()
+        await release.wait()
+        calls.append("comfy:submit:end")
+        client.queue_pending = [[1, "late-prompt", {}, {}, []]]
+        return "late-prompt"
+
+    monkeypatch.setattr(client, "submit", blocking_submit)
+    monkeypatch.setattr(main, "manager", worker)
+    run = asyncio.create_task(worker._run(job))
+    await submitting.wait()
+    response = await main.job_events(job["id"])
+    events = response.body_iterator
+    running = json.loads(
+        (await anext(events)).removeprefix("data: ").strip()
+    )
+    assert running["status"] == "running"
+
+    cancelled = await worker.cancel(job["id"])
+    assert cancelled["status"] == "cancelled"
+    assert "comfy:interrupt" not in calls
+    pending = asyncio.create_task(anext(events))
+    cancelled_snapshot = json.loads(
+        (await asyncio.wait_for(pending, timeout=2))
+        .removeprefix("data: ")
+        .strip()
+    )
+    assert cancelled_snapshot["status"] == "cancelled"
+    assert cancelled_snapshot["cancellation"]["state"] == "recovering"
+    assert cancelled_snapshot["cancellation"]["can_retry"] is False
+    assert not run.done()
+
+    release.set()
+    await run
+    confirmed = json.loads(
+        (await asyncio.wait_for(anext(events), timeout=2))
+        .removeprefix("data: ")
+        .strip()
+    )
+    assert confirmed["cancellation"]["state"] == "confirmed"
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(events), timeout=1)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "cancelled"
+    assert saved["comfy_prompt_id"] == "late-prompt"
+    assert calls[-3:] == [
+        "comfy:submit:end",
+        "comfy:remove",
+        "assistant:reload",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancel_waits_for_blocked_backend_cancellation_before_reload(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-cancel-blocked")
+    queue_started = asyncio.Event()
+    release_queue = asyncio.Event()
+
+    async def monitor(*args, **kwargs):
+        await worker._save_ws_preview(
+            job["id"],
+            b"\x00\x00\x00\x01\x00\x00\x00\x02preview",
+        )
+        return {"outputs": {}}, {}
+
+    async def blocked_queue(*, checked=False):
+        nonlocal queue_calls
+        queue_calls += 1
+        queue_started.set()
+        await release_queue.wait()
+        if client.calls.count("comfy:remove"):
+            return {"queue_running": [], "queue_pending": []}
+        return {
+            "queue_running": [],
+            "queue_pending": [[1, "prompt-1", {}, {}, []]],
+        }
+
+    queue_calls = 0
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(client, "queue", blocked_queue)
+    run = asyncio.create_task(worker._run(job))
+    async with asyncio.timeout(10):
+        while not temp_db_for_api.get_job(job["id"]).get("comfy_prompt_id"):
+            await asyncio.sleep(0.005)
+    cancel = asyncio.create_task(worker.cancel(job["id"]))
+    async with asyncio.timeout(10):
+        await queue_started.wait()
+    await asyncio.sleep(0)
+
+    assert temp_db_for_api.get_job(job["id"])["status"] == "cancelled"
+    assert worker._local_job_owner == job["id"]
+    assert "assistant:reload" not in calls
+    assert not run.done()
+
+    release_queue.set()
+    cancelled = await cancel
+    await run
+    saved = temp_db_for_api.get_job(job["id"])
+    assert cancelled["status"] == "cancelled"
+    assert saved["metrics"]["prompt_cancellation"]["confirmed"] is True
+    assert jobs.snapshot(saved)["preview"] is None
+    assert list(
+        (Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]).glob(
+            "kiyora-preview-*"
+        )
+    ) == []
+    assert "assistant:reload" in calls
+    assert worker._local_job_owner is None
+
+
+@pytest.mark.asyncio
+async def test_cancel_queue_failure_is_unconfirmed_and_keeps_gpu_lease(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-cancel-unconfirmed")
+
+    monitoring = asyncio.Event()
+    release_monitor = asyncio.Event()
+
+    async def monitor(*args, **kwargs):
+        monitoring.set()
+        await release_monitor.wait()
+        return {"outputs": {}}, {}
+
+    async def queue_failure(*, checked=False):
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(client, "queue", queue_failure)
+    run = asyncio.create_task(worker._run(job))
+    await monitoring.wait()
+    cancelled = await worker.cancel(job["id"])
+    release_monitor.set()
+    await run
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert cancelled["status"] == "cancelled"
+    assert saved["metrics"]["prompt_cancellation"]["confirmed"] is False
+    assert "queue unavailable" in saved["metrics"]["prompt_cancellation"]["reason"]
+    assert "assistant:reload" not in calls
+    assert worker._local_job_owner == job["id"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_output_fetch_cleans_owned_partial_and_reloads(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-cancel-output")
+    fetching = asyncio.Event()
+    release = asyncio.Event()
+
+    async def monitor(*args, **kwargs):
+        return {
+            "outputs": {
+                "save": {
+                    "images": [{"filename": "one.png", "type": "output"}]
+                }
+            }
+        }, {}
+
+    async def view(*args, **kwargs):
+        fetching.set()
+        calls.append("comfy:view")
+        await release.wait()
+        return b"partial"
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(
+        worker,
+        "_save_outputs",
+        JobManager._save_outputs.__get__(worker, JobManager),
+    )
+    monkeypatch.setattr(client, "view", view)
+    run = asyncio.create_task(worker._run(job))
+    await fetching.wait()
+    cancelled = await worker.cancel(job["id"])
+    release.set()
+    await run
+
+    assert cancelled["status"] == "cancelled"
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "cancelled"
+    assert saved["outputs"] == []
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    assert not (output_dir / "one.png").exists()
+    assert calls[-1] == "assistant:reload"
+
+
+@pytest.mark.asyncio
+async def test_partial_output_fetch_failure_cleans_all_owned_files(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-partial-output")
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    original_reload = provider.reload
+
+    async def reload_after_cleanup():
+        assert not (output_dir / "one.png").exists()
+        assert list(output_dir.glob("kiyora-preview-*")) == []
+        await original_reload()
+
+    monkeypatch.setattr(provider, "reload", reload_after_cleanup)
+
+    async def monitor(*args, **kwargs):
+        await worker._save_ws_preview(
+            job["id"],
+            b"\x00\x00\x00\x01\x00\x00\x00\x02preview",
+        )
+        return {
+            "outputs": {
+                "save": {
+                    "images": [
+                        {"filename": "one.png", "type": "output"},
+                        {"filename": "two.png", "type": "output"},
+                    ]
+                }
+            }
+        }, {}
+
+    async def view(filename, *args, **kwargs):
+        if filename == "one.png":
+            return b"one"
+        raise RuntimeError("fetch failed")
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(
+        worker,
+        "_save_outputs",
+        JobManager._save_outputs.__get__(worker, JobManager),
+    )
+    monkeypatch.setattr(client, "view", view)
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert "could not save all outputs" in saved["error"]
+    assert saved["outputs"] == []
+    assert not (output_dir / "one.png").exists()
+    assert not (output_dir / "two.png").exists()
+    assert list(output_dir.glob("kiyora-preview-*")) == []
+
+
+@pytest.mark.asyncio
+async def test_websocket_progress_and_preview_match_sse_contract(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    calls: list[str] = []
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient(calls))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-sse")
+    messages = iter([
+        json.dumps({"type": "execution_start", "data": {"prompt_id": "p"}}),
+        json.dumps({
+            "type": "executing",
+            "data": {"prompt_id": "p", "node": "12"},
+        }),
+        json.dumps({
+            "type": "progress",
+            "data": {"prompt_id": "p", "value": 4, "max": 8},
+        }),
+        b"\x00\x00\x00\x01\x00\x00\x00\x02preview-bytes",
+    ])
+
+    class Socket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(messages)
+            except StopIteration:
+                raise StopAsyncIteration from None
+
+    monkeypatch.setattr(jobs.websockets, "connect", lambda *args, **kwargs: Socket())
+    monkeypatch.setattr(
+        jobs.uuid,
+        "uuid4",
+        lambda: SimpleNamespace(hex="0" * 32),
+    )
+    await worker._ws_monitor(job["id"], "client", "p", worker.backends.backend, {})
+
+    payload = jobs.snapshot(temp_db_for_api.get_job(job["id"]))
+    expected = json.loads(
+        (
+            Path(__file__).parent
+            / "fixtures"
+            / "job_runtime_sse.json"
+        ).read_text(encoding="utf-8")
+    )["sampling_with_preview"]
+    assert {
+        key: payload[key]
+        for key in (
+            "status",
+            "progress_value",
+            "progress_max",
+            "progress_pct",
+            "stage",
+            "runtime",
+            "preview",
+        )
+    } == expected
+
+
+@pytest.mark.asyncio
+async def test_preview_snapshot_url_is_routable_and_frames_are_versioned(
+    temp_db_for_api,
+    monkeypatch,
+):
+    from fastapi.testclient import TestClient
+
+    import app.jobs as jobs
+    import app.main as main
+
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient([]))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-preview-url")
+    tokens = iter(["1" * 32, "2" * 32])
+    monkeypatch.setattr(
+        jobs.uuid,
+        "uuid4",
+        lambda: SimpleNamespace(hex=next(tokens)),
+    )
+
+    await worker._save_ws_preview(
+        job["id"],
+        b"\x00\x00\x00\x01\x00\x00\x00\x01frame-one",
+    )
+    first = jobs.snapshot(temp_db_for_api.get_job(job["id"]))["preview"]
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    assert (output_dir / first["path"].split("/")[-1]).is_file()
+
+    with TestClient(main.app) as client:
+        response = client.get(first["url"])
+    assert response.status_code == 200
+    assert response.content == b"frame-one"
+
+    await worker._save_ws_preview(
+        job["id"],
+        b"\x00\x00\x00\x01\x00\x00\x00\x01frame-two",
+    )
+    second = jobs.snapshot(temp_db_for_api.get_job(job["id"]))["preview"]
+    assert second["url"] != first["url"]
+    assert not (output_dir / first["path"].split("/")[-1]).exists()
+
+    with TestClient(main.app) as client:
+        response = client.get(second["url"])
+    assert response.status_code == 200
+    assert response.content == b"frame-two"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_preview_is_removed_and_snapshot_reference_cleared(
+    temp_db_for_api,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient([]))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-preview-cancel")
+    await worker._save_ws_preview(
+        job["id"],
+        b"\x00\x00\x00\x01\x00\x00\x00\x02preview",
+    )
+    temp_db_for_api.update_job(job["id"], status="cancelled")
+    worker._cleanup_outputs(list(worker._owned_outputs[job["id"]]))
+    worker._clear_preview_reference(job["id"])
+
+    saved = jobs.snapshot(temp_db_for_api.get_job(job["id"]))
+    assert saved["preview"] is None
+    assert "preview_path" not in saved["runtime"]
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    assert list(output_dir.glob("kiyora-preview-*")) == []
+
+
+@pytest.mark.asyncio
+async def test_partial_write_failure_leaves_no_file_or_staging_entry(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient([]))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-partial-write")
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    destination = output_dir / "output.png"
+    original_write = jobs.os.write
+    calls = 0
+
+    def fail_after_partial(descriptor, payload):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original_write(descriptor, payload[:2])
+        raise OSError("injected write failure")
+
+    monkeypatch.setattr(jobs.os, "write", fail_after_partial)
+    with pytest.raises(jobs.OutputCleanupError, match="write failure"):
+        await worker._write_owned_file_async(job["id"], destination, b"payload")
+
+    assert not destination.exists()
+    assert list(output_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_post_link_unlink_failure_tracks_and_removes_destination(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient([]))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-post-link-failure")
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    destination = output_dir / "output.png"
+    original_unlink = jobs.Path.unlink
+    failed = False
+
+    def fail_staging_unlink(path, *args, **kwargs):
+        nonlocal failed
+        if path.suffix == ".tmp" and not failed:
+            failed = True
+            raise OSError("staging unlink failed")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(jobs.Path, "unlink", fail_staging_unlink)
+    with pytest.raises(jobs.OutputCleanupError, match="staging file"):
+        await worker._write_owned_file_async(
+            job["id"],
+            destination,
+            b"published",
+        )
+
+    assert not destination.exists()
+    assert list(output_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_existing_output_is_never_overwritten(
+    temp_db_for_api,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient([]))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-existing-output")
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    destination = output_dir / "output.png"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(b"original")
+
+    with pytest.raises(jobs.OutputCleanupError, match="overwrite"):
+        await worker._write_owned_file_async(
+            job["id"],
+            destination,
+            b"replacement",
+        )
+    assert destination.read_bytes() == b"original"
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_preview_write_waits_for_writer_then_cleans(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient([]))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-preview-write-cancel")
+    started = threading.Event()
+    release = threading.Event()
+    original = worker._write_owned_file
+
+    def delayed_write(job_id, destination, payload):
+        started.set()
+        release.wait(timeout=2)
+        original(job_id, destination, payload)
+
+    monkeypatch.setattr(worker, "_write_owned_file", delayed_write)
+    task = asyncio.create_task(
+        worker._save_ws_preview(
+            job["id"],
+            b"\x00\x00\x00\x01\x00\x00\x00\x02late-preview",
+        )
+    )
+    while not started.is_set():
+        await asyncio.sleep(0)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    assert list(output_dir.iterdir()) == []
+    assert jobs.snapshot(
+        temp_db_for_api.get_job(job["id"])
+    )["preview"] is None
+
+
+@pytest.mark.asyncio
+async def test_owned_output_cleanup_failure_is_reported(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.jobs as jobs
+    import app.main as main
+
+    worker = JobManager(
+        main.registry,
+        FakeBackends(FakeBackend(FakeComfyClient([]))),
+        main.lora_registry,
+    )
+    job = _job(temp_db_for_api, "runtime-cleanup-error")
+    output_dir = Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"]
+    output_dir.mkdir(parents=True, exist_ok=True)
+    owned = output_dir / "owned.png"
+    owned.write_bytes(b"owned")
+
+    monkeypatch.setattr(
+        jobs.Path,
+        "unlink",
+        lambda self, *args, **kwargs: (_ for _ in ()).throw(
+            OSError("cleanup denied")
+        ),
+    )
+    error = worker._cleanup_outputs([owned])
+    assert isinstance(error, jobs.OutputCleanupError)
+    assert "cleanup denied" in str(error)
+
+
+@pytest.mark.asyncio
+async def test_pending_prompt_cancel_never_interrupts_unrelated_running_prompt():
+    client = FakeComfyClient([])
+    client.queue_pending = [[1, "owned", {}, {}, []]]
+    client.queue_running = [[2, "other", {}, {}, []]]
+    worker = JobManager(None, None)  # type: ignore[arg-type]
+
+    result = await worker._cancel_owned_prompt(client, "owned")
+
+    assert result == {
+        "confirmed": True,
+        "pending_removed": True,
+        "running_interrupted": False,
+        "verified": True,
+    }
+    assert client.calls == ["comfy:remove"]
+
+
+@pytest.mark.asyncio
+async def test_finished_or_unknown_prompt_is_not_interrupted():
+    client = FakeComfyClient([])
+    client.queue_running = [[2, "other", {}, {}, []]]
+    worker = JobManager(None, None)  # type: ignore[arg-type]
+
+    result = await worker._cancel_owned_prompt(client, "finished")
+
+    assert result["verified"] is True
+    assert result["pending_removed"] is False
+    assert result["running_interrupted"] is False
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_running_owned_prompt_is_not_globally_interrupted():
+    client = FakeComfyClient([])
+    client.queue_running = [[1, "owned", {}, {}, []]]
+    worker = JobManager(None, None)  # type: ignore[arg-type]
+
+    result = await worker._cancel_owned_prompt(
+        client, "owned", timeout_s=0.01
+    )
+
+    assert result["confirmed"] is False
+    assert result["running_interrupted"] is False
+    assert client.calls == []
+    assert "no prompt-scoped" in result["reason"]
+
+
+@pytest.mark.asyncio
+async def test_pending_prompt_that_becomes_running_is_not_globally_interrupted():
+    client = FakeComfyClient([])
+    client.queue_pending = [[1, "owned", {}, {}, []]]
+    states = 0
+
+    async def moving_queue(*, checked=False):
+        nonlocal states
+        states += 1
+        if states == 1:
+            return {
+                "queue_pending": [[1, "owned", {}, {}, []]],
+                "queue_running": [],
+            }
+        return {
+            "queue_pending": [],
+            "queue_running": [[1, "owned", {}, {}, []]],
+        }
+
+    async def remove(prompt_ids, *, checked=False):
+        client.calls.append("comfy:remove")
+
+    monkeypatch_queue = moving_queue
+    client.queue = monkeypatch_queue
+    client.remove_from_queue = remove
+    worker = JobManager(None, None)  # type: ignore[arg-type]
+
+    result = await worker._cancel_owned_prompt(
+        client, "owned", timeout_s=0.01
+    )
+
+    assert result["pending_removed"] is True
+    assert result["confirmed"] is False
+    assert client.calls == ["comfy:remove"]
+    assert "moved to running" in result["reason"]
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type", "phase"),
+    [
+        ("cancelled", "cancelled", "cancelled"),
+        ("failed", "ComfyOutOfMemory", "failed"),
+        ("succeeded", None, "complete"),
+    ],
+)
+def test_terminal_snapshots_match_sse_contract(
+    temp_db_for_api,
+    status,
+    error_type,
+    phase,
+):
+    from app.jobs import snapshot
+
+    job = _job(temp_db_for_api, f"runtime-terminal-{status}")
+    temp_db_for_api.update_job(
+        job["id"],
+        status=status,
+        error_type=error_type,
+        metrics={"runtime": {"phase": phase, "completed": True}},
+        completed_at=temp_db_for_api.now_iso(),
+    )
+    payload = snapshot(temp_db_for_api.get_job(job["id"]))
+    expected = json.loads(
+        (
+            Path(__file__).parent
+            / "fixtures"
+            / "job_runtime_sse.json"
+        ).read_text(encoding="utf-8")
+    )["terminal"][status]
+
+    assert {
+        key: payload[key]
+        for key in ("status", "error_type", "runtime")
+    } == expected
+
+
+@pytest.mark.asyncio
+async def test_policy_revocation_after_remote_upload_prevents_submit(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+    from app import db
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(
+        monkeypatch,
+        main,
+        FakeBackend(client, local=False),
+        provider,
+    )
+    job = _job(
+        temp_db_for_api,
+        "runtime-policy-upload",
+        profile="sdxl_edit",
+    )
+    upload = db.create_upload({
+        "id": "runtime-public-input",
+        "original_name": "input.png",
+        "stored_name": "input.png",
+        "path": "/missing/input.png",
+        "mime": "image/png",
+        "size": 1,
+        "kind": "image",
+        "created_at": db.now_iso(),
+    })
+    db.update_job(job["id"], input_id=upload["id"], inputs=[upload["id"]])
+    job = db.get_job(job["id"])
+
+    async def upload_image(*args, **kwargs):
+        calls.append("comfy:upload")
+        profile = main.registry.profiles[job["profile"]]
+        monkeypatch.setitem(
+            main.registry.profiles,
+            job["profile"],
+            replace(profile, rating="nsfw", origin="overlay"),
+        )
+        db.set_setting("rated_overlay_consent", "1")
+        return "input.png"
+
+    monkeypatch.setattr(client, "upload_image", upload_image)
+
+    await worker._run(job)
+
+    saved = db.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert saved["error_type"] == "RatingPolicyError"
+    assert calls == ["comfy:upload"]
+
+
+@pytest.mark.asyncio
+async def test_policy_revocation_during_monitor_cancels_owned_prompt(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+    from app import db
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-policy-monitor")
+
+    async def monitor(*args, **kwargs):
+        profile = main.registry.profiles[job["profile"]]
+        monkeypatch.setitem(
+            main.registry.profiles,
+            job["profile"],
+            replace(profile, rating="nsfw", origin="overlay"),
+        )
+        db.set_setting("rated_overlay_consent", "1")
+        return {"outputs": {}}, {}
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    await worker._run(job)
+
+    saved = db.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert saved["error_type"] == "RatingPolicyError"
+    assert calls[-2:] == [
+        "comfy:remove",
+        "assistant:reload",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_policy_revocation_during_output_fetch_drops_saved_files(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+    from app import db
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-policy-output")
+
+    async def monitor(*args, **kwargs):
+        return {
+            "outputs": {
+                "save": {
+                    "images": [{"filename": "one.png", "type": "output"}]
+                }
+            }
+        }, {}
+
+    async def view(*args, **kwargs):
+        profile = main.registry.profiles[job["profile"]]
+        monkeypatch.setitem(
+            main.registry.profiles,
+            job["profile"],
+            replace(profile, rating="nsfw", origin="overlay"),
+        )
+        db.set_setting("rated_overlay_consent", "1")
+        return b"denied-output"
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(
+        worker,
+        "_save_outputs",
+        JobManager._save_outputs.__get__(worker, JobManager),
+    )
+    monkeypatch.setattr(client, "view", view)
+
+    await worker._run(job)
+
+    saved = db.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert saved["error_type"] == "RatingPolicyError"
+    assert saved["outputs"] == []
+    assert not (
+        Path(temp_db_for_api.config.OUTPUT_DIR) / job["id"] / "one.png"
+    ).exists()
+
+
+@pytest.mark.asyncio
+async def test_oom_failure_is_actionable_with_local_cpu_guidance(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(
+        calls,
+        submit_error="CUDA out of memory: allocation on device failed",
+    )
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-oom")
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert saved["error_type"] == "ComfyOutOfMemory"
+    assert "lower resolution/steps" in saved["error"]
+    assert "--cpu" in saved["error"]
+
+
+@pytest.mark.asyncio
+async def test_post_success_notification_failure_keeps_terminal_success(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-post-success")
+
+    async def fail_notification(*args, **kwargs):
+        raise RuntimeError("notification unavailable")
+
+    monkeypatch.setattr("app.jobs.notifiers.deliver", fail_notification)
+
+    await worker._run(job)
+
+    saved = temp_db_for_api.get_job(job["id"])
+    assert saved["status"] == "succeeded"
+    assert saved["outputs"] == ["output.png"]
+    assert saved["error_type"] is None
+    assert calls[-1] == "assistant:reload"
+
+
+@pytest.mark.asyncio
+async def test_unresolved_recovery_continues_without_explicit_retry(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-explicit-recovery")
+    monitoring = asyncio.Event()
+    finish_monitor = asyncio.Event()
+    available = False
+
+    async def monitor(*args, **kwargs):
+        monitoring.set()
+        await finish_monitor.wait()
+        return {"outputs": {}}, {}
+
+    async def queue(*, checked=False):
+        if not available:
+            raise RuntimeError("still unavailable")
+        return {"queue_running": [], "queue_pending": []}
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(client, "queue", queue)
+    run = asyncio.create_task(worker._run(job))
+    await monitoring.wait()
+    await worker.cancel(job["id"])
+    finish_monitor.set()
+    await run
+    saved = temp_db_for_api.get_job(job["id"])
+    while saved["metrics"]["prompt_cancellation"].get("attempts", 0) < 6:
+        await asyncio.sleep(0.05)
+        saved = temp_db_for_api.get_job(job["id"])
+    assert saved["metrics"]["prompt_cancellation"]["recovering"] is True
+    assert worker._local_job_owner == job["id"]
+
+    available = True
+    for _ in range(100):
+        if worker._local_job_owner is None:
+            break
+        await asyncio.sleep(0.01)
+
+    assert worker._local_job_owner is None
+    assert calls.count("assistant:reload") == 1
+
+
+@pytest.mark.asyncio
+async def test_recovery_slow_poll_wakes_waiter_after_fast_window(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-slow-recovery")
+    monitor_started = asyncio.Event()
+    finish_monitor = asyncio.Event()
+    queue_calls = 0
+    available = False
+
+    async def monitor(*args, **kwargs):
+        monitor_started.set()
+        await finish_monitor.wait()
+        return {"outputs": {}}, {}
+
+    async def queue(*, checked=False):
+        nonlocal queue_calls
+        queue_calls += 1
+        if not available:
+            raise RuntimeError("temporary outage")
+        return {"queue_running": [], "queue_pending": []}
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(client, "queue", queue)
+    run = asyncio.create_task(worker._run(job))
+    await monitor_started.wait()
+    acquired = asyncio.Event()
+    release_lease = asyncio.Event()
+
+    async def parked_chat():
+        async with worker.local_assistant_lease("already-parked"):
+            acquired.set()
+            await release_lease.wait()
+
+    waiting = asyncio.create_task(parked_chat())
+    await worker.cancel(job["id"])
+    finish_monitor.set()
+    await run
+
+    for _ in range(100):
+        saved = temp_db_for_api.get_job(job["id"])
+        if saved["metrics"]["prompt_cancellation"].get("attempts", 0) >= 7:
+            break
+        await asyncio.sleep(0.05)
+    assert waiting.done() is False
+    available = True
+    await asyncio.wait_for(acquired.wait(), timeout=2)
+
+    assert acquired.is_set()
+    assert calls.count("assistant:reload") == 1
+    assert worker._local_job_owner is None
+    release_lease.set()
+    await waiting
+
+
+@pytest.mark.asyncio
+async def test_manager_stop_awaits_and_stops_recovery_tasks(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-shutdown-recovery")
+    monitoring = asyncio.Event()
+    finish_monitor = asyncio.Event()
+
+    async def monitor(*args, **kwargs):
+        monitoring.set()
+        await finish_monitor.wait()
+        return {"outputs": {}}, {}
+
+    async def queue(*, checked=False):
+        raise RuntimeError("outage")
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(client, "queue", queue)
+    run = asyncio.create_task(worker._run(job))
+    await monitoring.wait()
+    await worker.cancel(job["id"])
+    finish_monitor.set()
+    await run
+    for _ in range(100):
+        if worker._runtime_recovery_tasks:
+            break
+        await asyncio.sleep(0)
+
+    tasks = list(worker._runtime_recovery_tasks.values())
+    await worker.stop()
+
+    assert tasks
+    assert all(task.done() for task in tasks)
+    assert worker._runtime_recovery_tasks == {}
+    assert calls.count("assistant:reload") == 0
+    assert worker._local_job_owner == job["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry_path", ["user", "policy"])
+async def test_unconfirmed_stop_reconciles_then_reloads_once(
+    temp_db_for_api,
+    monkeypatch,
+    entry_path,
+):
+    import app.main as main
+    from app import db
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(
+        temp_db_for_api,
+        f"runtime-reconcile-{entry_path}",
+    )
+    monitor_started = asyncio.Event()
+    finish_monitor = asyncio.Event()
+    queue_calls = 0
+
+    async def monitor(*args, **kwargs):
+        monitor_started.set()
+        if entry_path == "user":
+            await finish_monitor.wait()
+        else:
+            profile = main.registry.profiles[job["profile"]]
+            monkeypatch.setitem(
+                main.registry.profiles,
+                job["profile"],
+                replace(profile, rating="nsfw", origin="overlay"),
+            )
+            db.set_setting("rated_overlay_consent", "1")
+        return {"outputs": {}}, {}
+
+    async def transient_queue(*, checked=False):
+        nonlocal queue_calls
+        queue_calls += 1
+        if queue_calls == 1:
+            raise RuntimeError("transient queue outage")
+        return {"queue_running": [], "queue_pending": []}
+
+    monkeypatch.setattr(worker, "_monitor", monitor)
+    monkeypatch.setattr(client, "queue", transient_queue)
+    run = asyncio.create_task(worker._run(job))
+    await monitor_started.wait()
+    if entry_path == "user":
+        cancelled = await worker.cancel(job["id"])
+        assert cancelled["status"] == "cancelled"
+        finish_monitor.set()
+    await run
+
+    saved = db.get_job(job["id"])
+    assert saved["status"] in {"cancelled", "failed"}
+    assert saved["metrics"]["prompt_cancellation"]["confirmed"] is False
+    assert worker._local_job_owner == job["id"]
+
+    acquired = asyncio.Event()
+
+    async def next_chat():
+        async with worker.local_assistant_lease("next-chat"):
+            acquired.set()
+
+    waiting = asyncio.create_task(next_chat())
+    for _ in range(100):
+        if acquired.is_set():
+            break
+        await asyncio.sleep(0.01)
+    await waiting
+
+    final = db.get_job(job["id"])
+    assert final["metrics"]["prompt_cancellation"]["confirmed"] is True
+    assert final["metrics"]["prompt_cancellation"]["recovering"] is False
+    assert calls.count("assistant:reload") == 1
+    assert worker._local_job_owner is None
+
+
+@pytest.mark.asyncio
+async def test_local_job_waits_for_assistant_gpu_lease(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-waits-for-assistant")
+    await worker.acquire_local_assistant("chat-request")
+
+    run = asyncio.create_task(worker._run(job))
+    await asyncio.sleep(0.02)
+    assert calls == []
+
+    await worker.release_local_assistant("chat-request")
+    await run
+
+    assert calls[:2] == ["assistant:unload", "comfy:free"]
+    assert temp_db_for_api.get_job(job["id"])["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_local_gpu_lease_stays_owned_through_assistant_reload(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    job = _job(temp_db_for_api, "runtime-owned-through-reload")
+    reload_started = asyncio.Event()
+    finish_reload = asyncio.Event()
+
+    async def blocked_reload():
+        calls.append("assistant:reload")
+        reload_started.set()
+        await finish_reload.wait()
+
+    monkeypatch.setattr(provider, "reload", blocked_reload)
+    run = asyncio.create_task(worker._run(job))
+    await reload_started.wait()
+
+    assistant_acquired = asyncio.Event()
+
+    async def chat():
+        async with worker.local_assistant_lease("chat-after-job"):
+            assistant_acquired.set()
+
+    chat_task = asyncio.create_task(chat())
+    await asyncio.sleep(0.02)
+    assert assistant_acquired.is_set() is False
+
+    finish_reload.set()
+    await run
+    await chat_task
+    assert assistant_acquired.is_set()
+    assert calls[-1] == "assistant:reload"
+
+
+@pytest.mark.asyncio
+async def test_local_assistant_lease_acquire_and_release_are_idempotent(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    worker = JobManager(main.registry, FakeBackends(
+        FakeBackend(FakeComfyClient([]))
+    ))
+    await worker.acquire_local_assistant("same-owner")
+    await worker.acquire_local_assistant("same-owner")
+    await worker.release_local_assistant("same-owner")
+    await worker.release_local_assistant("missing")
+    async with worker.local_assistant_lease("next-owner"):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_cancelled_job_stops_waiting_for_assistant_lease(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+
+    calls: list[str] = []
+    worker = _manager(
+        monkeypatch,
+        main,
+        FakeBackend(FakeComfyClient(calls)),
+        FakeAssistantProvider(calls),
+    )
+    job = _job(temp_db_for_api, "runtime-cancel-wait")
+    await worker.acquire_local_assistant("active-chat")
+
+    run = asyncio.create_task(worker._run(job))
+    await asyncio.sleep(0.02)
+    cancelled = await worker.cancel(job["id"])
+    await run
+    assert cancelled["status"] == "cancelled"
+    assert temp_db_for_api.get_job(job["id"])["status"] == "cancelled"
+    assert "comfy:free" not in calls
+    assert "assistant:unload" not in calls
+    await worker.release_local_assistant("active-chat")
+
+
+@pytest.mark.asyncio
+async def test_policy_revocation_during_free_prevents_reference_copy(
+    temp_db_for_api,
+    monkeypatch,
+):
+    import app.main as main
+    from app import db
+
+    calls: list[str] = []
+    provider = FakeAssistantProvider(calls)
+    client = FakeComfyClient(calls)
+    worker = _manager(monkeypatch, main, FakeBackend(client), provider)
+    upload = db.create_upload({
+        "id": "runtime-revoked-input",
+        "original_name": "input.png",
+        "stored_name": "input.png",
+        "path": "/missing/input.png",
+        "mime": "image/png",
+        "size": 1,
+        "kind": "image",
+        "created_at": db.now_iso(),
+    })
+    rated = replace(
+        main.registry.profiles["sdxl_edit"],
+        id="runtime-rated-edit",
+        rating="nsfw",
+        origin="overlay",
+        enabled=True,
+        requires_models=[],
+    )
+    monkeypatch.setitem(main.registry.profiles, rated.id, rated)
+    db.set_setting("rated_overlay_consent", "1")
+    job = _job(
+        temp_db_for_api,
+        "runtime-policy-free",
+        profile=rated.id,
+    )
+    db.update_job(
+        job["id"],
+        input_id=upload["id"],
+        inputs=[upload["id"]],
+        policy_rating="nsfw",
+        policy_origin="overlay",
+    )
+    job = db.get_job(job["id"])
+    copies = []
+    monkeypatch.setattr(
+        "app.jobs.media.copy_to_comfy_input",
+        lambda *args: copies.append(args) or "copied.png",
+    )
+
+    async def revoking_free(*, cancelled=None):
+        calls.append("comfy:free")
+        db.set_setting("rated_overlay_consent", "0")
+        return ComfyFreeResult(
+            outcome="released",
+            accepted=True,
+            vram_free_before=0,
+            vram_free_after=256 * 1024 * 1024,
+            freed_bytes=256 * 1024 * 1024,
+        )
+
+    monkeypatch.setattr(client, "free_models", revoking_free)
+
+    await worker._run(job)
+
+    saved = db.get_job(job["id"])
+    assert saved["status"] == "failed"
+    assert saved["error_type"] == "RatingPolicyError"
+    assert copies == []
+    assert "comfy:submit" not in calls
+    assert calls[-1] == "assistant:reload"
+
+
+@pytest.mark.asyncio
+async def test_worker_claims_jobs_serially(monkeypatch):
+    worker = JobManager(None, None)  # type: ignore[arg-type]
+    jobs = iter([{"id": "one"}, {"id": "two"}])
+    active = 0
+    maximum = 0
+
+    async def run(job):
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        if job["id"] == "two":
+            worker._stop.set()
+
+    monkeypatch.setattr("app.jobs.db.claim_next_job", lambda: next(jobs))
+    monkeypatch.setattr(worker, "_run", run)
+
+    await worker._worker()
+
+    assert maximum == 1
+    assert active == 0
+
+
+def test_comfy_client_posts_model_unload():
+    seen = {"stats": 0}
+
+    def handler(request):
+        if request.url.path == "/system_stats":
+            seen["stats"] += 1
+            free = 0 if seen["stats"] == 1 else 200 * 1024 * 1024
+            return httpx.Response(200, json={"devices": [{"vram_free": free}]})
+        seen["path"] = request.url.path
+        seen["body"] = request.read()
+        return httpx.Response(200, json={"ok": True})
+
+    async def run():
+        client = ComfyClient(base_url="https://gpu.example")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://gpu.example",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await client.free_models()
+        finally:
+            await client.close()
+
+    result = asyncio.run(run())
+    assert seen["path"] == "/free"
+    assert b'"unload_models":true' in seen["body"]
+    assert b'"free_memory":true' in seen["body"]
+    assert seen["stats"] == 2
+    assert result.outcome == "released"
+    assert result.freed_bytes == 200 * 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    ("stats", "expected"),
+    [
+        ("unavailable", "unavailable"),
+        ("unchanged", "unchanged"),
+    ],
+)
+def test_comfy_client_reports_unverifiable_unload_truthfully(stats, expected):
+    def handler(request):
+        if request.url.path == "/system_stats":
+            if stats == "unavailable":
+                return httpx.Response(503, text="no telemetry")
+            return httpx.Response(200, json={"devices": [{"vram_free": 100}]})
+        return httpx.Response(200, json={"ok": True})
+
+    async def run():
+        client = ComfyClient(base_url="https://gpu.example")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://gpu.example",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await client.free_models(
+                deadline_s=0.1,
+                request_timeout_s=0.05,
+                poll_interval_s=0.01,
+            )
+        finally:
+            await client.close()
+
+    result = asyncio.run(run())
+    assert result.accepted is True
+    assert result.outcome == expected
+    assert result.warning
+
+
+def test_comfy_client_skips_unload_post_after_cancellation():
+    state = {"cancelled": False, "posted": False}
+
+    def handler(request):
+        if request.url.path == "/system_stats":
+            state["cancelled"] = True
+            return httpx.Response(200, json={"devices": [{"vram_free": 100}]})
+        state["posted"] = True
+        return httpx.Response(200, json={"ok": True})
+
+    async def run():
+        client = ComfyClient(base_url="https://gpu.example")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://gpu.example",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            return await client.free_models(cancelled=lambda: state["cancelled"])
+        finally:
+            await client.close()
+
+    result = asyncio.run(run())
+    assert result.accepted is False
+    assert result.outcome == "unavailable"
+    assert state["posted"] is False
+
+
+def test_comfy_client_preflight_has_a_short_total_deadline():
+    async def handler(request):
+        await asyncio.sleep(0.2)
+        payload = (
+            {"devices": [{"vram_free": 100}]}
+            if request.url.path == "/system_stats"
+            else {"ok": True}
+        )
+        return httpx.Response(
+            200,
+            json=payload,
+        )
+
+    async def run():
+        client = ComfyClient(base_url="https://gpu.example")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://gpu.example",
+            transport=httpx.MockTransport(handler),
+        )
+        started = asyncio.get_running_loop().time()
+        try:
+            with pytest.raises(ComfyError, match="timed out"):
+                await client.free_models(
+                    deadline_s=0.1,
+                    request_timeout_s=0.05,
+                    poll_interval_s=0.01,
+                )
+        finally:
+            elapsed = asyncio.get_running_loop().time() - started
+            await client.close()
+        return elapsed
+
+    assert asyncio.run(run()) < 0.15
+
+
+def test_comfy_client_surfaces_unload_failure():
+    def handler(request):
+        if request.url.path == "/system_stats":
+            return httpx.Response(200, json={"devices": []})
+        return httpx.Response(503, text="busy")
+
+    async def run():
+        client = ComfyClient(base_url="https://gpu.example")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(
+            base_url="https://gpu.example",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            with pytest.raises(ComfyError, match="unload request") as exc:
+                await client.free_models()
+            assert exc.value.status_code == 503
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["queue", "remove"])
+async def test_comfy_client_checked_cancel_rejects_http_failure(method):
+    from app.comfy import ComfyClient, ComfyError
+
+    def handler(request):
+        return httpx.Response(503, text="unavailable")
+
+    client = ComfyClient(base_url="https://gpu.example")
+    await client._client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://gpu.example",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        with pytest.raises(ComfyError, match="failed"):
+            if method == "queue":
+                await client.queue(checked=True)
+            else:
+                await client.remove_from_queue(["prompt"], checked=True)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_comfy_client_checked_cancel_accepts_valid_empty_queue():
+    from app.comfy import ComfyClient
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={"queue_running": [], "queue_pending": []},
+        )
+
+    client = ComfyClient(base_url="https://gpu.example")
+    await client._client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://gpu.example",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        assert await client.queue(checked=True) == {
+            "queue_running": [],
+            "queue_pending": [],
+        }
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_comfy_client_checked_cancel_rejects_malformed_queue():
+    from app.comfy import ComfyClient, ComfyError
+
+    def handler(request):
+        return httpx.Response(200, json={"queue_running": []})
+
+    client = ComfyClient(base_url="https://gpu.example")
+    await client._client.aclose()
+    client._client = httpx.AsyncClient(
+        base_url="https://gpu.example",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        with pytest.raises(ComfyError, match="malformed"):
+            await client.queue(checked=True)
+    finally:
+        await client.close()

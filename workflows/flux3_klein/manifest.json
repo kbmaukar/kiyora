@@ -1,0 +1,183 @@
+{
+  "id": "flux3_klein",
+  "name": "Flux 3 Klein",
+  "category": "Image",
+  "description": "FLUX 3 Klein · 16-step T2I, up to 4K",
+  "kind": "image",
+  "order": 20,
+  "enabled": true,
+  "requires_models": [
+    "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+    "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+    "vae/flux2-vae.safetensors"
+  ],
+  "notes": "16 steps, CFG 1, no negative needed. Enhance prompt replaces the official upsampler.",
+  "params": {
+    "prompt": {
+      "node": "30",
+      "input": "text"
+    },
+    "negative": {
+      "node": "35",
+      "input": "text"
+    },
+    "width": {
+      "node": "40",
+      "input": "width"
+    },
+    "height": {
+      "node": "40",
+      "input": "height"
+    },
+    "seed": {
+      "node": "50",
+      "input": "seed"
+    },
+    "steps": {
+      "node": "50",
+      "input": "steps"
+    },
+    "cfg": {
+      "node": "50",
+      "input": "cfg"
+    },
+    "filename_prefix": {
+      "node": "70",
+      "input": "filename_prefix"
+    }
+  },
+  "defaults": {
+    "steps": 16,
+    "cfg": 1.0
+  },
+  "fields": [
+    {
+      "key": "width",
+      "label": "Width",
+      "type": "int",
+      "default": 1024,
+      "min": 512,
+      "max": 1536,
+      "step": 64
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "type": "int",
+      "default": 1024,
+      "min": 512,
+      "max": 1536,
+      "step": 64
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "int",
+      "default": 16,
+      "min": 4,
+      "max": 24,
+      "advanced": true
+    },
+    {
+      "key": "cfg",
+      "label": "CFG",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 5.0,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    }
+  ],
+  "lora_base": {
+    "node": "10",
+    "model_out": 0
+  },
+  "presets": {
+    "quality": {
+      "label": "Quality",
+      "default": "standard",
+      "options": {
+        "draft": {
+          "label": "Draft \u00b7 768\u00b2 \u00b7 12 steps",
+          "size": 768,
+          "params": {
+            "steps": 12
+          }
+        },
+        "standard": {
+          "label": "Standard \u00b7 1024\u00b2 \u00b7 16 steps",
+          "size": 1024,
+          "params": {
+            "steps": 16
+          }
+        },
+        "high": {
+          "label": "High \u00b7 1216\u00b2 \u00b7 20 steps",
+          "size": 1216,
+          "params": {
+            "steps": 20
+          }
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    },
+    "aspect": {
+      "label": "Aspect",
+      "default": "2:3",
+      "options": {
+        "1:1": {
+          "label": "Square 1:1",
+          "ratio": [
+            1,
+            1
+          ]
+        },
+        "3:2": {
+          "label": "Landscape 3:2",
+          "ratio": [
+            3,
+            2
+          ]
+        },
+        "2:3": {
+          "label": "Portrait 2:3",
+          "ratio": [
+            2,
+            3
+          ]
+        },
+        "16:9": {
+          "label": "Wide 16:9",
+          "ratio": [
+            16,
+            9
+          ]
+        },
+        "9:16": {
+          "label": "Tall 9:16",
+          "ratio": [
+            9,
+            16
+          ]
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    }
+  }
+}

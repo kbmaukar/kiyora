@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app import config, recipes
+
+
+@pytest.fixture(autouse=True)
+def temp_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "RECIPES_FILE", tmp_path / "recipes.json")
+    return tmp_path
+
+
+def test_upsert_and_list():
+    entry = recipes.upsert({
+        "name": "Moody portrait",
+        "profile": "sdxl_fast",
+        "presets": {"quality": "high", "aspect": "2:3"},
+        "params": {"width": 900, "loras": [{"id": "x"}], "lora_mode": "manual"},
+        "loras": [{"id": "sdxl-realism", "weight": 0.85}],
+        "references": [
+            {"kind": "image", "name": "pose.png"},
+            {"kind": "image", "name": "lighting.png"},
+        ],
+        "lora_mode": "manual",
+        "negative": "blurry",
+    })
+    assert entry["id"]
+    assert entry["profile"] == "sdxl_fast"
+    # lora bookkeeping stays in `loras`, never duplicated into params
+    assert "loras" not in entry["params"]
+    assert entry["loras"] == [{"id": "sdxl-realism", "weight": 0.85}]
+    assert entry["references"] == [
+        {"kind": "image", "name": "pose.png"},
+        {"kind": "image", "name": "lighting.png"},
+    ]
+    assert len(recipes.load()) == 1
+
+
+def test_references_drop_malformed_entries_and_cap_length():
+    entry = recipes.upsert({
+        "name": "Many refs",
+        "profile": "flux3_edit",
+        "references": [{"kind": "image", "name": f"r{i}.png"} for i in range(15)]
+        + ["not-a-dict", {"name": "kept"}],
+    })
+    refs = entry["references"]
+    assert len(refs) == 16
+    assert refs[0] == {"kind": "image", "name": "r0.png"}
+    assert refs[-1] == {"kind": "image", "name": "kept"}
+
+
+def test_non_list_references_are_ignored():
+    entry = recipes.upsert({"name": "Bad refs", "profile": "flux3_edit", "references": 7})
+    assert entry["references"] == []
+
+
+def test_update_by_id():
+    first = recipes.upsert({"name": "A", "profile": "sdxl_fast"})
+    again = recipes.upsert({"id": first["id"], "name": "B", "profile": "flux3_klein"})
+    assert again["id"] == first["id"]
+    assert again["name"] == "B"
+    assert again["profile"] == "flux3_klein"
+    assert len(recipes.load()) == 1
+
+
+def test_delete():
+    entry = recipes.upsert({"name": "A", "profile": "sdxl_fast"})
+    assert recipes.delete(entry["id"]) is True
+    assert recipes.delete(entry["id"]) is False
+    assert recipes.load() == []
+
+
+def test_requires_profile():
+    with pytest.raises(ValueError):
+        recipes.upsert({"name": "no profile"})
+
+
+def test_from_job_captures_lora_selection():
+    job = {
+        "id": "abcdef123456",
+        "profile": "flux3_klein",
+        "negative": "text",
+        "params": {
+            "presets": {"quality": "standard"},
+            "loras": [{"id": "qwen-realism", "weight": 0.9}],
+            "lora_mode": "manual",
+            "width": 1024,
+        },
+    }
+    entry = recipes.from_job(job, "From job")
+    assert entry["presets"] == {"quality": "standard"}
+    assert entry["loras"] == [{"id": "qwen-realism", "weight": 0.9}]
+    assert entry["lora_mode"] == "manual"
+    assert entry["params"].get("width") == 1024
+    assert "presets" not in entry["params"]
+    assert entry["references"] == []
+
+
+def test_from_job_captures_ordered_references(temp_db):
+    first = temp_db.create_upload({
+        "id": "u1",
+        "original_name": "pose.png",
+        "stored_name": "u1_pose.png",
+        "path": "/tmp/u1_pose.png",
+        "mime": "image/png",
+        "size": 10,
+        "kind": "image",
+        "created_at": "2026-01-02T03:04:05+00:00",
+    })
+    second = temp_db.create_upload({
+        "id": "u2",
+        "original_name": "lighting.png",
+        "stored_name": "u2_lighting.png",
+        "path": "/tmp/u2_lighting.png",
+        "mime": "image/png",
+        "size": 10,
+        "kind": "image",
+        "created_at": "2026-01-02T03:04:06+00:00",
+    })
+    entry = recipes.from_job({
+        "id": "abcdef123456",
+        "profile": "flux3_edit",
+        "params": {},
+        "inputs": [second["id"], first["id"]],
+    }, "Two refs")
+    assert entry["references"] == [
+        {"kind": "image", "name": "lighting.png"},
+        {"kind": "image", "name": "pose.png"},
+    ]
+
+
+def test_from_job_updates_existing_recipe_and_keeps_labels():
+    existing = recipes.upsert({
+        "name": "Portrait",
+        "description": "Keep this description",
+        "prompt_suffix": "soft window light",
+        "profile": "sdxl_fast",
+        "presets": {"aspect": "1:1"},
+    })
+    entry = recipes.from_job({
+        "id": "abcdef123456",
+        "profile": "flux3_edit",
+        "params": {"presets": {"aspect": "2:3"}, "width": 832},
+        "negative": "blurry",
+    }, recipe_id=existing["id"])
+    assert entry["id"] == existing["id"]
+    assert entry["name"] == "Portrait"
+    assert entry["description"] == "Keep this description"
+    assert entry["prompt_suffix"] == "soft window light"
+    assert entry["profile"] == "flux3_edit"
+    assert entry["presets"] == {"aspect": "2:3"}
+    assert entry["params"]["width"] == 832
+    assert len(recipes.load()) == 1
+
+
+@pytest.mark.parametrize("sample", ["logo-recipe.json", "anatomy-recipe.json"])
+def test_sample_recipes_match_the_post_schema(sample):
+    payload = json.loads((config.BASE_DIR / "samples" / sample).read_text(encoding="utf-8"))
+    entry = recipes.upsert(payload)
+    assert entry["id"]
+    assert entry["name"] == payload["name"]
+    assert entry["profile"] == payload["profile"]
+    assert entry["presets"] == payload.get("presets", {})
+    assert entry["loras"] == payload.get("loras", [])

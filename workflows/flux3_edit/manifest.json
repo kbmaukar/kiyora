@@ -1,0 +1,85 @@
+{
+  "id": "flux3_edit",
+  "name": "Flux 3 Klein (Ref)",
+  "category": "Edit",
+  "description": "FLUX 3 Klein reference edit · up to 2 images",
+  "kind": "image",
+  "order": 26,
+  "enabled": true,
+  "requires_models": [
+    "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+    "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+    "vae/flux2-vae.safetensors"
+  ],
+  "notes": "References drive composition. 16 steps, CFG 1; free memory before a large batch.",
+  "inputs": {
+    "kind": "image",
+    "required": true,
+    "max": 2,
+    "node": "45",
+    "pattern": "images.image{n}",
+    "offset": 0,
+    "node_id_base": 900,
+    "load_image": { "class_type": "LoadImage", "inputs": { "upload": "image" } }
+  },
+  "params": {
+    "prompt": {
+      "node": "30",
+      "input": "text"
+    },
+    "seed": {
+      "node": "50",
+      "input": "seed"
+    },
+    "steps": {
+      "node": "50",
+      "input": "steps"
+    },
+    "cfg": {
+      "node": "50",
+      "input": "cfg"
+    },
+    "filename_prefix": {
+      "node": "70",
+      "input": "filename_prefix"
+    }
+  },
+  "defaults": {
+    "steps": 16,
+    "cfg": 1.0
+  },
+  "fields": [
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "int",
+      "default": 16,
+      "min": 4,
+      "max": 24,
+      "advanced": true
+    },
+    {
+      "key": "cfg",
+      "label": "CFG",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 5.0,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    }
+  ],
+  "lora_base": {
+    "node": "10",
+    "model_out": 0
+  }
+}

@@ -1,0 +1,580 @@
+{
+  "version": 1,
+  "loras": [
+    {
+      "id": "3d-render",
+      "repo": "goofyai/3d_render_style_xl",
+      "file": "3d-render.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [],
+      "tags": [
+        "3d",
+        "render"
+      ],
+      "weight_default": 0.8,
+      "weight_range": [
+        0.3,
+        1.1
+      ],
+      "needs_clip": false,
+      "licence": "apache-2.0",
+      "revision": "",
+      "sha256": "393de3e04d956b13ac1a41c3a932e196330ad03d7a70abc2a174d911376ec397",
+      "append_triggers": false,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": ""
+    },
+    {
+      "id": "anatomy-slider",
+      "repo": "ntc-ai/SDXL-LoRA-slider.dynamic-anatomy",
+      "file": "anatomy-slider.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "detail",
+      "triggers": [
+        "dynamic anatomy"
+      ],
+      "tags": [
+        "anatomy",
+        "body",
+        "detail"
+      ],
+      "weight_default": 1.5,
+      "weight_range": [
+        0.0,
+        3.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "0eb3787e0172046869256b6836bf5efb099f512f",
+      "sha256": "b7a3763493ccbb74fd297f7f154a7532069a580ec9e6191c34f2269073f6f12a",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": ""
+    },
+    {
+      "id": "anime-style",
+      "repo": "ntc-ai/SDXL-LoRA-slider.anime",
+      "file": "anime-style.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "anime"
+      ],
+      "tags": [
+        "anime",
+        "illustration"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "996f4ac936d328c0db1c8c43abe6e1b1ae92c61416fd5df5d6d3787c3e5ccf7b",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "cinematic-lighting",
+      "repo": "ntc-ai/SDXL-LoRA-slider.cinematic-lighting",
+      "file": "cinematic-lighting.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "cinematic lighting"
+      ],
+      "tags": [
+        "cinematic",
+        "lighting"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "529daf6ffd2d73bf54a1a923cac66b6c2a3e4e80998d05498d48208266bfda6c",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "comic-portrait",
+      "repo": "ntc-ai/SDXL-LoRA-slider.comic-portrait",
+      "file": "comic-portrait.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "comic portrait"
+      ],
+      "tags": [
+        "comic",
+        "illustration"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "a149a9e73df1ee9ee976f19f2f241ce4529a0f18746ec47852243722a657d4c8",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "detail-slider",
+      "repo": "ntc-ai/SDXL-LoRA-slider.extremely-detailed",
+      "file": "detail-slider.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "detail",
+      "triggers": [
+        "extremely detailed"
+      ],
+      "tags": [
+        "detail",
+        "texture"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "d3c8e5e8a6f9581d90cc4993d6afd59f3e42dffc",
+      "sha256": "ef4a6eac1515ed363914f5fe1ef06b776c8c12b139425eb0cbd79d771e99c561",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": ""
+    },
+    {
+      "id": "fantasy-style",
+      "repo": "ntc-ai/SDXL-LoRA-slider.fantasy",
+      "file": "fantasy-style.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "fantasy"
+      ],
+      "tags": [
+        "fantasy"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "fe18ba6fb8c53ffc169171bb89059ab8cf5c94f374f378d0c649b8e7702fdb70",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "ghibli-style",
+      "repo": "ntc-ai/SDXL-LoRA-slider.Studio-Ghibli-style",
+      "file": "ghibli-style.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "Studio Ghibli style"
+      ],
+      "tags": [
+        "anime",
+        "illustration",
+        "ghibli"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "728c44e79ce4acc2feb5e14002332b12eb1c5005923a55c1b5b9c24db1031fbd",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "heavy-inking",
+      "repo": "ntc-ai/SDXL-LoRA-slider.heavy-inking",
+      "file": "heavy-inking.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "heavy inking"
+      ],
+      "tags": [
+        "ink",
+        "comic"
+      ],
+      "weight_default": 0.9,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "a300cc4901fbf7a112d265a7d9e551132b752fc78c9af46ee464c985ebb831dc",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "logo-redmond",
+      "repo": "artificialguybr/LogoRedmond-LogoLoraForSDXL-V2",
+      "file": "logo-redmond.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "LogoRedmAF",
+        "Icons"
+      ],
+      "tags": [
+        "logo",
+        "vector",
+        "typography"
+      ],
+      "weight_default": 0.8,
+      "weight_range": [
+        0.4,
+        1.0
+      ],
+      "needs_clip": false,
+      "licence": "creativeml-openrail-m",
+      "revision": "",
+      "sha256": "55f7f408831c34f84857b1a728d1dd70b76083d80e7279e22097ca5ac4430e13",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "LogoRedmond V2; trigger 'LogoRedmAF, Icons' is appended automatically."
+    },
+    {
+      "id": "oil-painting",
+      "repo": "ntc-ai/SDXL-LoRA-slider.oil-painting",
+      "file": "oil-painting.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "oil painting"
+      ],
+      "tags": [
+        "painting",
+        "classical"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "76939f71a95487755ef3eca62f82e7156bca8b682fc054d978d56d8f47bf4368",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "pixar-style",
+      "repo": "ntc-ai/SDXL-LoRA-slider.pixar-style",
+      "file": "pixar-style.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "pixar style"
+      ],
+      "tags": [
+        "3d",
+        "animation"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "52069425bffb7428c3610130ac59c23e3e6a192e37226f2ff4cf229118845e97",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "pixel-art-xl",
+      "repo": "nerijs/pixel-art-xl",
+      "file": "pixel-art-xl.safetensors",
+      "profiles": [
+        "sdxl_fast",
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "pixel art"
+      ],
+      "tags": [
+        "pixel-art",
+        "retro",
+        "illustration"
+      ],
+      "weight_default": 0.8,
+      "weight_range": [
+        0.3,
+        1.1
+      ],
+      "needs_clip": false,
+      "licence": "creativeml-openrail-m",
+      "revision": "8bf4a4d9ea283e00a51fafda8e0539f8248ea037",
+      "sha256": "4234637cb80c998f41e348e6a6cb6bc20d8d038b2b0f256b6129b3b5e353eef7",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": ""
+    },
+    {
+      "id": "product-photo",
+      "repo": "ntc-ai/SDXL-LoRA-slider.Product-Photo",
+      "file": "product-photo.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "product photo"
+      ],
+      "tags": [
+        "product",
+        "studio",
+        "commercial"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "3243321e78e14551376069b7a712518c7e8a302f9b721caf3ec9e4e7ab9e801f",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "raw-photo",
+      "repo": "ntc-ai/SDXL-LoRA-slider.raw",
+      "file": "raw-photo.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "raw"
+      ],
+      "tags": [
+        "photoreal",
+        "photo",
+        "raw"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "77a89c5b6a0ac5c07a89a512d549b40e86baf613bd2a9c905e4a3684c57527b0",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "sdxl-lightning-4step",
+      "repo": "ByteDance/SDXL-Lightning",
+      "file": "sdxl_lightning_4step_lora.safetensors",
+      "profiles": [
+        "sdxl_fast"
+      ],
+      "kind": "speed",
+      "triggers": [],
+      "tags": [
+        "fast",
+        "distilled"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.6,
+        1.0
+      ],
+      "needs_clip": true,
+      "licence": "openrail++",
+      "revision": "",
+      "sha256": "",
+      "append_triggers": false,
+      "format": "comfy",
+      "builtin": true,
+      "enabled": true,
+      "notes": "Wired into the sdxl_fast workflow; steps must stay at 4."
+    },
+    {
+      "id": "sdxl-realism",
+      "repo": "Muapi/realism-lora-by-stable-yogi-sdxl",
+      "file": "sdxl-realism.safetensors",
+      "profiles": [
+        "sdxl_fast",
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "realistic photo"
+      ],
+      "tags": [
+        "realism",
+        "photoreal",
+        "portrait",
+        "skin"
+      ],
+      "weight_default": 0.8,
+      "weight_range": [
+        0.3,
+        1.1
+      ],
+      "needs_clip": false,
+      "licence": "openrail++",
+      "revision": "e3e51c58186d1849bbbbc8f14259836e65591f03",
+      "sha256": "cb9cf8ba21dd4839b2e64dabbaf1504a4bf90001ec1ee678bc0ab93c2f9ddf46",
+      "append_triggers": false,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": ""
+    },
+    {
+      "id": "studio-lighting",
+      "repo": "ntc-ai/SDXL-LoRA-slider.studio-lighting",
+      "file": "studio-lighting.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [
+        "studio lighting"
+      ],
+      "tags": [
+        "studio",
+        "lighting",
+        "portrait"
+      ],
+      "weight_default": 1.0,
+      "weight_range": [
+        0.0,
+        2.0
+      ],
+      "needs_clip": false,
+      "licence": "mit",
+      "revision": "",
+      "sha256": "570308fdf96ea596e7a12947bd512514a0867fce894edbe9ab013ec8e0f1c62e",
+      "append_triggers": true,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": "NTC slider; positive weight increases the effect."
+    },
+    {
+      "id": "watercolor",
+      "repo": "ostris/watercolor_style_lora_sdxl",
+      "file": "watercolor.safetensors",
+      "profiles": [
+        "sdxl_photo"
+      ],
+      "kind": "style",
+      "triggers": [],
+      "tags": [
+        "watercolor",
+        "painting"
+      ],
+      "weight_default": 0.8,
+      "weight_range": [
+        0.3,
+        1.1
+      ],
+      "needs_clip": false,
+      "licence": "apache-2.0",
+      "revision": "",
+      "sha256": "d375ae7e68e1377305c168b0550a0fda33925421f570f87870fb19278786e9ac",
+      "append_triggers": false,
+      "format": "kohya",
+      "builtin": false,
+      "enabled": true,
+      "notes": ""
+    }
+  ]
+}

@@ -1,0 +1,233 @@
+{
+  "id": "wan_i2v",
+  "name": "Wan 2.2 (I2V)",
+  "category": "Video",
+  "description": "Wan 2.2 TI2V-5B · image-to-video · 480p–720p",
+  "kind": "video",
+  "order": 31,
+  "enabled": true,
+  "requires_models": [
+    "diffusion_models/Wan2.2-TI2V-5B-Q8_0.gguf",
+    "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+    "vae/wan2.2_vae.safetensors"
+  ],
+  "input": {
+    "node": "190",
+    "input": "image",
+    "kind": "image"
+  },
+  "lora_base": {
+    "node": "37",
+    "model_out": 0
+  },
+  "presets": {
+    "quality": {
+      "label": "Quality",
+      "default": "draft",
+      "options": {
+        "draft": {
+          "label": "Draft \u00b7 480p \u00b7 1 s \u00b7 8 steps",
+          "size": 640,
+          "params": {
+            "steps": 8,
+            "length": 25
+          }
+        },
+        "standard": {
+          "label": "Standard \u00b7 720p \u00b7 2 s \u00b7 12 steps",
+          "size": 960,
+          "params": {
+            "steps": 12,
+            "length": 49
+          }
+        },
+        "final": {
+          "label": "Final \u00b7 720p \u00b7 5 s \u00b7 20 steps",
+          "size": 960,
+          "params": {
+            "steps": 20,
+            "length": 121
+          }
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    },
+    "aspect": {
+      "label": "Aspect",
+      "default": "16:9",
+      "options": {
+        "16:9": {
+          "label": "Landscape 16:9",
+          "ratio": [
+            16,
+            9
+          ]
+        },
+        "9:16": {
+          "label": "Portrait 9:16",
+          "ratio": [
+            9,
+            16
+          ]
+        },
+        "4:3": {
+          "label": "Landscape 4:3",
+          "ratio": [
+            4,
+            3
+          ]
+        },
+        "3:4": {
+          "label": "Portrait 3:4",
+          "ratio": [
+            3,
+            4
+          ]
+        },
+        "1:1": {
+          "label": "Square 1:1",
+          "ratio": [
+            1,
+            1
+          ]
+        },
+        "custom": {
+          "label": "Custom",
+          "free": true
+        }
+      }
+    },
+    "creativity": {
+      "label": "Creativity",
+      "default": "balanced",
+      "options": {
+        "faithful": {
+          "label": "Faithful",
+          "params": {
+            "cfg": 3.5
+          }
+        },
+        "balanced": {
+          "label": "Balanced",
+          "params": {
+            "cfg": 5.0
+          }
+        },
+        "adventurous": {
+          "label": "Adventurous",
+          "params": {
+            "cfg": 7.0
+          }
+        }
+      }
+    },
+    "grid": {
+      "step": 16,
+      "min": 256,
+      "max": 1280
+    }
+  },
+  "params": {
+    "prompt": {
+      "node": "6",
+      "input": "text"
+    },
+    "negative": {
+      "node": "7",
+      "input": "text"
+    },
+    "width": {
+      "node": "55",
+      "input": "width"
+    },
+    "height": {
+      "node": "55",
+      "input": "height"
+    },
+    "length": {
+      "node": "55",
+      "input": "length"
+    },
+    "seed": {
+      "node": "3",
+      "input": "seed"
+    },
+    "steps": {
+      "node": "3",
+      "input": "steps"
+    },
+    "cfg": {
+      "node": "3",
+      "input": "cfg"
+    },
+    "filename_prefix": {
+      "node": "58",
+      "input": "filename_prefix"
+    }
+  },
+  "defaults": {
+    "steps": 8,
+    "cfg": 5.0
+  },
+  "fields": [
+    {
+      "key": "width",
+      "label": "Width",
+      "type": "int",
+      "default": 848,
+      "min": 256,
+      "max": 1280,
+      "step": 16
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "type": "int",
+      "default": 480,
+      "min": 256,
+      "max": 1280,
+      "step": 16
+    },
+    {
+      "key": "length",
+      "label": "Frames",
+      "type": "int",
+      "default": 25,
+      "min": 25,
+      "max": 161,
+      "step": 4,
+      "advanced": true
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "int",
+      "default": 8,
+      "min": 1,
+      "max": 30,
+      "advanced": true
+    },
+    {
+      "key": "cfg",
+      "label": "CFG",
+      "type": "float",
+      "default": 5.0,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "advanced": true
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "int",
+      "default": -1,
+      "min": -1,
+      "max": 9223372036854775807,
+      "advanced": true
+    }
+  ]
+}

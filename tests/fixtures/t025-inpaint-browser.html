@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>T025 inpaint canvas fixture</title>
+  <link rel="stylesheet" href="../../static/app.css">
+  <link rel="stylesheet" href="../../static/editor-inpaint.css">
+  <script src="../../static/editor-inpaint.js"></script>
+  <style>
+    body { padding: 22px; }
+    .fixture-frame { max-width: 1040px; margin: 0 auto; }
+  </style>
+</head>
+<body>
+  <main class="fixture-frame">
+    <section class="kiyora-inpaint" aria-labelledby="fixture-title">
+      <div class="kiyora-inpaint-head">
+        <div>
+          <h1 id="fixture-title">Offline inpaint canvas fixture</h1>
+          <p class="tiny muted">
+            Synthetic upright 640 × 480 source. No upload, job, network or app entry point.
+          </p>
+        </div>
+        <button class="ghost small" id="fixture-cancel" type="button">Cancel</button>
+      </div>
+      <div class="kiyora-inpaint-stage">
+        <canvas class="kiyora-inpaint-canvas kiyora-inpaint-source"
+                id="fixture-source" width="640" height="480"
+                aria-label="Synthetic upright source image"></canvas>
+        <canvas class="kiyora-inpaint-canvas kiyora-inpaint-mask"
+                id="fixture-mask" width="640" height="480"></canvas>
+        <span class="kiyora-inpaint-cursor" id="fixture-cursor"
+              aria-hidden="true"></span>
+      </div>
+      <div class="kiyora-inpaint-legend" aria-label="Mask polarity">
+        <span class="edit">White edits</span>
+        <span class="preserve">Black preserves</span>
+      </div>
+      <div class="kiyora-inpaint-controls">
+        <label class="field">
+          <span>Brush size</span>
+          <input id="fixture-brush" type="range" min="2" max="160" value="40">
+        </label>
+        <label class="field">
+          <span>Edit weight</span>
+          <input id="fixture-strength" type="range" min="1" max="255" value="255">
+        </label>
+        <button class="ghost" id="fixture-clear" type="button">Clear mask</button>
+        <button class="ghost" id="fixture-reset" type="button">Reset</button>
+        <button class="primary" id="fixture-payload" type="button">Build fixture payload</button>
+        <button class="ghost" id="fixture-theme" type="button">Switch theme</button>
+      </div>
+      <p class="kiyora-inpaint-status" id="fixture-status" role="status" aria-live="polite"></p>
+      <pre id="fixture-payload-output" hidden></pre>
+    </section>
+  </main>
+  <script>
+    const source = document.querySelector("#fixture-source");
+    const mask = document.querySelector("#fixture-mask");
+    const sourceContext = source.getContext("2d");
+    const gradient = sourceContext.createLinearGradient(0, 0, 640, 480);
+    gradient.addColorStop(0, "#173f5f");
+    gradient.addColorStop(0.5, "#206a5d");
+    gradient.addColorStop(1, "#f6d55c");
+    sourceContext.fillStyle = gradient;
+    sourceContext.fillRect(0, 0, 640, 480);
+    sourceContext.fillStyle = "#e7eef7";
+    sourceContext.fillRect(80, 80, 160, 96);
+    const sourceRevision = sourceContext.getImageData(0, 0, 640, 480).data.slice();
+    const status = document.querySelector("#fixture-status");
+    const brush = document.querySelector("#fixture-brush");
+    const strength = document.querySelector("#fixture-strength");
+    const payloadOutput = document.querySelector("#fixture-payload-output");
+    const cursor = document.querySelector("#fixture-cursor");
+    const clearStaleOutput = () => {
+      payloadOutput.hidden = true;
+      payloadOutput.textContent = "";
+      status.classList.remove("kiyora-inpaint-error");
+    };
+    const editor = new KiyoraInpaint.InpaintCanvas({
+      sourceCanvas: source,
+      maskCanvas: mask,
+      width: 640,
+      height: 480,
+      onChange(snapshot) {
+        brush.value = String(snapshot.brushSize);
+        strength.value = String(snapshot.strength);
+        cursor.style.left = `${snapshot.cursor.x / 640 * 100}%`;
+        cursor.style.top = `${snapshot.cursor.y / 480 * 100}%`;
+        cursor.style.width = `${snapshot.brushSize / 640 * 100}%`;
+        cursor.style.height = `${snapshot.brushSize / 480 * 100}%`;
+        status.textContent = snapshot.empty
+          ? `Mask empty · cursor ${snapshot.cursor.x}, ${snapshot.cursor.y} · brush ${snapshot.brushSize}px.`
+          : `Mask ready · cursor ${snapshot.cursor.x}, ${snapshot.cursor.y} · ` +
+            `${snapshot.brushSize}px · weight ${snapshot.strength}`;
+      },
+      onCancel() {
+        clearStaleOutput();
+        status.textContent = "Cancelled locally. The source remains unchanged.";
+      },
+    });
+    brush.addEventListener("input", (event) => {
+      editor.setBrushSize(event.target.value);
+      editor.announceState();
+    });
+    strength.addEventListener("input", (event) => {
+      editor.setStrength(event.target.value);
+      editor.announceState();
+    });
+    document.querySelector("#fixture-clear").addEventListener("click", () => {
+      clearStaleOutput();
+      editor.clearMask();
+    });
+    document.querySelector("#fixture-reset").addEventListener("click", () => {
+      clearStaleOutput();
+      editor.reset();
+    });
+    document.querySelector("#fixture-cancel").addEventListener("click", () => editor.cancel());
+    document.querySelector("#fixture-payload").addEventListener("click", () => {
+      const state = editor.snapshot();
+      if (state.empty) {
+        status.textContent = "Mask must contain at least one non-black edit pixel.";
+        status.classList.add("kiyora-inpaint-error");
+        payloadOutput.hidden = true;
+        payloadOutput.textContent = "";
+        return;
+      }
+      status.classList.remove("kiyora-inpaint-error");
+      const result = KiyoraInpaint.buildPayload({
+        prompt: "replace the selected sky with a clear blue sky",
+        sourceUploadId: "source-upload",
+        maskUploadId: "mask-upload",
+        width: 640,
+        height: 480,
+      });
+      payloadOutput.hidden = false;
+      payloadOutput.textContent =
+        JSON.stringify(result.value, null, 2);
+    });
+    document.querySelector("#fixture-theme").addEventListener("click", () => {
+      const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = theme;
+      document.querySelector('meta[name="color-scheme"]').content = theme;
+    });
+    window.fixtureSourceUnchanged = () => {
+      const current = sourceContext.getImageData(0, 0, 640, 480).data;
+      if (current.length !== sourceRevision.length) return false;
+      for (let index = 0; index < current.length; index += 1) {
+        if (current[index] !== sourceRevision[index]) return false;
+      }
+      return true;
+    };
+    window.fixtureEditor = editor;
+    editor.announceState();
+  </script>
+</body>
+</html>

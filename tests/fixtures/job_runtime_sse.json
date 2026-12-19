@@ -1,0 +1,49 @@
+{
+  "schema": "kiyora-job-runtime-v1",
+  "sampling_with_preview": {
+    "status": "running",
+    "progress_value": 4,
+    "progress_max": 8,
+    "progress_pct": 50.0,
+    "stage": null,
+    "runtime": {
+      "phase": "preview",
+      "node": "12",
+      "completed_steps": 4,
+      "total_steps": 8,
+      "preview_path": "runtime-sse/kiyora-preview-00000000000000000000000000000000.png",
+      "preview_kind": "image"
+    },
+    "preview": {
+      "path": "runtime-sse/kiyora-preview-00000000000000000000000000000000.png",
+      "url": "/media/outputs/runtime-sse/kiyora-preview-00000000000000000000000000000000.png",
+      "kind": "image"
+    }
+  },
+  "terminal": {
+    "cancelled": {
+      "status": "cancelled",
+      "error_type": "cancelled",
+      "runtime": {
+        "phase": "cancelled",
+        "completed": true
+      }
+    },
+    "failed": {
+      "status": "failed",
+      "error_type": "ComfyOutOfMemory",
+      "runtime": {
+        "phase": "failed",
+        "completed": true
+      }
+    },
+    "succeeded": {
+      "status": "succeeded",
+      "error_type": null,
+      "runtime": {
+        "phase": "complete",
+        "completed": true
+      }
+    }
+  }
+}

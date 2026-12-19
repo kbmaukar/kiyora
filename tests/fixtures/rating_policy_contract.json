@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "ratings": ["public", "sfw", "nsfw"],
+  "origins": ["core", "environment", "overlay"],
+  "cases": [
+    {
+      "rating": "public",
+      "origin": "core",
+      "opt_in": false,
+      "setup": false,
+      "allowed": true
+    },
+    {
+      "rating": "sfw",
+      "origin": "environment",
+      "opt_in": false,
+      "setup": true,
+      "allowed": true
+    },
+    {
+      "rating": "nsfw",
+      "origin": "core",
+      "opt_in": true,
+      "setup": false,
+      "allowed": false
+    },
+    {
+      "rating": "nsfw",
+      "origin": "environment",
+      "opt_in": true,
+      "setup": false,
+      "allowed": false
+    },
+    {
+      "rating": "nsfw",
+      "origin": "overlay",
+      "opt_in": false,
+      "setup": false,
+      "allowed": false
+    },
+    {
+      "rating": "nsfw",
+      "origin": "overlay",
+      "opt_in": true,
+      "setup": false,
+      "allowed": true
+    },
+    {
+      "rating": "nsfw",
+      "origin": "overlay",
+      "opt_in": true,
+      "setup": true,
+      "allowed": false
+    }
+  ]
+}

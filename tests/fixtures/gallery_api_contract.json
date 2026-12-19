@@ -1,0 +1,226 @@
+{
+  "contract": "kiyora-gallery-v1",
+  "scope": {
+    "query": "mode",
+    "default": "local",
+    "values": ["local", "paid", "all"],
+    "invalid_status": 400,
+    "foreign_status": 404,
+    "policy_hidden_status": 404
+  },
+  "job": {
+    "metadata": {
+      "gallery_folder": "string|null",
+      "gallery_tags": ["string"],
+      "gallery_trashed_at": "ISO-8601 string|null"
+    },
+    "legacy_defaults": {
+      "gallery_folder": null,
+      "gallery_tags": [],
+      "gallery_trashed_at": null
+    }
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/gallery",
+      "query": ["mode", "trashed", "folder", "tag", "limit", "offset"],
+      "success": 200
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/gallery/{job_id}",
+      "body": {
+        "gallery_folder": "Folder name or null",
+        "gallery_tags": ["tag"]
+      },
+      "success": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/gallery/{job_id}/trash",
+      "success": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/gallery/{job_id}/restore",
+      "success": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/gallery/bulk",
+      "body": {
+        "action": "organize|trash|restore",
+        "ids": ["job-id"],
+        "gallery_folder": "optional for organize",
+        "gallery_tags": ["optional for organize"]
+      },
+      "success": 200,
+      "partial_success": 207
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/{job_id}/use-as-input",
+      "query": ["mode"],
+      "success": 200,
+      "returns": "normal upload reference"
+    }
+  ],
+  "validation": {
+    "folder_max_length": 80,
+    "folder_unfiled_query": "",
+    "folder_omitted_query": "no filter",
+    "tag_max_length": 32,
+    "tag_max_count": 24,
+    "tag_unique_case_insensitive": true,
+    "control_characters": "rejected",
+    "organize_fields_required": true,
+    "bulk_ids_unique": true,
+    "bulk_ids_max_count": 200
+  },
+  "reference_eligibility": {
+    "requires": [
+      "job is allowed by the active content policy",
+      "job belongs to the requested mode",
+      "first registered output is a file below the configured output root",
+      "first registered output is an image or video"
+    ],
+    "success": {
+      "method": "POST",
+      "url": "/api/jobs/{job_id}/use-as-input?mode={mode}",
+      "kind": "image|video"
+    }
+  },
+  "responses": {
+    "list": {
+      "contract": "kiyora-gallery-v1",
+      "mode": "local",
+      "trashed": false,
+      "items": [
+        {
+          "runtime_contract": "kiyora-job-runtime-v1",
+          "id": "fixture-card",
+          "profile": "sdxl_fast",
+          "title": "Fixture Card",
+          "backend": "local",
+          "mode": "local",
+          "prompt": "portrait in soft light",
+          "negative": "",
+          "params": {},
+          "loras": [],
+          "lora_mode": "off",
+          "input_id": null,
+          "inputs": [],
+          "parent_id": null,
+          "rerun_streak": 0,
+          "session": null,
+          "recipe_id": null,
+          "recipe_name": null,
+          "status": "succeeded",
+          "progress_value": 0,
+          "progress_max": 0,
+          "progress_pct": null,
+          "queue_position": 0,
+          "outputs": [
+            {
+              "path": "fixture-card/out.png",
+              "url": "/media/outputs/fixture-card/out.png",
+              "download_url": "/media/outputs/fixture-card/out.png?download=1",
+              "name": "out.png",
+              "label": "<download-name>",
+              "kind": "image"
+            }
+          ],
+          "error": null,
+          "error_type": null,
+          "metrics": {},
+          "runtime": {},
+          "cancellation": {
+            "state": null,
+            "confirmed": false,
+            "recovering": false,
+            "attempts": 0,
+            "reason": null,
+            "can_retry": false
+          },
+          "preview": null,
+          "created_at": "2026-01-01T00:00:00.000+00:00",
+          "started_at": null,
+          "completed_at": null,
+          "elapsed_ms": null,
+          "post_sampling_ms": null,
+          "stage": null,
+          "eta_s": null,
+          "eta_source": null,
+          "notify_discord": false,
+          "notify_telegram": false,
+          "source": "ui",
+          "paid": null,
+          "gallery_folder": "Ideas",
+          "gallery_tags": [
+            "portrait",
+            "hero"
+          ],
+          "gallery_trashed_at": null,
+          "reference": {
+            "eligible": true,
+            "kind": "image",
+            "method": "POST",
+            "url": "/api/jobs/fixture-card/use-as-input?mode=local"
+          }
+        }
+      ],
+      "total": 1,
+      "limit": 1,
+      "offset": 0,
+      "folders": [
+        {
+          "name": "Ideas",
+          "query": "Ideas",
+          "count": 1
+        }
+      ],
+      "tags": [
+        {
+          "name": "hero",
+          "count": 1
+        },
+        {
+          "name": "portrait",
+          "count": 1
+        }
+      ]
+    },
+    "single": {
+      "contract": "kiyora-gallery-v1",
+      "mode": "local",
+      "changed": true,
+      "item": {
+        "id": "job-id",
+        "gallery_folder": "Ideas",
+        "gallery_tags": ["portrait"],
+        "gallery_trashed_at": null
+      }
+    },
+    "bulk": {
+      "contract": "kiyora-gallery-v1",
+      "action": "trash",
+      "mode": "local",
+      "requested": 3,
+      "updated": ["local-job"],
+      "unchanged": [],
+      "failed": [
+        {
+          "id": "missing-job",
+          "code": "NOT_FOUND",
+          "detail": "Gallery item not found"
+        },
+        {
+          "id": "paid-job",
+          "code": "NOT_FOUND",
+          "detail": "Gallery item not found"
+        }
+      ]
+    }
+  }
+}

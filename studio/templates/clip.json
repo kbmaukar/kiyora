@@ -1,0 +1,19 @@
+{
+  "id": "clip",
+  "name": "Motion",
+  "kind": "video",
+  "layout": "grid",
+  "description": "Draft a short clip, lock the motion you like, then restyle or extend it.",
+  "settings": {
+    "draft_profile": "wan_t2v",
+    "produce_profile": "vace_edit",
+    "animate_profile": "wan_i2v",
+    "continue_from": "edit",
+    "seed_mode": "anchor",
+    "reference_order": "anchor-first",
+    "output_media": "video"
+  },
+  "items": [],
+  "export": "video",
+  "draft_prompt": "a paper boat drifting down a rain-filled gutter, macro, soft morning light"
+}

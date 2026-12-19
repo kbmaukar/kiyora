@@ -1,0 +1,15 @@
+{
+  "id": "remove_bg",
+  "name": "Remove BG",
+  "category": "Utility",
+  "description": "Remove the background · RGBA PNG",
+  "kind": "image",
+  "order": 80,
+  "enabled": true,
+  "utility": "remove_bg",
+  "prompt_optional": true,
+  "input": {"node": "0", "input": "image", "kind": "image"},
+  "params": {},
+  "defaults": {},
+  "fields": []
+}
