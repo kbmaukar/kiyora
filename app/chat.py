@@ -135,30 +135,6 @@ def public_status() -> dict:
     }
 
 
-def resolve_agent_for_runtime(agent: str, root: Path) -> str:
-    """Resolve stock agent aliases in the checkout available to this run."""
-    configured = config.LEGACY_STOCK_AGENTS.get(
-        (agent or "").strip(),
-        (agent or "").strip(),
-    )
-    legacy = next(
-        (
-            old
-            for old, current in config.LEGACY_STOCK_AGENTS.items()
-            if current == configured
-        ),
-        None,
-    )
-    if legacy is None:
-        return configured
-    agents_dir = root / ".opencode" / "agents"
-    if (agents_dir / f"{configured}.md").is_file():
-        return configured
-    if (agents_dir / f"{legacy}.md").is_file():
-        return legacy
-    return configured
-
-
 def job_suggestions(latest: dict | None) -> list[dict[str, str]]:
     """Prompt chips derived from job history.
 
@@ -704,23 +680,16 @@ class ChatManager:
                 )
             except sandbox.SandboxError as exc:
                 raise ChatError(str(exc)) from exc
-            normalized_agent = config.LEGACY_STOCK_AGENTS.get(
-                (chosen_agent or "").strip(),
-                (chosen_agent or "").strip(),
-            )
-            if policy is None and not admin and normalized_agent == "kira-guide":
+            if (
+                policy is None
+                and not admin
+                and (chosen_agent or "").strip() == "kira-guide"
+            ):
                 fallback_root = await asyncio.to_thread(
                     sandbox.ensure_guide_root,
                     session_id,
                 )
 
-        runtime_root = (
-            policy.root
-            if policy is not None
-            else fallback_root if fallback_root is not None
-            else config.ASSETS_DIR
-        )
-        chosen_agent = resolve_agent_for_runtime(chosen_agent, runtime_root)
 
         if not ephemeral:
             visible_chat = _visible_chat_dir(policy, fallback_root)

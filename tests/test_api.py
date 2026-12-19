@@ -378,9 +378,9 @@ def test_explicit_opencode_provider_can_enhance(temp_db_for_api, monkeypatch):
     with TestClient(main.app) as client:
         saved = client.put(
             "/api/settings",
-            json={"prompt_enhance_engine": "lumi"},
+            json={"prompt_enhance_engine": "kira"},
         )
-        assert saved.json()["prompt_enhance_engine"] == "lumi"
+        assert saved.json()["prompt_enhance_engine"] == "kira"
         body = client.post(
             "/api/prompt/enhance", json={"prompt": "a fox", "style": "noir"}
         ).json()
@@ -756,7 +756,7 @@ def test_chat_drawer_exposes_attachment_and_copy_controls(temp_db_for_api):
     assert "foreignObject" in js
 
 
-def test_chat_catalog_is_written_for_lumi(temp_db_for_api, tmp_path, monkeypatch):
+def test_chat_catalog_is_written_for_kira(temp_db_for_api, tmp_path, monkeypatch):
     import json
 
     from app import config

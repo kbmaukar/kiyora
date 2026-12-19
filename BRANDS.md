@@ -7,16 +7,8 @@ intentionally a starting direction while the public-share work is in progress.
 
 - Product: **Kiyora**
 - Assistant: **Kira**
-- The old names Loom/Lumi are retired from user-facing copy, assets, docs, and
-  identifiers as part of the rename pass.
-
-> **Implementation vs. brand.** The shared core renders **Kiyora** and **Kira**.
-> "Kiyora" and "Kira" are the product and assistant names. The Loom name is gone
-> from the UI, docs, CLI, assistant tools (`kiyora_*`), the `X-Kiyora-Chat-Token`
-> header, `KIYORA_*` variables, CSS and DOM ids, and the plugin folder. It remains
-> only as read-only compatibility: `LOOM_*` and `loom.db` migration (`app/migration.py`),
-> legacy `loom-*` assistant ids, the `loom_*` browser storage keys (copied to
-> `kiyora_*` on first load), and fallbacks in `deploy/kiyora-wsl`.
+- Use these names everywhere: UI, docs, CLI, assistant tools (`kiyora_*`), headers
+  (`X-Kiyora-*`), `KIYORA_*` variables, CSS and DOM ids, and the plugin folder.
 
 ## Direction
 
@@ -216,9 +208,8 @@ something verified in the specimens, it says so.
 - Kira: answer first, one recommendation, exact next step, no filler or closing
   offers; warm and idea-forward for prompts, precise for operations. Reusable
   prompts and commands go in code blocks with a Copy action.
-- Replace Loom → Kiyora and Lumi → Kira everywhere users meet them (UI strings,
-  page titles, tooltips, stop notice, docs, tests, generated text). Operational
-  identifiers follow the rename checklist in the plan, not this document.
+- Say Kiyora and Kira everywhere users meet them: UI strings, page titles,
+  tooltips, the stop notice, docs, tests and generated text.
 - **Descriptor (decided):** "Kiyora is a local-first prompt-to-media studio."
   **Tagline (provisional, optional):** "Prompt in, picture out." Revisit before the
   public release; do not use it in the app UI until confirmed.
@@ -355,16 +346,6 @@ exports) │ Inspector (label, prompt, Draft / Cast / Parameters / References,
 | Motion | pulse 1.2s / blink 1.6s while generating, indeterminate bar 1.4s, toast pop 180ms, press 1px; `prefers-reduced-motion` disables all |
 | Voice | literal, verb-first UI copy; assistant answers first, ≤5 bullets, one recommendation, no filler; errors terse |
 | Identity | typed "◆" in a mint→cyan rounded square plus plain wordmark; no SVG logo, no favicon, no assistant mark |
-
-**Naming inconsistencies today.** README says "the product is Loom"; this file
-says Loom/Lumi are retired. The title comes from a template variable but the
-brand-home tooltip, assistant drawer, stop notice and service buttons hard-code
-"Loom"/"Lumi" (`templates/index.html`, `static/app.js`). Operational names —
-`loom` CLI, `LOOM_*`, `data/loom.db`, `loom/` output prefix, `X-Loom-*`,
-`loom-*` agents, `lumi/<session>` branches — also carry the old names. This is an
-inventory, not a rename decision. *(Update: the operational names were renamed to
-Kiyora in the pass described above; `lumi/<session>` branches and the `lumi_cli`
-compatibility module are the remaining old-name leftovers.)*
 
 **Theme.** Tide and Mist ship in V1.0. The shared browser preference supports
 System, Dark and Light; System follows the OS while open, and manual choices

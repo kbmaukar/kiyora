@@ -4668,7 +4668,7 @@ async def update_settings(data: SettingsUpdate):
             db.set_setting(key, str(max(0.0, float(value))))
         elif key == "prompt_enhance_engine":
             engine = str(value).strip().lower()
-            db.set_setting(key, engine if engine in {"qwen3", "lumi"} else "qwen3")
+            db.set_setting(key, engine if engine in {"qwen3", "kira"} else "qwen3")
         elif key == "studio_notes":
             db.set_setting(key, str(value)[:4000])
         elif key in {"discord_webhook", "telegram_bot_token"} and not str(value).strip():

@@ -130,4 +130,3 @@ def test_delivery_uses_kiyora_signed_headers(temp_db, tmp_path, monkeypatch):
     assert captured["headers"]["X-Kiyora-Signature"] == webhooks.sign(
         captured["content"], "secret"
     )
-    assert "X-Loom-Event" not in captured["headers"]

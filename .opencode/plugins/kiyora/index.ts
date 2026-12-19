@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 
-// These tools are the only way Lumi touches the host stack. Each one is a
+// These tools are the only way Kira touches the host stack. Each one is a
 // typed call to Kiyora's own API; the model never gets a command string or a
 // path. The token in the environment is issued per chat turn and revoked when
 // the process exits, so a call cannot outlive its conversation.

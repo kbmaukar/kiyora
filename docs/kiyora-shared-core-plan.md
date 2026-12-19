@@ -5,8 +5,8 @@
 
 ## Goals
 
-1. Rename the product from **Loom** to **Kiyora**, and the assistant from
-   **Lumi** to **Kira**, everywhere users and developers encounter them.
+1. Present the product as **Kiyora** and the assistant as **Kira**, consistently,
+   everywhere users and developers encounter them.
 2. Make Kiyora a lightweight, portable, configuration-driven app that can be
    shared publicly and potentially open-sourced.
 3. Ship **SFW by default** as the implicit state: standard models only, no
@@ -107,7 +107,7 @@ motion, accessibility and copy rules.
 
 - It keeps Kiyora's existing colour roles (mint→cyan primary, violet Studio,
   gold Paid) on a denser "instrument panel" layout. It is **not** a re-skin of
-  the Loom layout: Create becomes a three-pane workspace with a status bar and
+  the previous layout: Create becomes a three-pane workspace with a status bar and
   Studio gets a tree rail and a property-list inspector.
 - Tide (dark) is the V1 default; the token architecture supports a per-theme
   set from the start. Mist (tinted light, never white-grounded) ships alongside it.
@@ -118,37 +118,6 @@ motion, accessibility and copy rules.
 - Fonts are self-hosted (Geist / Geist Mono), never loaded from a CDN, so the UI
   stays offline-capable.
 - No backend change is required by the design direction.
-
-## Global rename checklist (Loom → Kiyora, Lumi → Kira)
-
-Scope to update in a dedicated rename pass before public release:
-
-- **Product/UI/docs:** README, AGENTS-facing docs, assistant map, templates,
-  CSS/JS strings, toasts, empty states, page titles, webhook names, API
-  descriptions, comments where the name is user-facing.
-- **Python package/CLI:** keep module package `app` unless packaging requires a
-  rename; distribution name `kiyora`, CLI command `kiyora`, `[project.scripts]`
-  entry point. Launchers/wrappers become `kiyora` (private wrapper can remain
-  `kiyora-personal`).
-- **Paths and state:** `data/kiyora.db`, config/state/data directories under
-  `~/.config/kiyora`, `~/.local/share/kiyora`, `~/.local/state/kiyora`,
-  output prefix `kiyora/`, error/log/event names.
-- **Environment variables:** `KIYORA_*` as canonical names, replacing
-  `LOOM_*`; provide a temporary legacy alias for the personal migration where
-  needed, then remove it from the public v1 surface.
-- **HTTP/webhooks:** `X-Kiyora-*` headers, event names, API docs, default
-  filenames, downloaded media naming.
-- **Assistant:** `ASSISTANT_IDENTITY` becomes Kira, system prompts/agents
-  rename (`kira-guide`, `kira-admin`, `kira-prompt` or equivalent), drawer
-  labels, prompts, test fixtures, docs. Default assistant provider becomes the
-  local Qwen model rather than OpenCode.
-- **Branding assets:** mark, wordmark, mono variants, Kira mark, favicon/app
-  icons, social preview and screenshots, authored as SVG and exported per the
-  paths in `BRANDS.md#assets-screenshots-and-exports`; self-hosted font files
-  with their licence text.
-- **Migration:** one-time helper for the private setup to move/copy
-  `data/loom.db` and local config without silently overwriting data; public
-  release starts clean.
 
 ## Public/private repository topology
 
@@ -277,9 +246,9 @@ calendar estimates.
 ### Pre-V1 phases
 
 1. **Plan/brand branch (this branch):** store this reference and `BRANDS.md`;
-   no functional rename yet.
-2. **Rename and brand foundation:** implement Kiyora/Kira naming, CLI/package
-   names, env/state/data naming, migration helper, identity/prompt tests, and
+   no functional changes yet.
+2. **Naming and brand foundation:** implement Kiyora/Kira naming, CLI/package
+   names, env/state/data naming, identity/prompt tests, and
    the first stage of the brand/UI workstream below (tokens, marks, type).
 3. **Self-contained core:** in-repo CLI/setup/doctor/stack scripts, TOML config,
    XDG paths, packaging data, optional dependency extras, replace hardcoded
@@ -302,7 +271,7 @@ calendar estimates.
    import with input auto-detection and missing-node reporting.
 8. **Overlay/public split:** overlay loading/merging/validation, extract
    private assets into `kiyora-private`, packaging/dependency wiring, scrub
-   public history, docs/license/CI/release, migration verification.
+   public history, docs/license/CI/release.
 
 ### Brand and UI workstream
 
@@ -345,7 +314,7 @@ system instead of being restyled afterwards. All stages are front-end only.
   OpenAI-compatible endpoint can be configured and tested; Enhance uses the
   same provider with graceful fallback when no LLM fits.
 - Public repo contains no NSFW assets/profiles/URLs, personal config/secrets,
-  or hard-coded Loom/Lumi naming; NSFW opt-in requires user-supplied extension
+  or hard-coded personal naming; NSFW opt-in requires user-supplied extension
   entries and explicit policy enablement enforced server-side.
 - The UI follows `BRANDS.md` Stages A and B: Tide tokens and per-theme token
   architecture, SVG mark/favicon/Kira mark, self-hosted fonts, the Obsidian

@@ -28,7 +28,7 @@
   const mode = ["paid", "local"].includes(body.dataset.mode) ? body.dataset.mode : "all";
   const homeUrl = body.dataset.homeUrl || `/?mode=${mode}`;
   const params = new URLSearchParams(location.search);
-  const token = params.get("token") || localStorage.getItem("kiyora_token") || localStorage.getItem("loom_token") || "";
+  const token = params.get("token") || localStorage.getItem("kiyora_token") || "";
   const auth = token ? { "X-API-Token": token } : {};
   const state = {
     data: null,

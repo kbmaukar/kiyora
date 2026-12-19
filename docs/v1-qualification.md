@@ -165,8 +165,8 @@ for path in sorted(root.rglob("*")):
 PY
 ```
 
-The overlay path, overlay per-file manifest, raw `doctor --overlay`, migration
-source paths/hashes, commands containing credentials, and raw logs remain only
+The overlay path, overlay per-file manifest, raw `doctor --overlay`, commands
+containing credentials, and raw logs remain only
 in `$QUAL_RAW`. Promote only a reviewed redaction plus the public candidate
 identity.
 
@@ -196,7 +196,6 @@ From the clean candidate checkout:
 .venv/bin/python -m app.cli --help > "$QUAL_RAW/checks/cli-help.txt"
 .venv/bin/python -m app.cli setup --help > "$QUAL_RAW/checks/setup-help.txt"
 .venv/bin/python -m app.cli models --help > "$QUAL_RAW/checks/models-help.txt"
-.venv/bin/python -m app.migration --help > "$QUAL_RAW/checks/migration-help.txt"
 .venv/bin/ruff check .
 node --check static/app.js
 node --check static/studio.js
@@ -209,9 +208,7 @@ Expected:
   `stop`, `restart`, `free`, and `logs`;
 - `setup` lists `--plan`, `--yes`, `--json`, `--variant`, and
   `--override-exceeds-specs`;
-- `models` lists `install`, `verify`, and `repair`;
-- migration help lists `--source`, `--data-dir`, `--state-dir`,
-  `--legacy-config`, and `--config-file`.
+- `models` lists `install`, `verify`, and `repair`.
 
 Run the pure/synthetic contract suites:
 
@@ -228,25 +225,8 @@ Run the pure/synthetic contract suites:
 Expected: all selected tests pass. The explicitly deselected wheel-install test
 can resolve package dependencies and belongs in final candidate clean-install
 qualification, not this no-network preparation step. The remaining checks cover
-the current executable migration, overlay, keyboard/focus fixtures, T018 browser
+the current executable overlay, keyboard/focus fixtures, T018 browser
 callers, and token contrast. They are synthetic evidence only.
-
-For automatic migration rollback specifically:
-
-```bash
-.venv/bin/pytest -q \
-  tests/test_config_t003.py::test_migration_copies_legacy_data_and_is_idempotent \
-  tests/test_config_t003.py::test_migration_refuses_an_existing_destination \
-  tests/test_config_t003.py::test_migration_removes_new_config_when_commit_fails
-```
-
-Expected:
-
-- first migration is not idempotent; same-source rerun is idempotent with zero
-  new copies;
-- a non-empty destination is refused without changing its sentinel;
-- a synthetic staged-commit failure leaves no new config, data root, or state
-  root.
 
 If a full-suite policy is required by Sol, use the project-wide command:
 
@@ -1233,7 +1213,7 @@ Record a screenshot and the computed result:
   };
   const nodes = [
     ...document.querySelectorAll(
-      ".loom-status.generating .status-icon,"
+      ".kiyora-status.generating .status-icon,"
       + ".progress-bar.indeterminate,"
       + ".power.starting .power-ring,"
       + "#btn-chat.chat-working .kira-dot,"
@@ -1744,191 +1724,7 @@ and Model Manager. Never attach raw `private-overlay-doctor.json` or
 `private-overlay-content.json`; retain them only in `$QUAL_RAW` and attach a
 redacted result to `$QUAL_SHARE`.
 
-## 9. Sanitized disposable legacy-state migration
-
-Use a **copy** of a stopped, sanitized legacy data directory. Never point the
-migration at production or the only surviving legacy copy.
-
-### 9.1 Preconditions
-
-1. Stop Kiyora and all legacy writers.
-2. Confirm the snapshot is disposable and no service has it open.
-3. Compute source hashes.
-4. Use destination data/state/config paths disjoint from the source and from
-   any real Kiyora roots.
-5. Never use `/`, the home directory, the checkout, or an existing state root
-   as a cleanup target.
-
-```bash
-export MIGRATION_LANE="$QUAL_RAW/lanes/migration"
-test ! -e "$MIGRATION_LANE"
-test ! -L "$MIGRATION_LANE"
-mkdir -p "$MIGRATION_LANE/home"
-export HOME="$MIGRATION_LANE/home"
-export XDG_CONFIG_HOME="$HOME/.config"
-export XDG_DATA_HOME="$HOME/.local/share"
-export XDG_STATE_HOME="$HOME/.local/state"
-export XDG_CACHE_HOME="$HOME/.cache"
-export KIYORA_CONFIG="$XDG_CONFIG_HOME/kiyora/kiyora.toml"
-"$SYSTEM_PY" -m venv "$MIGRATION_LANE/venv"
-export MIGRATION_PY="$MIGRATION_LANE/venv/bin/python"
-export MIGRATION_CLI="$MIGRATION_LANE/venv/bin/kiyora"
-export ACTIVE_CLI="$MIGRATION_CLI"
-"$PYTHON" - "$WHEEL_FILE" "$APPROVED_WHEEL_SHA256" <<'PY'
-import hashlib
-from pathlib import Path
-import sys
-if hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest() != sys.argv[2]:
-    raise SystemExit("wheel hash changed before migration lane install")
-PY
-"$MIGRATION_PY" -m pip install --no-index \
-  --find-links "$WHEELHOUSE" "$WHEEL_FILE" \
-  > "$QUAL_RAW/logs/migration-install.txt" 2>&1
-
-export MIGRATION="$QUAL_RAW/migration"
-export LEGACY_SOURCE="$MIGRATION/legacy-sanitized"
-export MIGRATION_DATA="$MIGRATION/new-data"
-export MIGRATION_STATE="$MIGRATION/new-state"
-export MIGRATION_CONFIG="$MIGRATION/config/kiyora.toml"
-mkdir -p "$MIGRATION"
-
-"$MIGRATION_PY" - "$LEGACY_SOURCE" \
-  > "$QUAL_RAW/records/legacy-source-before.json" <<'PY'
-from __future__ import annotations
-import hashlib
-import json
-from pathlib import Path
-import sys
-root = Path(sys.argv[1]).resolve()
-rows = [
-    {
-        "path": path.relative_to(root).as_posix(),
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        "bytes": path.stat().st_size,
-    }
-    for path in sorted(root.rglob("*"))
-    if path.is_file()
-]
-print(json.dumps(rows, indent=2, sort_keys=True))
-PY
-```
-
-### 9.2 No-overwrite stop
-
-Create an unrelated sentinel at one destination and verify refusal:
-
-```bash
-mkdir -p "$MIGRATION_DATA"
-printf 'keep\n' > "$MIGRATION_DATA/existing.txt"
-cp "$MIGRATION_DATA/existing.txt" \
-  "$QUAL_RAW/records/migration-sentinel-before.txt"
-
-set +e
-"$MIGRATION_PY" -m app.migration \
-  --source "$LEGACY_SOURCE" \
-  --data-dir "$MIGRATION_DATA" \
-  --state-dir "$MIGRATION_STATE" \
-  --config-file "$MIGRATION_CONFIG" \
-  > "$QUAL_RAW/logs/migration-no-overwrite.out" 2>&1
-status=$?
-set -e
-
-test "$status" -ne 0
-cmp "$QUAL_RAW/records/migration-sentinel-before.txt" \
-  "$MIGRATION_DATA/existing.txt"
-test ! -e "$MIGRATION_STATE/kiyora.db"
-```
-
-Expected: nonzero refusal, sentinel unchanged, no migrated DB/state. Then remove
-only the newly created empty disposable test root and recreate with no files.
-
-```bash
-test "$MIGRATION_DATA" = "$QUAL_RAW/migration/new-data"
-rm -- "$MIGRATION_DATA/existing.txt"
-rmdir -- "$MIGRATION_DATA"
-```
-
-### 9.3 First migration and idempotent retry
-
-If a legacy `.env` is part of the sanitized snapshot and has only supported
-standard paths, add `--legacy-config "$LEGACY_ENV"`. Otherwise omit it.
-
-```bash
-"$MIGRATION_PY" -m app.migration \
-  --source "$LEGACY_SOURCE" \
-  --data-dir "$MIGRATION_DATA" \
-  --state-dir "$MIGRATION_STATE" \
-  --config-file "$MIGRATION_CONFIG" \
-  > "$QUAL_RAW/records/migration-first.json"
-
-"$MIGRATION_PY" -m app.migration \
-  --source "$LEGACY_SOURCE" \
-  --data-dir "$MIGRATION_DATA" \
-  --state-dir "$MIGRATION_STATE" \
-  --config-file "$MIGRATION_CONFIG" \
-  > "$QUAL_RAW/records/migration-retry.json"
-```
-
-Expected first result:
-
-- `already_migrated: false`;
-- `loom.db` copied to `kiyora.db`;
-- no `loom.db` remains in the state target;
-- logs/chat land in state; other data in data;
-- upload paths inside the legacy root are rewritten to the new data root;
-- marker `.kiyora-migration-v1.json` exists.
-
-Expected retry:
-
-- `already_migrated: true`;
-- `files_copied: 0`;
-- no overwrite or content change.
-
-Re-hash the source and compare with the pre-run manifest. The source must be
-byte-identical.
-
-### 9.4 Manual rollback after a successful disposable migration
-
-The migration implementation rolls back an interrupted staged commit. After a
-completed disposable migration, rollback is intentionally manual and
-source-preserving.
-
-```bash
-"$MIGRATION_CLI" stop --force
-test -f "$MIGRATION_STATE/.kiyora-migration-v1.json"
-"$MIGRATION_PY" - <<'PY'
-from pathlib import Path
-import json
-import os
-
-marker = json.loads(
-    (Path(os.environ["MIGRATION_STATE"]) / ".kiyora-migration-v1.json").read_text()
-)
-assert marker["source"] == str(Path(os.environ["LEGACY_SOURCE"]).resolve())
-assert marker["data_dir"] == str(Path(os.environ["MIGRATION_DATA"]).resolve())
-assert marker["state_dir"] == str(Path(os.environ["MIGRATION_STATE"]).resolve())
-PY
-
-test "$MIGRATION_DATA" = "$QUAL_RAW/migration/new-data"
-test "$MIGRATION_STATE" = "$QUAL_RAW/migration/new-state"
-mv "$MIGRATION_DATA" "$MIGRATION/data-rollback-$(date +%s)"
-mv "$MIGRATION_STATE" "$MIGRATION/state-rollback-$(date +%s)"
-```
-
-Expected:
-
-- marker identity matches the source and exact destinations;
-- only the newly created data/state roots are quarantined;
-- the legacy source remains byte-identical;
-- an existing owner-only identical config is preserved unless the operator
-  intentionally removes it. If the config was created solely by this disposable
-  run, record its hash before deleting it and do not delete any pre-existing
-  config.
-
-Stop if a destination path does not exactly match, overlaps the source, or the
-source hash changed.
-
-## 10. Failure, stop, and cleanup rules
+## 9. Failure, stop, and cleanup rules
 
 Stop the complete qualification and mark `FAIL` if any of these occur:
 
@@ -1945,8 +1741,6 @@ Stop the complete qualification and mark `FAIL` if any of these occur:
 - external ComfyUI is unexpectedly stopped when Kiyora stops;
 - overlay doctor reaches the network or exposes rated entries without
   explicit opt-in;
-- migration touches source files, overwrites an existing destination, or the
-  marker/source/destination identity does not match;
 - browser keyboard focus becomes trapped or invisible; measured text is below
   4.5:1 or a meaningful edge is below 3:1;
 - evidence contains credentials, tokens, private model URLs, or unredacted
@@ -1961,9 +1755,9 @@ After each host:
 Stop an owned LLM/ComfyUI only through the explicit qualification owner.
 Preserve failure logs until the evidence manifest is hashed. Remove only the
 isolated venv/runtime/model scratch paths created for this run. Never recursively
-delete a home, repository, model library, private overlay, or migration source.
+delete a home, repository, model library, or private overlay.
 
-## 11. Final evidence template
+## 10. Final evidence template
 
 Copy this table into the qualification report and fill every row.
 
@@ -1985,10 +1779,7 @@ Copy this table into the qualification report and fill every row.
 | Q-14 | Reduced motion | browser matrix | UNRUN | computed/screenshot | visible state, no motion | |
 | Q-15 | Text/control contrast | Tide + Mist tokens | UNRUN | console/screenshot | >=4.5:1 / >=3:1 | |
 | Q-16 | Private overlay | pinned revision | UNRUN | redacted doctor | compatible, private, policy-safe | |
-| Q-17 | Legacy no-overwrite | disposable copy | UNRUN | sentinel/result | refusal, no change | |
-| Q-18 | Legacy migration retry | disposable copy | UNRUN | first/retry JSON | copied then idempotent | |
-| Q-19 | Legacy rollback | disposable copy | UNRUN | marker/hash/quarantine | source unchanged, exact target removed | |
-| Q-20 | Evidence integrity | sanitized bundle | UNRUN | `records/evidence-sha256.json` | complete, sanitized, stable | |
+| Q-17 | Evidence integrity | sanitized bundle | UNRUN | `records/evidence-sha256.json` | complete, sanitized, stable | |
 
 Final qualification summary:
 

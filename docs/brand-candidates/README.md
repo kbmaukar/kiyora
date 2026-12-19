@@ -6,9 +6,8 @@ HTML pages that open directly in a browser (no server, no build, no network) and
 reuse the committed media in [`studio/samples/`](../../studio/samples/).
 
 Start with the [current-state baseline](../brand-current-state.html) and the
-[baseline section of `BRANDS.md`](../../BRANDS.md#current-implementation-baseline).
-Every candidate uses the intended names **Kiyora** and **Kira**; the running app
-still says Loom and Lumi.
+[baseline section of `BRANDS.md`](../../BRANDS.md#pre-tide-baseline-historical).
+Every candidate uses the names **Kiyora** and **Kira**.
 
 > **Decision (2026-12-16):** the project adopted **Set 2B: Obsidian Tide (dark) and
 > Obsidian Mist (light)** as the formal brand direction. It is recorded in

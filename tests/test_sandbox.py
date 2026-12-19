@@ -177,23 +177,6 @@ def test_ensure_workspace_clones_and_drops_the_remote(tmp_path, monkeypatch):
     assert not list((tmp_path / "workspaces").glob(".staging-*"))
 
 
-def test_reused_legacy_workspace_keeps_legacy_agent(tmp_path, monkeypatch):
-    from app import chat
-
-    monkeypatch.setattr(sandbox.config, "CHAT_WORKSPACE_DIR", tmp_path / "workspaces")
-    target = sandbox.workspace_dir("ses_legacy")
-    agents = target / ".opencode" / "agents"
-    agents.mkdir(parents=True)
-    (target / ".git").mkdir()
-    (agents / "loom-admin.md").write_text("legacy admin")
-
-    reused = sandbox.ensure_workspace("ses_legacy")
-
-    assert reused == target
-    assert chat.resolve_agent_for_runtime("kira-admin", reused) == "loom-admin"
-    assert not (agents / "kira-admin.md").exists()
-
-
 def test_guide_runtime_is_repository_free(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / ".opencode/agents").mkdir(parents=True)

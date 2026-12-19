@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from app import config, migration
+from app import config
 from app.release_preflight import run_release_preflight
 
 
@@ -195,40 +195,6 @@ allow_private_callbacks = false
         + "\n",
         encoding="utf-8",
     )
-    legacy = tmp_path / "legacy"
-    legacy.mkdir()
-    from tests.test_config_t003 import _legacy_database
-
-    _legacy_database(legacy / "loom.db")
-    (legacy / "inputs").mkdir()
-    (legacy / "inputs" / "safe.txt").write_text("safe", encoding="utf-8")
-    migration_env = os.environ | {
-        "KIYORA_CONFIG": str(config_path),
-    }
-    migrated = subprocess.run(
-        [
-            str(venv / "bin" / "python"),
-            "-m",
-            "app.migration",
-            "--source",
-            str(legacy),
-            "--data-dir",
-            str(runtime / "state" / "data"),
-            "--state-dir",
-            str(runtime / "state" / "state"),
-            "--config-file",
-            str(config_path),
-        ],
-        cwd=runtime,
-        env=migration_env,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert migrated.returncode == 0, migrated.stderr or migrated.stdout
-    assert (runtime / "state" / "data" / "inputs" / "safe.txt").is_file()
-    assert (runtime / "state" / "state" / "kiyora.db").is_file()
     env = os.environ | {
         "HOME": str(tmp_path / "home"),
         "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
@@ -298,46 +264,6 @@ def test_wrapper_example_documents_only_safe_operator_inputs():
     assert "https://" not in document
     assert "token=" not in document
     assert "/Users/" not in document
-
-
-def test_legacy_migration_fixture_preserves_destination_no_overwrite(
-    tmp_path,
-    monkeypatch,
-):
-    from app import config
-
-    source = tmp_path / "legacy"
-    source.mkdir()
-    from tests.test_config_t003 import _legacy_database
-
-    _legacy_database(source / "loom.db")
-    (source / "inputs").mkdir()
-    (source / "inputs" / "safe.txt").write_text("safe", encoding="utf-8")
-    data_dir = tmp_path / "new-data"
-    state_dir = tmp_path / "new-state"
-    data_dir.mkdir()
-    (data_dir / "existing.txt").write_text("keep", encoding="utf-8")
-    monkeypatch.setattr(config, "DATA_DIR", data_dir)
-    monkeypatch.setattr(config, "STATE_DIR", state_dir)
-    monkeypatch.setattr(config, "DB_PATH", state_dir / "kiyora.db")
-    monkeypatch.setattr(config, "INPUT_DIR", data_dir / "inputs")
-    monkeypatch.setattr(config, "OUTPUT_DIR", data_dir / "outputs")
-    monkeypatch.setattr(config, "RECIPES_FILE", data_dir / "recipes.json")
-    monkeypatch.setattr(config, "CHAT_DIR", state_dir / "chat")
-
-    try:
-        migration.migrate_legacy_data(
-            source,
-            data_dir=data_dir,
-            state_dir=state_dir,
-        )
-    except migration.MigrationError as exc:
-        assert "not empty" in str(exc)
-    else:
-        raise AssertionError("migration unexpectedly overwrote a nonempty destination")
-
-    assert (data_dir / "existing.txt").read_text(encoding="utf-8") == "keep"
-    assert not state_dir.exists()
 
 
 def test_built_artifacts_support_release_preflight_clean_rehearsal(

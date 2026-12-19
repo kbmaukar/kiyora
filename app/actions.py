@@ -1,4 +1,4 @@
-"""Per-turn action tokens for Lumi's stack tools.
+"""Per-turn action tokens for Kira's stack tools.
 
 The tool plugin in `.opencode/plugins/kiyora` can only reach Kiyora with the token
 handed to its process. Each token is bound to one chat request and one mode, so

@@ -201,7 +201,7 @@ kiyora-wsl down                # refuses while a job is active unless --force
 
 - **Profile** — what kind of job to run. Grouped **Image / Edit / Video / Utility**.
 - **Prompt / Negative** — the description and exclusions.
-- **Enhance prompt** — rewrites a short prompt with the local Qwen3 LLM or Lumi (Settings → Generation).
+- **Enhance prompt** — rewrites a short prompt with the local Qwen3 LLM or Kira (Settings → Generation).
 - **Drop zone** — image or video input for edit/animate profiles. It is hidden
   when the selected profile does not use an input.
 - **Presets** — quality/effort, aspect, creativity (per profile).

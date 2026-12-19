@@ -1,12 +1,13 @@
-# Lumi map — Kiyora
+# Kira map — Kiyora
 
 Kira is Kiyora's studio assistant: a creative director who also knows the
 machinery. Kiyora is the product; Kira is the assistant. The full voice rules live
 in `.opencode/agents/kira-guide.md` and `kira-admin.md`.
 
-Curated orientation for Lumi. Read this first, then only the files a question
-actually needs. `AGENTS.md` remains the full project guide; this file is the
-fast index.
+Curated orientation for Kira. Read this first, then only the files a question
+actually needs. `AGENTS.md` is the short project guide; the detail is in
+[operations.md](operations.md), [reference.md](reference.md), [studio.md](studio.md)
+and [kira.md](kira.md).
 
 ## Read-first order
 
@@ -33,7 +34,7 @@ fast index.
 | `app/assistant_providers.py` | Inactive provider/capability contract, Qwen Local, OpenAI-compatible and OpenCode adapters |
 | `app/chat.py` | Kira identity, current OpenCode subprocess, streaming, modes, prompt rewrite |
 | `app/sandbox.py` | bubblewrap mount policy: staged Guide runtime, read-only Admin, workspace clones |
-| `app/actions.py` | per-turn tokens for Lumi's typed stack tools |
+| `app/actions.py` | per-turn tokens for Kira's typed stack tools |
 | `app/kira_cli.py` | `kiyora kira list` / `kiyora kira land` workspace landing |
 | `app/agent_tools.py` | Agent tool definitions (generation, Studio), shared by `kiyora mcp` and Kira |
 | `app/mcp_server.py` | `kiyora mcp`: MCP server for external agents, see `docs/mcp.md` |
@@ -78,13 +79,13 @@ fast index.
   `POST /api/studio/import-sessions`. `GET /studio-samples/<path>` exists only
   when optional runtime sample media is present. Legacy `GET /api/sessions` and
   `POST /api/sessions/{name}/stitch` still serve old tags.
-- Inputs/prompts: `POST /api/uploads`, `POST /api/prompt/enhance` (`qwen3` or `lumi`),
+- Inputs/prompts: `POST /api/uploads`, `POST /api/prompt/enhance` (`qwen3` or `kira`),
   `POST /api/intake`.
 - Stack: `GET /api/stack`, `POST /api/stack` (`start|stop|restart|free`).
 - App: `POST /api/restart` (restart Kiyora on the same port; `force` interrupts
   active jobs), `POST /api/stop` (stop Kiyora and show the stopped notice; `force`
   interrupts active jobs).
-- Lumi: `GET /api/chat/status` (includes `sandbox` and job suggestions),
+- Kira: `GET /api/chat/status` (includes `sandbox` and job suggestions),
   `GET /api/chat/suggestions`, `POST /api/chat` (accepts
   `admin` and `workspace`), `POST /api/chat/action` (typed stack and Studio tools; `GET /api/chat/action/tools`; token
   in `X-Kiyora-Chat-Token`), `POST /api/chat/mode`, `GET /api/chat/models`,
@@ -172,7 +173,7 @@ fast index.
   edits it later.
 - Recipe modals: `#recipe-form-modal` and `#recipe-import-modal`, opened from
   the Create recipes tray.
-- Lumi drawer: `#chat-drawer`, `#chat-log`, `#chat-input`, `#chat-admin`,
+- Kira drawer: `#chat-drawer`, `#chat-log`, `#chat-input`, `#chat-admin`,
   `#chat-workspace`, `#chat-workspace-wrap`, `#chat-model`, `#chat-context`
   (amber at 60%, red at 85%) inside `#chat-context-view`, whose hover/focus
   reveals `#btn-chat-compact`; `#chat-suggest` is rendered context-aware (max 3,
@@ -272,7 +273,7 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
   only its staged runtime and `data/chat/`; Admin sees the repo read-only;
   Workspace writes only its clone. Clones and staged runtimes live outside the
   repo. OpenCode's worktree/repo/snapshot/shell stores are masked.
-- Lumi's stack actions are typed tools (`kiyora_status`, `kiyora_doctor`,
+- Kira's stack actions are typed tools (`kiyora_status`, `kiyora_doctor`,
   operator-safe `kiyora_logs`, `kiyora_start`, `kiyora_free`, `kiyora_retry`); raw
   service logs remain available only through the host CLI, and `stop`/`restart` stay
   in Settings → Services. Studio/generation tools live in `app/agent_tools.py` (shared

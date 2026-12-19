@@ -370,12 +370,6 @@ CHAT_MODEL_ADMIN = str(
 CHAT_VISION_MODEL = str(
     _value("KIYORA_CHAT_VISION_MODEL", ("assistant", "vision_model"), default="")
 ).strip()
-LEGACY_STOCK_AGENTS = {
-    "loom-guide": "kira-guide",
-    "loom-admin": "kira-admin",
-    "loom-prompt": "kira-prompt",
-}
-
 
 def resolve_configured_agent(env_name: str, default: str) -> str:
     suffix = env_name.removeprefix("KIYORA_").lower()
@@ -387,7 +381,7 @@ def resolve_configured_agent(env_name: str, default: str) -> str:
             default=default,
         )
     ).strip()
-    return LEGACY_STOCK_AGENTS.get(value, value)
+    return value
 
 
 CHAT_AGENT_GUIDE = resolve_configured_agent("KIYORA_CHAT_AGENT_GUIDE", "kira-guide")

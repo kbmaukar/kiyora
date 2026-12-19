@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app import config, kira_cli, lumi_cli, sandbox
+from app import config, kira_cli, sandbox
 
 _GIT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Test",
@@ -92,24 +92,6 @@ def test_resolve_clone_rejects_an_unknown_ref(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CHAT_WORKSPACE_DIR", tmp_path / "empty")
     with pytest.raises(kira_cli.LandError, match="no workspace"):
         kira_cli.resolve_clone("ses_missing")
-
-
-def test_legacy_lumi_module_uses_kira_cli():
-    assert lumi_cli.land is kira_cli.land
-    assert lumi_cli.LandError is kira_cli.LandError
-
-
-def test_land_accepts_a_legacy_lumi_branch(tmp_path, monkeypatch):
-    repo, clone = _workspace(tmp_path, monkeypatch)
-    _git(clone, "branch", "-m", "lumi/ses_land")
-    (clone / "feature.txt").write_text("legacy work\n")
-    _git(clone, "add", "feature.txt")
-    _git(clone, "commit", "-q", "-m", "legacy feature")
-
-    assert kira_cli.land("ses_land") == 0
-    assert _git(
-        repo, "rev-parse", "--verify", "refs/heads/lumi/ses_land"
-    ).returncode == 0
 
 
 _BASHES = list(dict.fromkeys(["/bin/bash", shutil.which("bash") or "/bin/bash"]))
@@ -248,15 +230,11 @@ def test_launcher_start_honors_kiyora_host_port_and_explicit_port(
         "KIYORA_TEST_UVICORN_ARGS": str(marker),
         "KIYORA_HOST": "0.0.0.0",
         "KIYORA_PORT": "9877",
-        "LOOM_HOST": "127.0.0.9",
-        "LOOM_PORT": "9000",
-        "LOOM_NO_BROWSER": "1",
+        "KIYORA_NO_BROWSER": "1",
     }
     if use_app_config:
         env.pop("KIYORA_HOST")
         env.pop("KIYORA_PORT")
-        env.pop("LOOM_HOST")
-        env.pop("LOOM_PORT")
 
     result = subprocess.run(
         ["/bin/bash", str(launcher), "start", *extra_args],

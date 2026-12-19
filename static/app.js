@@ -1,13 +1,4 @@
 /* Kiyora frontend — vanilla JS, no build step. */
-/* Storage keys were renamed loom_* -> kiyora_*; carry stored values over once. */
-try {
-  for (const key of Object.keys(localStorage)) {
-    if (!key.startsWith("loom_")) continue;
-    const next = "kiyora_" + key.slice(5);
-    if (localStorage.getItem(next) === null) localStorage.setItem(next, localStorage.getItem(key));
-    localStorage.removeItem(key);
-  }
-} catch { /* storage unavailable: nothing to carry over */ }
 
 const state = {
   historySelecting: false,
@@ -6431,10 +6422,7 @@ function chatEmptyMarkup() {
 }
 
 function applyAssistantIdentity(identity) {
-  const reportedName = identity && identity.name;
-  const name = reportedName && reportedName.toLowerCase() === "lumi"
-    ? "Kira"
-    : (reportedName || "Kira");
+  const name = (identity && identity.name) || "Kira";
   state.chat.name = name;
   const title = $("#chat-name");
   if (title) title.textContent = name;

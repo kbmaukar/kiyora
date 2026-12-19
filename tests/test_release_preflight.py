@@ -113,7 +113,7 @@ def test_preflight_reports_runtime_model_and_unapproved_sample(
 ):
     root = _repo(tmp_path, {
         "app/core.py": "pass\n",
-        "data/loom.db": b"private",
+        "data/kiyora.db": b"private",
         "weights/example.safetensors": b"model",
         "studio/samples/example.png": b"sample",
     })

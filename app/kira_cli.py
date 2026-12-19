@@ -7,8 +7,6 @@ the real repository, prints the diffstat and leaves the merge to the owner.
 Usage:
     kiyora kira list
     kiyora kira land <session-id-or-clone-path> [--merge] [--force]
-
-``kiyora-wsl lumi ...`` remains an accepted legacy invocation.
 """
 
 from __future__ import annotations
@@ -104,10 +102,8 @@ def list_workspaces() -> int:
 def land(ref: str, *, merge: bool = False, force: bool = False) -> int:
     clone = resolve_clone(ref)
     branch = _branch(clone)
-    if not branch.startswith(("kira/", "lumi/")):
-        raise LandError(
-            f"{clone} is on {branch or 'no branch'}, not a kira/ or legacy lumi/ branch"
-        )
+    if not branch.startswith("kira/"):
+        raise LandError(f"{clone} is on {branch or 'no branch'}, not a kira/ branch")
     if not _clean(clone):
         raise LandError(
             f"{clone} has uncommitted changes. Ask Kira to commit them first; "

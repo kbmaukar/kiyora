@@ -95,7 +95,7 @@ async def test_absent_provider_uses_qwen_local_despite_legacy_metadata(use):
 
     resolved = await resolver.resolve(ProviderSelection(
         use=use,
-        legacy_engine="lumi",
+        legacy_engine="kira",
         legacy_session_provider="opencode",
     ))
 
@@ -127,7 +127,7 @@ async def test_explicit_provider_uses_only_that_factory(provider_id):
     resolved = await resolver.resolve(ProviderSelection(
         use="chat",
         provider=provider_id,
-        legacy_engine="lumi",
+        legacy_engine="kira",
         legacy_session_provider="opencode",
     ))
 
