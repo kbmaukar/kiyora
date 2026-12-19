@@ -12,7 +12,9 @@ import subprocess
 import sys
 import time
 import uuid
+import weakref
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -1315,6 +1317,66 @@ def _api_token_ok(request: Request) -> bool:
     return supplied == config.UI_TOKEN
 
 
+@dataclass(frozen=True)
+class AgentPolicy:
+    """Limits an agent client (MCP, Kira) asks the server to enforce on its requests."""
+
+    local_only: bool = False
+    queue_limit: int | None = None
+
+
+_agent_policy: ContextVar[AgentPolicy | None] = ContextVar("agent_policy", default=None)
+_admission_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _agent_policy_from(request: Request) -> AgentPolicy | None:
+    local_only = request.headers.get("x-kiyora-agent-scope") == "local"
+    raw = request.headers.get("x-kiyora-agent-queue-limit", "")
+    limit = int(raw) if raw.isdigit() and int(raw) > 0 else None
+    return AgentPolicy(local_only, limit) if local_only or limit else None
+
+
+def _require_agent_scope(profile, backend=None) -> None:
+    """Refuse the resolved execution target, not just the requested profile, for an
+    agent that may not use paid backends."""
+    policy = _agent_policy.get()
+    if (
+        policy and policy.local_only
+        and (profile.tier == "paid" or (backend is not None and not backend.is_local))
+    ):
+        raise WorkflowError(
+            f"{profile.id} runs on a paid backend. Paid generation is off for this agent."
+        )
+
+
+@asynccontextmanager
+async def _agent_admission(count: int = 1):
+    """Admit an agent's request for `count` jobs against its queue limit.
+
+    Check and enqueue happen under one lock, so overlapping agent requests cannot
+    both take the last slot, and a draft is counted in full. Depth is the shared
+    queue (every scope), read with one cheap count.
+    """
+    policy = _agent_policy.get()
+    if policy is None or policy.queue_limit is None:
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    lock = _admission_locks.setdefault(loop, asyncio.Lock())
+    async with lock:
+        counts = db.active_queue_counts()
+        depth = counts["queued"] + counts["running"]
+        if depth + count > policy.queue_limit:
+            raise HTTPException(
+                429,
+                f"The queue holds {depth} job(s) and the limit for agents is "
+                f"{policy.queue_limit}. Wait for jobs to finish or cancel some.",
+            )
+        yield
+
+
 @app.middleware("http")
 async def request_middleware(request: Request, call_next):
     if (
@@ -1327,11 +1389,14 @@ async def request_middleware(request: Request, call_next):
     ):
         return JSONResponse({"detail": "Unauthorized"}, status_code=401)
     started = time.monotonic()
+    policy_token = _agent_policy.set(_agent_policy_from(request))
     try:
         response = await call_next(request)
     except Exception:
         log.exception("unhandled_request path=%s", request.url.path)
         raise
+    finally:
+        _agent_policy.reset(policy_token)
     if not request.url.path.startswith("/static/"):
         elapsed = (time.monotonic() - started) * 1000
         log.info("%s %s -> %s %.1fms", request.method, request.url.path,
@@ -1908,11 +1973,13 @@ def _resolve_job_backend(profile, explicit: str | None) -> Backend:
 
 def _make_job(data: JobCreate) -> dict:
     profile = registry.get(data.profile, check_models=False)
+    _require_agent_scope(profile)
     backend = _resolve_job_backend(profile, data.backend)
     if profile.utility:
         backend = next(
             (item for item in backends.backends.values() if item.is_local), backend
         )
+    _require_agent_scope(profile, backend)
     if profile.tier == "paid" and backend.is_local:
         raise WorkflowError(
             f"Profile {profile.id} is a Paid profile; choose a paid backend."
@@ -3621,8 +3688,9 @@ async def _preflight_editor_job(data: JobCreate) -> None:
 
 @app.post("/api/jobs")
 async def create_job(data: JobCreate):
-    await _preflight_editor_job(data)
-    return await _make_runtime_job(data)
+    async with _agent_admission():
+        await _preflight_editor_job(data)
+        return await _make_runtime_job(data)
 
 
 @app.post("/api/workflows/import")
@@ -4233,6 +4301,11 @@ async def revise_output(job_id: str, payload: dict | None = None):
     selected = registry.get(requested, check_models=False)
     if selected.utility:
         raise HTTPException(400, f"Utility profile {selected.id} cannot revise a result")
+    try:
+        target = _resolve_job_backend(selected, None)
+    except WorkflowError:
+        target = None  # reported when the job is made
+    _require_agent_scope(selected, target)
     if selected.kind != kind or selected.input_kind() != kind:
         raise HTTPException(400, f"Profile {selected.id} cannot revise a {kind}")
     raw_refs = data.get("reference_ids") or []
@@ -4252,21 +4325,22 @@ async def revise_output(job_id: str, payload: dict | None = None):
         if record.get("kind") != kind:
             raise HTTPException(400, f"References must be {kind} files")
 
-    upload = _register_output_as_upload(job_id, source)
-    return await _make_runtime_job(JobCreate(
-        profile=selected.id,
-        prompt=revision,
-        input_id=upload["id"],
-        inputs=[upload["id"], *reference_ids],
-        parent_id=job_id,
-        rerun_streak=int(job.get("rerun_streak") or 0) + 1,
-        session=job.get("session"),
-        notify_discord=bool(job.get("notify_discord")),
-        notify_telegram=bool(job.get("notify_telegram")),
-        source="revise-image" if kind == "image" else "revise-video",
-        project_id=job.get("project_id"),
-        item_id=job.get("item_id"),
-    ))
+    async with _agent_admission():
+        upload = _register_output_as_upload(job_id, source)
+        return await _make_runtime_job(JobCreate(
+            profile=selected.id,
+            prompt=revision,
+            input_id=upload["id"],
+            inputs=[upload["id"], *reference_ids],
+            parent_id=job_id,
+            rerun_streak=int(job.get("rerun_streak") or 0) + 1,
+            session=job.get("session"),
+            notify_discord=bool(job.get("notify_discord")),
+            notify_telegram=bool(job.get("notify_telegram")),
+            source="revise-image" if kind == "image" else "revise-video",
+            project_id=job.get("project_id"),
+            item_id=job.get("item_id"),
+        ))
 
 
 @app.post("/api/jobs/{job_id}/enhance")
@@ -4386,6 +4460,13 @@ async def uploads(limit: int = 30):
         if _upload_allowed(upload, policy=policy)
     ]
     return {"uploads": visible[:min(limit, 100)]}
+
+
+@app.get("/api/queue")
+async def queue_summary():
+    """The shared queue across every scope, from one cheap count."""
+    counts = db.active_queue_counts()
+    return {**counts, "depth": counts["queued"] + counts["running"]}
 
 
 @app.get("/api/metrics")
@@ -5498,22 +5579,23 @@ async def studio_delete_project(project_id: str, keep_jobs: bool = True):
 @app.post("/api/studio/projects/{project_id}/draft")
 async def studio_draft(project_id: str, data: StudioDraftRequest):
     project = _require_studio_project(project_id)
-    try:
-        item = studio.add_items(project_id, [{
-            "kind": "draft",
-            "label": data.prompt.strip()[:60],
-            "prompt": data.prompt.strip(),
-            "params": data.params,
-        }])[0]
-    except studio.StudioError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    project = db.get_project(project_id)
-    jobs = []
-    for _ in range(data.count):
-        jobs.append(await _studio_job(project, item, {
-            "profile": data.profile,
-            "params": data.params,
-        }, produce=False))
+    async with _agent_admission(data.count):
+        try:
+            item = studio.add_items(project_id, [{
+                "kind": "draft",
+                "label": data.prompt.strip()[:60],
+                "prompt": data.prompt.strip(),
+                "params": data.params,
+            }])[0]
+        except studio.StudioError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        project = db.get_project(project_id)
+        jobs = []
+        for _ in range(data.count):
+            jobs.append(await _studio_job(project, item, {
+                "profile": data.profile,
+                "params": data.params,
+            }, produce=False))
     item = db.get_project_item(item["id"])
     return {
         "project_id": project_id,
@@ -5840,7 +5922,8 @@ async def studio_add_items(project_id: str, payload: dict):
 async def studio_generate_item(project_id: str, item_id: str, payload: dict | None = None):
     project = _require_studio_project(project_id)
     item = _studio_require_item(project_id, item_id)
-    return await _studio_job(project, item, payload or {}, produce=True)
+    async with _agent_admission():
+        return await _studio_job(project, item, payload or {}, produce=True)
 
 
 @app.post("/api/studio/projects/{project_id}/items/{item_id}/accept")

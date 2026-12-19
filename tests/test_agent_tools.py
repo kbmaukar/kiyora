@@ -1,10 +1,12 @@
-"""The tool policy and serialization, exercised without the MCP SDK.
+"""The tool serialization and client behaviour, exercised without the MCP SDK.
 
-`tests/test_mcp_server.py` covers the SDK boundary; everything the tools decide
-(paid gating, queue limit, project checks, result shape) is checked here.
+`tests/test_mcp_server.py` covers the SDK boundary and `tests/test_agent_policy.py` the
+server-enforced scope and queue limits; the client headers, wait budget and result
+shape are checked here.
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -85,19 +87,12 @@ async def test_generate_queues_a_job_tagged_with_its_source(fake, make_api):
     assert fake.posts[0]["source"] == "mcp" and fake.posts[0]["presets"] == {"quality": "draft"}
 
 
-async def test_generate_refuses_a_paid_profile_by_default(fake, make_api):
-    with pytest.raises(AgentToolError, match="paid backend"):
-        await run(make_api(), "kiyora_generate", profile="qwen_image_paid", prompt="x")
-    assert not fake.posts
-    await run(make_api(allow_paid=True), "kiyora_generate", profile="qwen_image_paid", prompt="x")
-    assert fake.posts
-
-
-async def test_generate_refuses_when_the_queue_is_full(fake, make_api):
-    fake.queue = {"queue_depth": 3, "running": 1}
-    with pytest.raises(AgentToolError, match="limit for agents is 4"):
-        await run(make_api(max_queue=4), "kiyora_generate", profile="sdxl_fast", prompt="x")
-    assert not fake.posts
+async def test_policy_headers_ask_the_server_to_enforce_scope_and_queue(fake, make_api):
+    await run(make_api(max_queue=4), "kiyora_get_job", job_id="j1")
+    await run(make_api(allow_paid=True, max_queue=6), "kiyora_get_job", job_id="j1")
+    local, paid = fake.headers
+    assert local["x-kiyora-agent-scope"] == "local" and local["x-kiyora-agent-queue-limit"] == "4"
+    assert "x-kiyora-agent-scope" not in paid and paid["x-kiyora-agent-queue-limit"] == "6"
 
 
 async def test_generate_can_wait_for_the_result(monkeypatch, make_api):
@@ -115,16 +110,35 @@ async def test_api_errors_become_tool_errors(make_api):
         await run(make_api(), "kiyora_get_job", job_id="missing")
 
 
-async def test_studio_draft_checks_the_projects_profiles(fake, make_api):
-    with pytest.raises(AgentToolError, match="qwen_image_paid"):
-        await run(make_api(), "kiyora_studio_draft", project_id="p1", prompt="x")
-    assert not fake.posts
+async def test_an_accepted_job_keeps_its_id_when_watching_it_fails(fake, make_api):
+    fake.fail_reads = True
+    data = await run(
+        make_api(), "kiyora_generate", profile="sdxl_fast", prompt="x", wait_seconds=5,
+    )
+    assert data["id"] == "j1" and data["status"] == "queued"
+    assert "accepted" in data["warning"] and "Do not resubmit" in data["warning"]
+    assert len(fake.posts) == 1
 
 
-async def test_studio_draft_counts_every_take_against_the_queue(fake, make_api):
-    fake.queue = {"queue_depth": 6, "running": 0}
-    with pytest.raises(AgentToolError):
-        await run(make_api(max_queue=8), "kiyora_studio_draft", project_id="p2", prompt="x", count=4)
-    fake.queue = {"queue_depth": 0, "running": 0}
-    data = await run(make_api(max_queue=8), "kiyora_studio_draft", project_id="p2", prompt="x", count=2)
-    assert [t["id"] for t in data["takes"]] == ["j1", "j2"] and data["item_id"] == "i1"
+async def test_a_slow_status_read_cannot_outlive_the_wait_budget(fake, make_api):
+    fake.read_delay = 0.5
+    started = time.monotonic()
+    data = await run(
+        make_api(max_wait_s=0.05), "kiyora_generate",
+        profile="sdxl_fast", prompt="x", wait_seconds=30,
+    )
+    assert time.monotonic() - started < 0.3
+    assert data["id"] == "j1" and data["status"] == "queued" and "warning" not in data
+
+
+async def test_a_draft_shares_one_wait_budget_across_its_takes(monkeypatch, fake, make_api):
+    monkeypatch.setattr(agent_tools, "POLL_S", 0.01)
+    fake.read_delay = 0.15
+    started = time.monotonic()
+    data = await run(
+        make_api(max_wait_s=0.2), "kiyora_studio_draft",
+        project_id="p2", prompt="x", count=2, wait_seconds=30,
+    )
+    assert time.monotonic() - started < 0.6
+    assert [t["id"] for t in data["takes"]] == ["j1", "j2"]
+    assert "j2" not in fake.polled

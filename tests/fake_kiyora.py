@@ -1,6 +1,7 @@
 """A stand-in for the Kiyora HTTP API, shared by the agent-tool and MCP tests."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -32,22 +33,31 @@ class FakeKiyora:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, Any]] = []
+        self.headers: list[httpx.Headers] = []
         self.queue = {"queue_depth": 0, "running": 0}
         self.polls = 0
+        self.polled: list[str] = []
+        self.fail_reads = False
+        self.read_delay = 0.0
 
     @property
     def posts(self) -> list[Any]:
         return [body for method, _, body in self.calls if method == "POST"]
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         path = request.url.path
         self.calls.append((request.method, path, body))
+        self.headers.append(request.headers)
         if path == "/api/health":
             return httpx.Response(200, json={
                 "app": "Kiyora", "version": "1.0.0",
                 "comfy": {"state": "ready", "ok": True, "pid": 1},
                 "llm": {"state": "stopped", "ok": False},
+            })
+        if path == "/api/queue":
+            return httpx.Response(200, json={
+                "queued": self.queue["queue_depth"], "running": self.queue["running"],
             })
         if path == "/api/metrics":
             return httpx.Response(200, json=self.queue)
@@ -57,26 +67,23 @@ class FakeKiyora:
             return httpx.Response(200, json={"profiles": PROFILES[:1]})
         if path == "/api/jobs" and request.method == "POST":
             return httpx.Response(200, json=job())
-        if path == "/api/jobs/j1":
+        if path in {"/api/jobs/j1", "/api/jobs/j2"}:
+            job_id = path.rsplit("/", 1)[1]
+            if self.fail_reads:
+                raise httpx.ReadTimeout("status read timed out", request=request)
+            if self.read_delay:
+                await asyncio.sleep(self.read_delay)
             self.polls += 1
+            self.polled.append(job_id)
             done = self.polls >= 2
             return httpx.Response(200, json=job(
+                job_id,
                 status="succeeded" if done else "running",
-                outputs=[{"path": "j1/a.png", "url": "/media/outputs/j1/a.png",
+                outputs=[{"path": f"{job_id}/a.png", "url": f"/media/outputs/{job_id}/a.png",
                           "kind": "image", "download_name": "kiyora_v1.0_x.png"}] if done else [],
             ))
         if path == "/api/jobs/missing":
             return httpx.Response(404, json={"detail": "Job not found"})
-        if path == "/api/studio/projects/p1":
-            return httpx.Response(200, json={
-                "id": "p1", "name": "P", "kind": "image", "template": "single", "stage": "draft",
-                "settings": {"draft_profile": "qwen_image_paid", "produce_profile": "flux3_edit"},
-                "items": [],
-            })
-        if path == "/api/studio/projects/p2":
-            return httpx.Response(200, json={
-                "id": "p2", "settings": {"draft_profile": "sdxl_fast"}, "items": [],
-            })
         if path == "/api/studio/projects/p2/draft":
             return httpx.Response(200, json={
                 "item": {"id": "i1"}, "jobs": [job("j1"), job("j2")],

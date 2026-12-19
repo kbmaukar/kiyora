@@ -498,6 +498,19 @@ def count_jobs(status: str | None = None, mode: str | None = None) -> int:
         return int(conn.execute(sql, params).fetchone()["n"])
 
 
+def active_queue_counts() -> dict[str, int]:
+    """Queued and running jobs across every scope: the one shared queue, cheaply."""
+    counts = {"queued": 0, "running": 0}
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM jobs "
+            "WHERE status IN ('queued', 'running') GROUP BY status"
+        ).fetchall()
+    for row in rows:
+        counts[row["status"]] = int(row["n"])
+    return counts
+
+
 def active_counts_by_mode() -> dict[str, dict[str, int]]:
     """Queued/running counts per scope, for the header's cross-scope hint."""
     scopes: dict[str, dict[str, int]] = {

@@ -24,6 +24,7 @@ from . import config
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 MAX_WAIT_S = 600
 POLL_S = 2.0
+FIRST_READ_S = 5.0
 TAKE_LIMIT = 8
 ANCHOR_KEYS = (
     "prompt", "negative", "seed", "media", "job_id", "upload_id", "continue_from", "profile",
@@ -158,7 +159,9 @@ class AgentAPI:
 
     async def call(self, method: str, path: str, *, json: Any = None, params: Any = None) -> Any:
         try:
-            response = await self.http.request(method, path, json=json, params=params)
+            response = await self.http.request(
+                method, path, json=json, params=params, headers=self._policy_headers(),
+            )
         except httpx.ConnectError as exc:
             raise AgentToolError(
                 f"Kiyora is not reachable at {self.settings.url}. Start it with `kiyora start`."
@@ -175,49 +178,69 @@ class AgentAPI:
             raise AgentToolError(f"Kiyora refused the request ({response.status_code}): {detail}")
         return response.json()
 
-    async def paid_profile_ids(self) -> set[str]:
-        data = await self.call("GET", "/api/profiles", params={"mode": "paid"})
-        return {
-            str(p["id"]) for p in data.get("profiles", [])
-            if "local" not in (p.get("modes") or ["local"])
-        }
-
-    async def require_local(self, *profile_ids: str | None) -> None:
-        """Refuse remote/paid profiles unless the operator enabled them."""
-        if self.settings.allow_paid:
-            return
-        wanted = {p for p in profile_ids if p}
-        blocked = wanted & await self.paid_profile_ids() if wanted else set()
-        if blocked:
-            raise AgentToolError(
-                f"{', '.join(sorted(blocked))} runs on a paid backend. Paid generation is off "
-                "for agents; the operator can set KIYORA_MCP_ALLOW_PAID=1 to allow it."
-            )
-
-    async def require_capacity(self, adding: int = 1) -> None:
-        metrics = await self.call("GET", "/api/metrics")
-        depth = int(metrics.get("queue_depth") or 0) + int(metrics.get("running") or 0)
-        if depth + adding > self.settings.max_queue:
-            raise AgentToolError(
-                f"The queue holds {depth} job(s) and the limit for agents is "
-                f"{self.settings.max_queue}. Wait for jobs to finish or cancel some."
-            )
+    def _policy_headers(self) -> dict[str, str]:
+        """The limits the server enforces on the real execution target and queue, so they
+        hold for every path (revise defaults, Studio profiles) rather than only for the
+        profile a tool was asked for."""
+        headers = {"X-Kiyora-Agent-Queue-Limit": str(self.settings.max_queue)}
+        if not self.settings.allow_paid:
+            headers["X-Kiyora-Agent-Scope"] = "local"
+        return headers
 
     async def job(self, job_id: str) -> dict[str, Any]:
         return await self.call("GET", f"/api/jobs/{job_id}")
 
-    async def wait(self, job_id: str, timeout_s: float) -> dict[str, Any]:
-        deadline = time.monotonic() + min(max(timeout_s, 0), self.settings.max_wait_s)
-        job = await self.job(job_id)
-        while job.get("status") not in TERMINAL and time.monotonic() < deadline:
-            await asyncio.sleep(min(POLL_S, max(deadline - time.monotonic(), 0.05)))
-            job = await self.job(job_id)
-        return job
+    def deadline(self, wait_seconds: float) -> float:
+        """A wall-clock deadline for one tool call's whole wait budget."""
+        return time.monotonic() + min(max(wait_seconds, 0), self.settings.max_wait_s)
 
-    async def finish(self, job: dict[str, Any], wait_seconds: int) -> dict[str, Any]:
-        if wait_seconds > 0 and job.get("status") not in TERMINAL:
-            job = await self.wait(str(job["id"]), wait_seconds)
-        return slim_job(job, self.base)
+    async def wait(
+        self,
+        job_id: str,
+        timeout_s: float,
+        *,
+        deadline: float | None = None,
+        known: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Poll until the job is terminal or the deadline passes, then return the last known
+        state. Status reads count against the deadline too, not just the sleeps."""
+        deadline = self.deadline(timeout_s) if deadline is None else deadline
+        job = known
+        while True:
+            remaining = deadline - time.monotonic()
+            if job is not None and (job.get("status") in TERMINAL or remaining <= 0):
+                return job
+            try:
+                job = await asyncio.wait_for(
+                    self.job(job_id), timeout=max(remaining, 0.01 if job else FIRST_READ_S),
+                )
+            except TimeoutError:
+                if job is None:
+                    raise AgentToolError(f"Reading job {job_id} timed out.") from None
+                return job
+            if job.get("status") in TERMINAL:
+                return job
+            await asyncio.sleep(min(POLL_S, max(deadline - time.monotonic(), 0)))
+
+    async def finish(
+        self, job: dict[str, Any], wait_seconds: int, *, deadline: float | None = None,
+    ) -> dict[str, Any]:
+        """The accepted job, optionally watched. A failure to watch is reported on the result,
+        never as a failed enqueue, so the caller keeps the id and does not resubmit."""
+        accepted = slim_job(job, self.base)
+        if wait_seconds <= 0 or job.get("status") in TERMINAL:
+            return accepted
+        try:
+            latest = await self.wait(str(job["id"]), wait_seconds, deadline=deadline, known=job)
+        except AgentToolError as exc:
+            return {
+                **accepted,
+                "warning": (
+                    f"Job {accepted['id']} was accepted, but its status could not be read "
+                    f"({exc}). Do not resubmit; check it with kiyora_get_job."
+                ),
+            }
+        return slim_job(latest, self.base)
 
     async def output_bytes(self, job: dict[str, Any], index: int) -> tuple[bytes, str]:
         outputs = job.get("outputs") or []
@@ -331,14 +354,15 @@ def get_tool(name: str) -> AgentTool:
 async def kiyora_status(api: AgentAPI) -> dict[str, Any]:
     """Report whether Kiyora, ComfyUI and the prompt LLM are ready, and the queue depth."""
     health = await api.call("GET", "/api/health")
-    metrics = await api.call("GET", "/api/metrics")
+    queue = await api.call("GET", "/api/queue")
     return {
         "app": health.get("app"),
         "version": health.get("version"),
         "comfy": {k: (health.get("comfy") or {}).get(k) for k in ("state", "ok")},
         "llm": {k: (health.get("llm") or {}).get(k) for k in ("state", "ok")},
-        "queued": metrics.get("queue_depth"),
-        "running": metrics.get("running"),
+        "queued": queue.get("queued"),
+        "running": queue.get("running"),
+        "queue_limit_for_agents": api.settings.max_queue,
         "paid_enabled_for_agents": api.settings.allow_paid,
         "read_only": api.settings.read_only,
     }
@@ -449,8 +473,6 @@ async def kiyora_generate(
     input_ids are upload ids for edit profiles (see kiyora_use_output_as_input).
     With wait_seconds > 0 the call waits that long for the result (capped by the server).
     """
-    await api.require_local(profile)
-    await api.require_capacity()
     job = await api.call("POST", "/api/jobs", json={
         "profile": profile,
         "prompt": prompt,
@@ -469,8 +491,6 @@ async def kiyora_revise_job(
     api: AgentAPI, job_id: str, revision: str, profile: str | None = None, wait_seconds: int = 0,
 ) -> dict[str, Any]:
     """Use a finished output as the reference and apply a text revision to it."""
-    await api.require_local(profile)
-    await api.require_capacity()
     payload: dict[str, Any] = {"revision": revision}
     if profile:
         payload["profile"] = profile
@@ -514,17 +534,6 @@ async def kiyora_studio_add_items(
     return slim_project(project, api.base)
 
 
-async def _require_project_local(api: AgentAPI, project_id: str, *extra: str | None) -> None:
-    if api.settings.allow_paid:
-        return
-    project = await api.call("GET", f"/api/studio/projects/{project_id}")
-    project_settings = project.get("settings") or {}
-    await api.require_local(
-        *extra,
-        *(project_settings.get(k) for k in ("draft_profile", "produce_profile", "animate_profile")),
-    )
-
-
 @_tool(writes=True)
 async def kiyora_studio_draft(
     api: AgentAPI, project_id: str, prompt: str, count: int = 4, profile: str | None = None,
@@ -532,12 +541,14 @@ async def kiyora_studio_draft(
 ) -> dict[str, Any]:
     """Draft cheap takes (1-8, random seeds) of a prompt so a direction can be chosen."""
     count = min(max(count, 1), 8)
-    await _require_project_local(api, project_id, profile)
-    await api.require_capacity(count)
     data = await api.call("POST", f"/api/studio/projects/{project_id}/draft", json={
         "prompt": prompt, "count": count, "profile": profile,
     })
-    jobs = [await api.finish(job, wait_seconds) for job in data.get("jobs", [])]
+    # One wait budget for the whole draft, not one per take.
+    deadline = api.deadline(wait_seconds)
+    jobs = [
+        await api.finish(job, wait_seconds, deadline=deadline) for job in data.get("jobs", [])
+    ]
     return {"item_id": (data.get("item") or {}).get("id"), "takes": jobs}
 
 
@@ -561,8 +572,6 @@ async def kiyora_studio_generate_item(
 
     prompt_revision adds extra direction to the item's prompt; params overrides item params.
     """
-    await _require_project_local(api, project_id)
-    await api.require_capacity()
     payload: dict[str, Any] = {"params": params or {}}
     if prompt_revision.strip():
         payload["revision"] = prompt_revision.strip()

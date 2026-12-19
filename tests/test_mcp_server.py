@@ -66,9 +66,7 @@ async def test_a_call_runs_the_tool_and_returns_structured_content(fake, make_se
 async def test_tool_failures_become_tool_errors(make_server):
     async with Client(make_server()) as sdk:
         missing = await sdk.call_tool("kiyora_get_job", {"job_id": "missing"})
-        paid = await sdk.call_tool("kiyora_generate", {"profile": "qwen_image_paid", "prompt": "x"})
     assert missing.is_error and "Job not found" in missing.content[0].text
-    assert paid.is_error and "paid backend" in paid.content[0].text
 
 
 def test_http_transport_refuses_a_non_loopback_host():
