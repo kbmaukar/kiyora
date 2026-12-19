@@ -211,7 +211,7 @@ import time
 import urllib.request
 
 want_llm = len(sys.argv) > 1 and sys.argv[1] == "1"
-url = os.environ.get("KIYORA_COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
+url = (os.environ.get("KIYORA_COMFY_URL") or "").strip().rstrip("/") or "http://127.0.0.1:8188"
 MB = 1024 * 1024
 
 

@@ -290,3 +290,58 @@ def test_launcher_help_does_not_require_project_or_system_python(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert "Usage: kiyora-wsl <command>" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("comfy_url", "expected_base"),
+    [
+        ("", "http://127.0.0.1:8188"),
+        ("   ", "http://127.0.0.1:8188"),
+        (" http://127.0.0.1:9999/ ", "http://127.0.0.1:9999"),
+    ],
+)
+def test_launcher_free_treats_blank_comfy_url_as_absent(
+    tmp_path, comfy_url, expected_base
+):
+    # Intercept urlopen in the launcher's Python child so no renderer is contacted.
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "sitecustomize.py").write_text(
+        "import os\n"
+        "import urllib.error\n"
+        "import urllib.request\n"
+        "def _record(request, *args, **kwargs):\n"
+        "    url = getattr(request, 'full_url', request)\n"
+        "    with open(os.environ['KIYORA_TEST_URL_LOG'], 'a', encoding='utf-8') as handle:\n"
+        "        handle.write(url + '\\n')\n"
+        "    raise urllib.error.URLError('intercepted')\n"
+        "urllib.request.urlopen = _record\n",
+        encoding="utf-8",
+    )
+    url_log = tmp_path / "urls.log"
+    (tmp_path / ".config" / "ai").mkdir(parents=True)
+    (tmp_path / ".config" / "ai" / "env.sh").write_text(
+        f'AI_HOME="{tmp_path / "ai"}"\n', encoding="utf-8"
+    )
+    launcher = config.BASE_DIR / "deploy" / "kiyora-wsl"
+    env = os.environ | {
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(shim),
+        "KIYORA_COMFY_URL": comfy_url,
+        "KIYORA_TEST_URL_LOG": str(url_log),
+    }
+
+    result = subprocess.run(
+        ["/bin/bash", str(launcher), "free"],
+        cwd=config.BASE_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "ComfyUI is not running" in result.stderr
+    requested = url_log.read_text(encoding="utf-8").splitlines()
+    assert requested == [expected_base + "/system_stats"]
