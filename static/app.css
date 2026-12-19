@@ -276,7 +276,9 @@ button:disabled { cursor: not-allowed; }
   border-color: var(--line-2);
   color: var(--faint);
   box-shadow: none;
+  font-weight: 500;
 }
+.primary:disabled .est-chip { background: transparent; color: var(--faint); }
 .primary.big { width: 100%; min-height: 36px; font-size: 14px; }
 .primary .est-chip {
   display: inline-flex;
@@ -1524,7 +1526,7 @@ body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
 }
 
 /* ---------- Studio ---------- */
-.studio-view .primary,
+.studio-view .primary:not(:disabled),
 #view-studio-btn.active { background: var(--grad-studio); }
 #btn-studio-draft { margin-left: auto; }
 
