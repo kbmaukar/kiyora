@@ -53,6 +53,7 @@ video, pick a profile, and get results — no node graphs.
 - [Development](#development)
 - [Troubleshooting](#troubleshooting)
 - [Known limits](#known-limits)
+- [License](#license)
 
 ---
 
@@ -1750,3 +1751,19 @@ data/                   runtime state (gitignored)
 - **Services do not autostart.** `loom start` is one command per WSL session.
 - **Assistant requires OpenCode** and a configured model/provider. Guide mode is
   read-only; Admin mode changes real files and can stop services.
+
+## License
+
+Kiyora's code is released under the [Apache License 2.0](LICENSE); see
+[NOTICE](NOTICE) for the copyright line. Contributions are accepted under the
+same licence (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+- **Models and assets are separate.** The licence covers this repository's code
+  only. Model weights, LoRAs and other downloaded assets keep their own terms
+  (for example the FLUX licences), and you must follow them.
+- **Generated content is your responsibility.** Kiyora applies no output
+  moderation; use it lawfully and within each model's licence.
+- **Names and logo.** "Kiyora", "Kira" and the Viewfinder Spark logo are not
+  licensed for use as the branding of another product. Apache-2.0 grants no
+  trademark rights.
+- **No warranty.** The software is provided "as is", as the licence states.

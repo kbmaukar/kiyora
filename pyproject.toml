@@ -3,6 +3,8 @@ name = "kiyora"
 version = "1.0.0"
 description = "Kiyora — a local prompt-to-media studio for ComfyUI"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
