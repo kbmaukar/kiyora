@@ -291,8 +291,8 @@ workflow projects that move through **draft → lock → produce**:
   item, and the modal gains **Accept A** / **Accept B** buttons for studio
   takes, so the winner can branch the item without leaving the comparison.
 - **Rail and board** group projects and starters under Image and Video:
-  Single Image, Image Series and Batch Edit for stills; Single Clip and Clip
-  Series for clips. Rename, refresh and delete live on each project
+  Canvas, Image Series and Batch Edit for stills; Motion and Clip Series for
+  clips. Rename, refresh and delete live on each project
   tile as icons, and the board ends with a dashed add-item tile. New Project
   asks Image or Video, then lists the templates for that media in a flat
   dropdown (no category headings). Each template carries a `draft_prompt` that

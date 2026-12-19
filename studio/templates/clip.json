@@ -1,6 +1,6 @@
 {
   "id": "clip",
-  "name": "Single Clip",
+  "name": "Motion",
   "kind": "video",
   "layout": "grid",
   "description": "Draft a short clip, lock the motion you like, then restyle or extend it.",

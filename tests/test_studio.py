@@ -260,7 +260,7 @@ def test_templates_are_loaded(temp_db):
 def test_legacy_template_ids_still_resolve(temp_db):
     for legacy, current in studio.LEGACY_TEMPLATE_IDS.items():
         assert studio.get_template(legacy)["id"] == current
-    assert studio.get_template(studio.DEFAULT_TEMPLATE)["name"] == "Single Image"
+    assert studio.get_template(studio.DEFAULT_TEMPLATE)["name"] == "Canvas"
 
 
 def test_template_samples_only_expose_existing_files(monkeypatch, tmp_path):
