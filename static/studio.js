@@ -22,6 +22,7 @@ const STUDIO = {
   batchJobs: new Map(),
   batchRequests: new Map(),
   projectRequest: 0,
+  resume: new Map(),
   editSources: new Map(),
   editProjectId: null,
   transfer: { projectId: null, source: null, detail: null, request: null },
@@ -2667,6 +2668,22 @@ async function unlockStudio() {
   }
 }
 
+// A bulk request that failed part-way has already written its items and queued some
+// takes. Show what exists and let the user resume it (Run pending), never resubmit it.
+async function reconcileStudioPartial(projectId, error, onCommitted) {
+  const data = error.data;
+  if (!data?.partial) return false;
+  STUDIO.batchJobs.set(projectId, new Map((data.jobs || []).map((job) => [job.id, job])));
+  STUDIO.resume.set(
+    projectId,
+    (data.items || []).filter((item) => item.pending).map((item) => item.id),
+  );
+  if (onCommitted) onCommitted(data);
+  toast(`${error.message} Use Run pending to queue the rest.`, "error");
+  if (STUDIO.project?.id === projectId) await refreshStudioProject();
+  return true;
+}
+
 async function batchStudioItems(generate) {
   const project = STUDIO.project;
   if (!project) return;
@@ -2725,7 +2742,10 @@ async function batchStudioItems(generate) {
       await refreshStudioProject();
     }
   } catch (error) {
-    if (STUDIO.project?.id === projectId) toast(error.message, "error");
+    const handled = await reconcileStudioPartial(projectId, error, () => {
+      if (field.value === submittedText) field.value = "";
+    });
+    if (!handled && STUDIO.project?.id === projectId) toast(error.message, "error");
   } finally {
     if (STUDIO.batchRequests.get(projectId)?.token === request.token) {
       STUDIO.batchRequests.delete(projectId);
@@ -2825,6 +2845,7 @@ function setStudioEditSources(projectId, sources) {
 
 function renderStudioEditPanel() {
   const project = STUDIO.project;
+  renderStudioRunPending(project);
   const edit = studioIsEdit(project);
   const list = $("#studio-edit-sources");
   if (!list) return;
@@ -2853,11 +2874,25 @@ function renderStudioEditPanel() {
   const ready = sources.length > 0 && !busy;
   $("#btn-studio-edit-add").disabled = !ready;
   $("#btn-studio-edit-run").disabled = !ready;
-  const pending = studioPendingItems(project).length;
+}
+
+// Edit boards always offer to run what is waiting; other boards only after a bulk
+// request failed part-way, and then only for the items that request created.
+function studioResumeItems(project) {
+  if (!project) return [];
+  const resume = STUDIO.resume.get(project.id);
+  const pending = studioPendingItems(project);
+  if (resume) return pending.filter((item) => resume.includes(item.id));
+  return studioIsEdit(project) ? pending : [];
+}
+
+function renderStudioRunPending(project) {
   const run = $("#btn-studio-run-pending");
-  run.classList.toggle("hidden", !pending);
-  run.disabled = busy;
-  run.textContent = `Run pending (${pending})`;
+  if (!run) return;
+  const count = studioResumeItems(project).length;
+  run.classList.toggle("hidden", !count);
+  run.disabled = Boolean(project && STUDIO.batchRequests.has(project.id));
+  run.textContent = `Run pending (${count})`;
 }
 
 async function stageStudioEditFiles(fileList) {
@@ -2932,7 +2967,13 @@ async function submitStudioBatchEdit(generate) {
     );
     if (STUDIO.project?.id === projectId) await refreshStudioProject();
   } catch (error) {
-    toast(error.message, "error");
+    const handled = await reconcileStudioPartial(projectId, error, () => {
+      setStudioEditSources(
+        projectId,
+        studioEditSources(projectId).filter((source) => !sent.includes(source.id)),
+      );
+    });
+    if (!handled) toast(error.message, "error");
   } finally {
     STUDIO.batchRequests.delete(projectId);
     if (STUDIO.project?.id === projectId) renderStudioEditPanel();
@@ -2945,18 +2986,21 @@ async function runStudioPending() {
   STUDIO.batchRequests.set(project.id, { token: Symbol("studio-run") });
   renderStudioEditPanel();
   try {
+    const resume = STUDIO.resume.get(project.id);
     const result = await api(
       "/api/studio/projects/" + encodeURIComponent(project.id) + "/run-pending",
-      { method: "POST", json: {} },
+      { method: "POST", json: resume ? { item_ids: resume } : {} },
     );
+    STUDIO.resume.delete(project.id);
     STUDIO.batchJobs.set(
       project.id,
       new Map((result.jobs || []).map((job) => [job.id, job])),
     );
-    toast(`Queued ${result.jobs.length} edits`, "ok");
+    toast(`Queued ${result.jobs.length} takes`, "ok");
     if (STUDIO.project?.id === project.id) await refreshStudioProject();
   } catch (error) {
-    toast(error.message, "error");
+    const handled = await reconcileStudioPartial(project.id, error);
+    if (!handled) toast(error.message, "error");
   } finally {
     STUDIO.batchRequests.delete(project.id);
     if (STUDIO.project?.id === project.id) renderStudioEditPanel();

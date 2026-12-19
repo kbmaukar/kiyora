@@ -1630,8 +1630,8 @@ def _require_job(job_id: str) -> dict:
     return job
 
 
-async def _make_runtime_job(data: JobCreate) -> dict:
-    profile = registry.profiles.get(data.profile)
+async def _ensure_runtime_ready(profile) -> None:
+    """Refresh the verified-renderer gate for a runtime profile, as enqueueing would."""
     if profile is not None and profile.runtime:
         refresh = getattr(model_setup, "refresh_profile_gate", None)
         if refresh is not None:
@@ -1641,6 +1641,10 @@ async def _make_runtime_job(data: JobCreate) -> dict:
                 raise WorkflowError(
                     f"Profile {profile.id} requires a verified renderer: {exc.message}"
                 ) from exc
+
+
+async def _make_runtime_job(data: JobCreate) -> dict:
+    await _ensure_runtime_ready(registry.profiles.get(data.profile))
     return _make_job(data)
 
 
@@ -5398,6 +5402,19 @@ async def _studio_region_inputs(
     return ordered, f"{prompt}\n\n{hint}".strip(), plan
 
 
+def _studio_check_profile(project: dict, profile) -> None:
+    if profile.utility:
+        raise HTTPException(400, f"Utility profile {profile.id} cannot make studio items")
+    target = studio.output_media(project)
+    if profile.kind != target:
+        hint = ("Make a video project to produce clips."
+                if target == "image" else "Use an image profile in an image project.")
+        raise HTTPException(
+            400,
+            f"{profile.name} makes {profile.kind}, but this project produces {target}. {hint}",
+        )
+
+
 async def _studio_job(
     project: dict,
     item: dict,
@@ -5410,16 +5427,7 @@ async def _studio_job(
         raise HTTPException(400, "profile must be a string")
     profile_id = _studio_profile_id(project, requested_profile, produce=produce)
     profile = registry.get(profile_id)
-    if profile.utility:
-        raise HTTPException(400, f"Utility profile {profile.id} cannot make studio items")
-    target = studio.output_media(project)
-    if profile.kind != target:
-        hint = ("Make a video project to produce clips."
-                if target == "image" else "Use an image profile in an image project.")
-        raise HTTPException(
-            400,
-            f"{profile.name} makes {profile.kind}, but this project produces {target}. {hint}",
-        )
+    _studio_check_profile(project, profile)
     merged_item = {
         **item,
         "params": {
@@ -5734,17 +5742,86 @@ async def studio_batch_items(project_id: str, payload: dict):
         "prompt": prompt,
         "params": params,
     } for prompt in prompts]
+    if payload.get("generate"):
+        await _studio_preflight(project_id, payload)
     try:
         items = studio.add_items(project_id, specs)
     except studio.StudioError as exc:
         raise HTTPException(400, str(exc)) from exc
-    jobs = await _studio_run_items(project_id, items, payload) if payload.get("generate") else []
-    event("studio_batch", project=project_id, items=len(items), jobs=len(jobs))
+    return await _studio_batch_response(project_id, items, payload, "studio_batch")
+
+
+async def _studio_preflight(project_id: str, payload: dict) -> None:
+    """Check what a bulk generate can be checked for before any item is written."""
+    project = db.get_project(project_id) or {}
+    requested = payload.get("profile")
+    if requested is not None and not isinstance(requested, str):
+        raise HTTPException(400, "profile must be a string")
+    profile = registry.get(_studio_profile_id(project, requested, produce=True))
+    _studio_check_profile(project, profile)
+    _require_agent_scope(profile)
+    await _ensure_runtime_ready(profile)
+
+
+async def _studio_batch_response(
+    project_id: str, items: list[dict], payload: dict, event_name: str,
+) -> dict | JSONResponse:
+    jobs: list[dict] = []
+    if payload.get("generate"):
+        try:
+            jobs = await _studio_run_items(project_id, items, payload)
+        except _BatchPartial as partial:
+            event(event_name + "_partial", project=project_id, items=len(items),
+                  jobs=len(partial.jobs), status=partial.status)
+            return _studio_partial_response(project_id, items, partial)
+    event(event_name, project=project_id, items=len(items), jobs=len(jobs))
     return {
         "items": [_studio_item_view(item) for item in items],
         "jobs": jobs,
         "project": _studio_detail(project_id),
     }
+
+
+class _BatchPartial(Exception):
+    """Some takes of a bulk request were queued before one failed; nothing is rolled back."""
+
+    def __init__(self, status: int, message: str, jobs: list[dict], total: int) -> None:
+        super().__init__(message)
+        self.status = status
+        self.jobs = jobs
+        self.total = total
+
+
+def _job_failure(exc: Exception) -> tuple[int, str]:
+    if isinstance(exc, HTTPException):
+        return exc.status_code, str(exc.detail)
+    if isinstance(exc, WorkflowError):
+        return 400, str(exc)
+    if isinstance(exc, paid.PaidError):
+        return 409, str(exc)
+    if isinstance(exc, rating_policy.RatingPolicyError):
+        return 403, str(exc)
+    if isinstance(exc, ComfyError):
+        return 502, str(exc)
+    return 500, f"Internal error: {exc.__class__.__name__}: {exc}"
+
+
+def _studio_partial_response(
+    project_id: str, items: list[dict], partial: _BatchPartial,
+) -> JSONResponse:
+    """The usual error body plus what was committed, so the client can reconcile its board
+    and resume the same items (Run pending) instead of resubmitting."""
+    return JSONResponse(
+        {
+            "detail": f"{partial} ({len(partial.jobs)} of {partial.total} queued; "
+                      "the items stay on the board)",
+            "partial": True,
+            "items": [_studio_item_view(item) for item in items],
+            "jobs": partial.jobs,
+            "project": _studio_detail(project_id),
+        },
+        status_code=partial.status,
+    )
 
 
 def _studio_item_pending(item: dict, jobs: list[dict] | None = None) -> bool:
@@ -5762,24 +5839,43 @@ def _studio_pending_items(project_id: str) -> list[dict]:
     return [item for item in db.list_project_items(project_id) if _studio_item_pending(item)]
 
 
-async def _studio_run_items(project_id: str, items: list[dict], payload: dict) -> list[dict]:
-    """Queue one take per item: the single enqueue path behind batch, batch edit and run pending."""
+_run_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _project_lock(project_id: str) -> asyncio.Lock:
+    locks = _run_locks.setdefault(asyncio.get_running_loop(), {})
+    return locks.setdefault(project_id, asyncio.Lock())
+
+
+async def _studio_run_items(
+    project_id: str, items: list[dict], payload: dict, *, only_pending: bool = False,
+) -> list[dict]:
+    """Queue one take per item: the single enqueue path behind batch, batch edit and run pending.
+
+    A failure after some takes were queued raises `_BatchPartial` with those jobs; nothing
+    queued is undone. `only_pending` re-checks each item right before it is enqueued.
+    """
     profile = payload.get("profile")
     if profile is not None and not isinstance(profile, str):
         raise HTTPException(400, "profile must be a string")
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
     project = db.get_project(project_id) or {}
     jobs: list[dict] = []
-    try:
-        for item in items:
+    for item in items:
+        if only_pending:
+            fresh = db.get_project_item(item["id"])
+            if not fresh or not _studio_item_pending(fresh):
+                continue
+            item = fresh
+        try:
             jobs.append(await _studio_job(
                 project, item, {"profile": profile, "params": params}, produce=True,
             ))
-    except HTTPException as exc:
-        raise HTTPException(
-            exc.status_code,
-            f"{exc.detail} ({len(jobs)} of {len(items)} queued; the items stay on the board)",
-        ) from exc
+        except Exception as exc:
+            status, message = _job_failure(exc)
+            raise _BatchPartial(status, message, jobs, len(items)) from exc
     return jobs
 
 
@@ -5819,24 +5915,37 @@ async def studio_batch_edit(project_id: str, payload: dict):
             "params": params,
             "reference_ids": [upload_id],
         })
+    if payload.get("generate"):
+        await _studio_preflight(project_id, payload)
     try:
         items = studio.add_items(project_id, specs)
     except studio.StudioError as exc:
         raise HTTPException(400, str(exc)) from exc
-    jobs = await _studio_run_items(project_id, items, payload) if payload.get("generate") else []
-    event("studio_batch_edit", project=project_id, items=len(items), jobs=len(jobs))
-    return {"items": [_studio_item_view(item) for item in items], "jobs": jobs,
-            "project": _studio_detail(project_id)}
+    return await _studio_batch_response(project_id, items, payload, "studio_batch_edit")
 
 
 @app.post("/api/studio/projects/{project_id}/run-pending")
 async def studio_run_pending(project_id: str, payload: dict | None = None):
     """Queue every board item that has no take in flight and none accepted."""
     _require_studio_project(project_id)
-    items = _studio_pending_items(project_id)
-    if not items:
-        raise HTTPException(400, "Nothing is waiting to run")
-    jobs = await _studio_run_items(project_id, items, payload or {})
+    payload = payload or {}
+    # Select and enqueue under one per-project lock, and re-check each item at the
+    # moment it is enqueued, so overlapping requests cannot give one item two takes.
+    async with _project_lock(project_id):
+        items = _studio_pending_items(project_id)
+        wanted = payload.get("item_ids")
+        if wanted is not None:
+            if not isinstance(wanted, list):
+                raise HTTPException(400, "item_ids must be a list")
+            items = [item for item in items if item["id"] in {str(w) for w in wanted}]
+        if not items:
+            raise HTTPException(400, "Nothing is waiting to run")
+        await _studio_preflight(project_id, payload)
+        try:
+            jobs = await _studio_run_items(project_id, items, payload, only_pending=True)
+        except _BatchPartial as partial:
+            event("studio_run_pending_partial", project=project_id, jobs=len(partial.jobs))
+            return _studio_partial_response(project_id, items, partial)
     event("studio_run_pending", project=project_id, jobs=len(jobs))
     return {"jobs": jobs, "project": _studio_detail(project_id)}
 

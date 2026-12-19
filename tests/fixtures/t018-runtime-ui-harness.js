@@ -190,6 +190,7 @@ let workflowDeferred = false;
 let resolveWorkflow;
 let workflowStringDetail = false;
 let batchDeferred = false;
+let batchPartialMode = false;
 let resolveBatch;
 let recoveryDeferred = false;
 let resolveRecovery;
@@ -301,6 +302,15 @@ const fetch = async (url, options = {}) => {
     return response;
   }
   if (url.endsWith("/api/studio/projects/project-1/batch")) {
+    if (batchPartialMode) {
+      return jsonResponse({
+        detail: "Renderer is no longer ready (1 of 2 queued; the items stay on the board)",
+        partial: true,
+        items: [{ id: "item-1", pending: false }, { id: "item-2", pending: true }],
+        jobs: [{ id: "batch-job-1", status: "queued" }],
+        project: { id: "project-1", items: [] },
+      }, 400);
+    }
     const response = jsonResponse({
       items: [{ id: "item-1" }],
       jobs: [{
@@ -433,6 +443,7 @@ globalThis.t018UiHarness = {
   renderStudioBatchProgress,
   syncStudioBatchControls,
   submitStudioBatchEdit,
+  studioResumeItems,
   importStudioBundle,
   loadStudioTransferSource,
   studioEditSources,
@@ -727,6 +738,28 @@ async function main() {
     bySelector("#studio-batch-progress").classList.contains("hidden"),
     true,
   );
+
+  // A batch that fails part-way keeps nothing to resubmit and offers to resume its items.
+  harness.STUDIO.project = { id: "project-1", items: [] };
+  bySelector("#studio-batch-prompts").value = "one\ntwo";
+  batchPartialMode = true;
+  await harness.batchStudioItems(true);
+  batchPartialMode = false;
+  assert.equal(bySelector("#studio-batch-prompts").value, "");
+  assert.deepEqual(harness.STUDIO.resume.get("project-1"), ["item-2"]);
+  harness.STUDIO.project = {
+    id: "project-1",
+    items: [
+      { id: "item-1", pending: false },
+      { id: "item-2", pending: true },
+      { id: "template-item", pending: true },
+    ],
+  };
+  assert.deepEqual(
+    harness.studioResumeItems(harness.STUDIO.project).map((item) => item.id),
+    ["item-2"],
+  );
+  harness.STUDIO.resume.clear();
 
   // A batch edit finishing for project A must not clear what is staged for B.
   const staged = (id) => ({ id, name: id, url: `/media/inputs/${id}` });

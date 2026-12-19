@@ -1823,6 +1823,117 @@ def test_batch_edit_makes_one_item_per_source_and_runs_the_edit_profile(
         assert [db.get_job(job["id"])["inputs"] for job in jobs] == [["src-one"], ["src-two"]]
 
 
+def _unlocked_profiles(monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+
+
+def _fake_enqueue(monkeypatch, fail_on: int | None = None):
+    """Replace job creation: the Nth call (1-based) fails like a renderer going away."""
+    from app import main
+    from app.workflows import WorkflowError
+
+    calls = {"n": 0}
+
+    def make(data):
+        calls["n"] += 1
+        if calls["n"] == fail_on:
+            raise WorkflowError("Renderer is no longer ready")
+        return db.create_job({
+            "id": f"{calls['n']:032d}", "profile": data.profile, "prompt": data.prompt,
+            "status": "queued", "project_id": data.project_id, "item_id": data.item_id,
+            "created_at": db.now_iso(),
+        })
+
+    monkeypatch.setattr(main, "_make_job", make)
+    return calls
+
+
+def test_batch_failing_after_some_takes_reports_them_and_resumes_without_repeating(
+    temp_db_for_api, monkeypatch,
+):
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    calls = _fake_enqueue(monkeypatch, fail_on=2)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Batch"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        failed = client.post(f"{base}/batch", json={"prompts": "one\ntwo", "generate": True})
+        body = failed.json()
+        assert failed.status_code == 400 and body["partial"] is True
+        assert "Renderer is no longer ready" in body["detail"]
+        assert "1 of 2 queued" in body["detail"] and "stay on the board" in body["detail"]
+        assert len(body["items"]) == 2 and len(body["jobs"]) == 1
+        assert [i["pending"] for i in body["project"]["items"]] == [False, True]
+
+        resumed = client.post(f"{base}/run-pending", json={})
+        assert resumed.status_code == 200 and len(resumed.json()["jobs"]) == 1
+        board = client.get(base).json()["items"]
+        assert len(board) == 2 and all(len(i["jobs"]) == 1 for i in board)
+    assert calls["n"] == 3
+
+
+def test_batch_checks_the_renderer_before_writing_anything(temp_db_for_api, monkeypatch):
+    from app import main
+    from app.workflows import WorkflowError
+
+    _unlocked_profiles(monkeypatch)
+
+    async def not_ready(profile):
+        raise WorkflowError("Profile needs a verified renderer")
+
+    monkeypatch.setattr(main, "_ensure_runtime_ready", not_ready)
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={"name": "Batch"}).json()
+        base = f"/api/studio/projects/{project['id']}"
+        refused = client.post(f"{base}/batch", json={"prompts": "one\ntwo", "generate": True})
+        assert refused.status_code == 400 and "partial" not in refused.json()
+        assert client.get(base).json()["items"] == []
+
+
+async def test_overlapping_run_pending_requests_queue_one_take(temp_db_for_api, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from app import main
+
+    _unlocked_profiles(monkeypatch)
+    gate = asyncio.Event()
+
+    async def runtime_job(data):
+        await gate.wait()
+        return db.create_job({
+            "id": f"{len(db.jobs_for_item(data.item_id)):032d}", "profile": data.profile,
+            "prompt": data.prompt, "status": "queued", "project_id": data.project_id,
+            "item_id": data.item_id, "created_at": db.now_iso(),
+        })
+
+    monkeypatch.setattr(main, "_make_runtime_job", runtime_job)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://kiyora.test",
+    ) as client:
+        project = (await client.post("/api/studio/projects", json={"name": "Race"})).json()
+        base = f"/api/studio/projects/{project['id']}"
+        item = (await client.post(f"{base}/items", json={
+            "items": [{"kind": "view", "prompt": "front"}],
+        })).json()["items"][0]
+        first = asyncio.create_task(client.post(f"{base}/run-pending", json={}))
+        second = asyncio.create_task(client.post(f"{base}/run-pending", json={}))
+        for _ in range(50):
+            await asyncio.sleep(0)
+        gate.set()
+        results = await asyncio.gather(first, second)
+    assert sorted(r.status_code for r in results) == [200, 400]
+    assert len(db.jobs_for_item(item["id"])) == 1
+
+
 def test_run_pending_skips_items_with_takes_in_flight(temp_db_for_api, monkeypatch):
     from app import main
 

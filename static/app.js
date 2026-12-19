@@ -960,7 +960,10 @@ async function api(path, opts = {}) {
       : typeof detail === "string"
         ? detail
         : JSON.stringify(detail || data);
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
   return data;
 }
