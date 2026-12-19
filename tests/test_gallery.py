@@ -249,9 +249,10 @@ def test_gallery_hydrates_only_the_requested_page_once(
 ):
     import app.main as main
 
-    _job("page-one")
-    _job("page-two")
-    _job("page-three")
+    # Explicit timestamps: three jobs created back to back can share a millisecond.
+    _job("page-one", created_at="2026-01-01T00:00:01.000+00:00")
+    _job("page-two", created_at="2026-01-01T00:00:02.000+00:00")
+    _job("page-three", created_at="2026-01-01T00:00:03.000+00:00")
     original_hydrate = main._gallery_item
     original_resolve = main._registered_output_path
     hydrated: list[str] = []
