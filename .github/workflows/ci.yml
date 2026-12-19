@@ -93,4 +93,5 @@ jobs:
 
       - name: Extended tests
         timeout-minutes: 2
-        run: pytest -q -m "not critical" -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py
+        # The MCP SDK suite is critical and needs the mcp extra, which only Validate installs.
+        run: pytest -q -m "not critical" -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py --ignore=tests/test_mcp_server.py
