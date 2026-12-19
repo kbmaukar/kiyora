@@ -18,9 +18,10 @@ Before opening a pull request:
 CI's **Validate** job is the required gate and stays around a minute: lint, the
 `critical` tests, a syntax check of every `static/*.js` and a package build.
 **Extended** runs the rest of the suite for any change except a short fast-only
-list (frontend assets, root docs, and app modules only critical tests import;
-see `scripts/ci_applicability.py`, which has its own test), or on demand from
-the Actions tab. Budgets: a job is capped at 5 minutes and a test step at 2.
+list (root docs and a few leaf app modules critical tests cover directly; see
+`scripts/ci_applicability.py`, which has its own test), or on demand from
+the Actions tab. Frontend assets are not exempt: the installed-wheel smoke
+serves them. Budgets: a job is capped at 5 minutes and a test step at 2.
 
 Pick the cheapest layer that catches the failure:
 

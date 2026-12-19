@@ -5,9 +5,9 @@ Reads NUL-separated changed paths on stdin (`git diff --name-only -z`) and print
 the slower launcher/setup/runtime suites (`pytest -m "not critical"`).
 
 Extended is the default. Those suites read config, the model catalog, templates,
-workflows, docs and packaged assets, so only paths on the short fast-only lists
-below skip them. `tests/test_ci_applicability.py` checks that no fast-only app
-module is imported directly by an extended suite.
+workflows, docs and packaged assets (the installed-wheel smoke serves
+static/app.js), so only the short fast-only lists below skip them. Keep them
+short: this is not a dependency graph.
 """
 
 from __future__ import annotations
@@ -22,13 +22,10 @@ FAST_ONLY_FILES = frozenset({
     "README.md", "CONTRIBUTING.md", "AGENTS.md", "BRANDS.md", "LICENSE", "NOTICE",
     "tests/fake_kiyora.py",
 })
-# Served frontend assets: the critical frontend contract tests cover them.
-FAST_ONLY_PREFIXES = ("static/",)
-# App modules only the critical tier tests directly.
+# Leaf app modules the critical tests cover directly. Anything else, including all
+# of static/, templates/ and docs/, may be read by an extended suite.
 FAST_ONLY_MODULES = frozenset({
-    "actions", "agent_tools", "comfy", "editor_contract", "editor_inpaint", "mcp_server",
-    "media", "naming", "output_capabilities", "paid", "presets", "recipes", "region_edit",
-    "schemas", "studio_transfer", "webhooks", "workflow_import",
+    "actions", "agent_tools", "mcp_server", "recipes", "studio_transfer", "webhooks",
 })
 
 
@@ -42,7 +39,7 @@ def _critical_modules() -> frozenset[str]:
 
 
 def _needs_extended(path: str, critical: frozenset[str]) -> bool:
-    if path in FAST_ONLY_FILES or path.startswith(FAST_ONLY_PREFIXES):
+    if path in FAST_ONLY_FILES:
         return False
     parts = Path(path).parts
     stem = Path(path).stem
