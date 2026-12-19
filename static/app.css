@@ -3017,3 +3017,10 @@ body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
 .region-mark { position: absolute; box-sizing: border-box; border: 2px solid var(--signal); box-shadow: 0 0 0 9999px rgba(5, 8, 12, 0.5); }
 .region-mark.stale { border-style: dashed; border-color: var(--warn); }
 .studio-region-warn { color: var(--warn); }
+
+/* Gradient fills must paint under the transparent 1px border too; otherwise the far
+   colour tiles into the edge and the outline looks uneven. Kept last so it outranks
+   the `background` shorthands above, which reset the origin. */
+.primary, .studio-view .primary:not(:disabled), .seg.sig > .on,
+.view-switch .mode-option.active, #view-studio-btn.active,
+body[data-view="studio"] .view-switch .mode-option.active { background-origin: border-box; }
