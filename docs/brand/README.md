@@ -13,11 +13,11 @@ here is in [`../brand-candidates/logos.html`](../brand-candidates/logos.html)
 |---|---|
 | `kiyora-mark-currentcolor.svg` | Preferred for inline SVG in templates: the frame takes `currentColor`, the spark keeps its gradient |
 | `kiyora-mark-on-dark.svg` | `<img>` or exports on dark backgrounds (frame `#e7eef7`) |
-| `kiyora-mark-on-light.svg` | `<img>` or exports on light backgrounds (frame `#15171a`) |
+| `kiyora-mark-on-light.svg` | `<img>` or exports on light backgrounds (frame `#15171a`, spark solid `#5b5bd6`) |
 | `kiyora-mark-paid-on-dark.svg` | Header mark while the Paid scope is active (gold spark) |
 | `favicon.svg` | Browser favicon and app icon: the mark on a `#0a0e14` rounded tile |
 | `kira-spark-currentcolor.svg` | Preferred for Kira in the UI (assistant button, drawer header, message avatar) |
-| `kira-spark.svg` | Kira on dark backgrounds (`#8b8cf8`) |
+| `kira-spark.svg` | Kira on dark backgrounds (`#67e8f9`, the same cyan as the Kiyora spark) |
 | `kira-spark-on-light.svg` | Kira on light backgrounds (`#5b5bd6`, which passes AA for non-text contrast) |
 
 ## Geometry
@@ -36,8 +36,8 @@ here is in [`../brand-candidates/logos.html`](../brand-candidates/logos.html)
 | Part | Local / default | Paid scope |
 |---|---|---|
 | Frame | Text colour (`--text` `#e7eef7` dark; `#15171a` light) | Unchanged |
-| Spark | `--accent` → `--accent-3` (`#6ee7b7` → `#67e8f9`, 135°) | `--paid-1` → `--paid-2` (`#fde047` → `#eab308`) |
-| Kira | `--accent-2` `#8b8cf8` (dark), `#5b5bd6` (light) | Unchanged (Kira is never gold) |
+| Spark | Dark: `--accent` → `--accent-3` (`#6ee7b7` → `#67e8f9`, 135°). Light: solid `#5b5bd6` | `--paid-1` → `--paid-2` (`#fde047` → `#eab308`) |
+| Kira | Matches the Kiyora spark: `#67e8f9` (dark), `#5b5bd6` (light) | Unchanged (Kira is never gold) |
 
 The Paid swap mirrors today's behaviour, where the logo tile turns gold in
 Paid. Gold stays reserved for Paid; never use it on Kira or outside that scope.

@@ -116,8 +116,9 @@ something verified in the specimens, it says so.
   header).
 - **Clear space:** at least one bracket arm (14 of 64 units) on all sides.
   **Minimum size:** mark 16 px.
-- **Colour:** the frame takes the text colour (`currentColor`), the spark is the
-  mint → cyan gradient (`#6ee7b7` → `#67e8f9`, 135°). In the app the mark does
+- **Colour:** the frame takes the text colour (`currentColor`). On Tide (dark)
+  the spark is the mint → cyan gradient (`#6ee7b7` → `#67e8f9`, 135°); on Mist
+  (light) it is solid Kira purple `#5b5bd6` (`--star-a`/`--star-b`). In the app the mark does
   **not** change with a paid profile: gold is a chip on the profile and on
   Generate only (the gold-spark file is for exports). The favicon and app icons
   set the mark on `#0a0e14`.
@@ -129,8 +130,9 @@ something verified in the specimens, it says so.
 
 ### Kira
 
-- Mark: the **spark on its own**, violet (`--kira`: `#8b8cf8` on Tide, `#5b5bd6`
-  on Mist). Never gold, never inside the brackets, never a face or mascot.
+- Mark: the **spark on its own**, in the Kiyora star's colour: cyan `#67e8f9` on
+  Tide and purple `#5b5bd6` on Mist (`--star-kira`; `--kira` stays violet for
+  text and edges). Never gold, never inside the brackets, never a face or mascot.
   12 px minimum; 16–20 px in the UI.
 - States: idle is static; thinking and streaming pulse the opacity (2.4 s); the
   button shows a dashed outline and a muted spark when the assistant is
@@ -225,8 +227,8 @@ something verified in the specimens, it says so.
 
 | Asset | Path and format |
 |---|---|
-| Mark | `static/brand/kiyora-mark.svg` (on dark), `kiyora-mark-on-light.svg`, `kiyora-mark-paid-on-dark.svg` (exports only); the header uses the inline SVG (`templates/index.html`, `templates/_brand_mark.html`) so the frame follows `currentColor` |
-| Kira mark | `static/brand/kira-mark.svg` (`#8b8cf8`), `kira-mark-on-light.svg` (`#5b5bd6`); in the UI an inline spark filled with `--kira` |
+| Mark | `static/brand/kiyora-mark.svg` (on dark), `kiyora-mark-on-light.svg` (purple spark), `kiyora-mark-paid-on-dark.svg` (exports only); the header uses the inline SVG (`templates/index.html`, `templates/_brand_mark.html`) so the frame follows `currentColor` |
+| Kira mark | `static/brand/kira-mark.svg` (`#67e8f9`), `kira-mark-on-light.svg` (`#5b5bd6`); in the UI an inline spark filled with `--star-kira` |
 | Wordmark | Live text, condensed grotesk 700, +0.32 em, uppercase. No SVG file and no web font |
 | Favicon / app icon | `static/favicon.svg` (primary, mark on a `#0a0e14` tile), `favicon-32.png`, `apple-touch-icon-180.png`, `icon-512.png`; the last two export from `static/brand/app-icon-fullbleed.svg` (full-bleed square, mark at 78 %) |
 | Tab icon (busy) | `static/tab-icon.js` swaps the favicon for eight pre-rendered mint → cyan spark frames with a pulsing halo while the queue is active (favicons cannot run CSS or SMIL animation); it restores the stock icons when idle and holds one mid-glow frame under `prefers-reduced-motion` |

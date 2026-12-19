@@ -66,6 +66,9 @@
   --mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-brand: "Avenir Next Condensed", "DIN Condensed", "Arial Narrow", sans-serif;
   --kira: #8b8cf8;
+  --star-a: #6ee7b7;
+  --star-b: #67e8f9;
+  --star-kira: #67e8f9;
   --scrim: rgba(3, 6, 10, 0.72);
   --media-bg: #070b10;
   --stage: radial-gradient(60% 55% at 50% 45%, #12202f 0%, #0a1119 75%, #070b10 100%);
@@ -104,6 +107,9 @@
   --hi: inset 0 1px 0 rgba(255, 255, 255, 0.55);
   --shadow: 0 18px 50px rgba(30, 60, 80, 0.2);
   --kira: #5b5bd6;
+  --star-a: #5b5bd6;
+  --star-b: #5b5bd6;
+  --star-kira: #5b5bd6;
   --scrim: rgba(12, 22, 34, 0.45);
 }
 
@@ -622,6 +628,8 @@ button.chip:hover { filter: brightness(1.15); }
   stroke-linecap: square;
 }
 .mk-spark { fill: url(#kiyora-spark); }
+.mk-stop-a { stop-color: var(--star-a); }
+.mk-stop-b { stop-color: var(--star-b); }
 .brand-name {
   font: 700 16px/1 var(--font-brand);
   letter-spacing: 0.32em;
@@ -700,7 +708,7 @@ html.theme-shift, html.theme-shift *, html.theme-shift *::before, html.theme-shi
 }
 
 /* Kira's mark: a four-point spark, never gold */
-.kira-mark { width: 18px; height: 18px; flex: 0 0 auto; overflow: visible; color: var(--kira); }
+.kira-mark { width: 18px; height: 18px; flex: 0 0 auto; overflow: visible; color: var(--star-kira); }
 .kira-mark .kira-spark { fill: currentColor; transform-box: fill-box; transform-origin: center; }
 #btn-chat { position: relative; gap: 6px; }
 #btn-chat[aria-expanded="true"] { background: var(--signal-tint); border-color: var(--signal); }
