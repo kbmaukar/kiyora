@@ -8,15 +8,15 @@ Before opening a pull request:
 
 ```bash
 .venv/bin/ruff check .
-.venv/bin/pytest -q -m critical   # what CI's Validate runs (~30 s)
+.venv/bin/pytest -q -n auto -m critical   # what CI's Validate runs (~10 s)
 .venv/bin/pytest -q               # full suite, run it when you touch setup,
                                   # launcher, runtime or packaging code
 ```
 
 ## Tests
 
-CI's **Validate** job is the required gate and stays around a minute: lint, the
-`critical` tests, a syntax check of every `static/*.js` and a package build.
+CI's **Validate** job is the required gate and stays well under a minute: lint, the
+`critical` tests (run in parallel with `-n auto`, so tests must not share state), a syntax check of every `static/*.js` and a package build.
 **Operations** covers what it takes to install, launch and package Kiyora (launcher
 and setup scripts, the installed wheel, model handling, overlays, runtime
 supervision). It runs for any change that one of the named areas in

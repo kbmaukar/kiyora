@@ -20,8 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Fast and required: lint, critical-path tests (`-m critical`), JS syntax and a
-  # package build. Keep it around a minute.
+  # Fast and required: lint, critical-path tests (`-m critical`, in parallel), JS syntax
+  # and a package build. Keep it well under a minute.
   validate:
     name: Validate
     if: github.repository == 'variable-hq/kiyora'
@@ -62,14 +62,17 @@ jobs:
 
       - name: Critical tests
         timeout-minutes: 2
-        run: pytest -q -m critical -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py
+        run: pytest -q -n auto -m critical -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py
 
       - name: Check frontend syntax
         run: |
           for file in static/*.js; do node --check "$file"; done
 
+      # CI builds the wheel once; this also checks it ships the model catalog.
       - name: Build package
-        run: python -m build
+        run: |
+          python -m build
+          python -m zipfile -l dist/*.whl | grep -q app/resources/models/catalog.json
 
   # What it takes to install, launch and package Kiyora: launcher and setup scripts, the
   # installed wheel, model handling, overlays and runtime supervision. Runs when
@@ -97,4 +100,4 @@ jobs:
       - name: Operations tests
         timeout-minutes: 2
         # The MCP SDK suite is critical and needs the mcp extra, which only Validate installs.
-        run: pytest -q -m "not critical" -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py --ignore=tests/test_mcp_server.py
+        run: pytest -q -n auto -m "not critical" -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py --ignore=tests/test_mcp_server.py
