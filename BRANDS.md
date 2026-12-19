@@ -337,8 +337,8 @@ Result viewer (prev/next, download, folder, re-run, delete). ≤1100px it reads
 composer → metrics → result → history.
 
 **Studio** is a three-column workspace for projects that go
-**draft → lock → produce**: Projects rail (Image / Video groups, "Start from"
-templates) │ Board (locked-direction card, brief and pins, batch add, item cards,
+**draft → lock → produce**: Projects rail (Image / Video groups; starter
+templates are chosen in New Project) │ Board (locked-direction card, brief and pins, batch add, item cards,
 exports) │ Inspector (label, prompt, Draft / Cast / Parameters / References,
 "Generate next take", Takes). Rail 220–260px, inspector 260–330px.
 

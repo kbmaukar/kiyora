@@ -215,61 +215,7 @@ async function loadStudioTemplates() {
     console.warn("studio templates failed", error);
     STUDIO.templates = [];
   }
-  renderStudioTemplates();
   renderStudioProjectTemplates();
-}
-
-function renderStudioTemplates() {
-  const list = $("#studio-template-list");
-  if (!list) return;
-  list.innerHTML = "";
-  const groups = studioTemplateGroups();
-  if (!groups.length) {
-    const empty = document.createElement("p");
-    empty.className = "tiny muted";
-    empty.textContent = "No starters available.";
-    list.appendChild(empty);
-    return;
-  }
-  for (const group of groups) {
-    const box = document.createElement("div");
-    box.className = "studio-template-group";
-    const head = document.createElement("h4");
-    head.className = "studio-subhead";
-    head.textContent = group.label;
-    const grid = document.createElement("div");
-    grid.className = "studio-template-list";
-    for (const template of group.templates) {
-      const button = document.createElement("button");
-      button.className = "studio-template";
-      button.type = "button";
-      button.title = template.description || template.name;
-      const sample = (template.samples || [])[0];
-      if (sample) {
-        button.classList.add("has-sample");
-        const thumb = document.createElement("img");
-        thumb.className = "studio-template-thumb";
-        thumb.src = withToken(sample.poster_url || sample.url);
-        thumb.alt = "";
-        thumb.loading = "lazy";
-        button.appendChild(thumb);
-      }
-      const name = document.createElement("strong");
-      name.textContent = template.rail_name || template.name;
-      const note = document.createElement("span");
-      note.className = "tiny muted";
-      const count = (template.items || []).length;
-      note.textContent = [
-        template.kind === "video" ? "Video" : "Image",
-        count ? `${count} items` : "empty board",
-      ].join(" · ");
-      button.append(name, note);
-      button.addEventListener("click", () => openStudioProjectModal(template.id));
-      grid.appendChild(button);
-    }
-    box.append(head, grid);
-    list.appendChild(box);
-  }
 }
 
 function renderStudioProjectTemplates(media = null) {
@@ -855,7 +801,7 @@ function renderStudio({ preserveEditor = false } = {}) {
         project.active ? `${project.active} running` : null,
         project.template_meta?.name || project.template,
       ].filter(Boolean).join(" · ")
-    : "Pick a project or start from a template.";
+    : "Pick a project or create one from a template.";
   $("#studio-status").textContent = project?.active
     ? `${project.active} job${project.active === 1 ? "" : "s"} running`
     : "";
@@ -2407,7 +2353,10 @@ async function exportStudioProject(format) {
 function updateStudioProjectNote() {
   const id = $("#studio-project-template")?.value;
   const template = STUDIO.templates.find((item) => item.id === id);
-  $("#studio-project-note").textContent = template?.description || "";
+  const count = (template?.items || []).length;
+  $("#studio-project-note").textContent = template
+    ? `${template.description || ""} ${count ? `Starts with ${count} board items.` : "Starts with an empty board."}`.trim()
+    : "";
   renderStudioTemplateSamples(template);
 }
 

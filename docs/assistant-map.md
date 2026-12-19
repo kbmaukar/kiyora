@@ -145,8 +145,8 @@ fast index.
 - Studio view: `#view-studio` (the Create view is `#view-create`), with
   `#studio-project-name`, `#studio-project-list` (Image and Video groups; each
   project tile carries rename, refresh and delete icon buttons),
-  `#studio-new-project` (New Project), `#studio-template-list` (Image / Video
-  starter groups with sample thumbnails), `#studio-project-modal` with
+  `#studio-new-project` (New Project; the starter templates live only in its
+  Template select), `#studio-project-modal` with
   `#studio-project-media` (Image/Video), the filtered flat
   `#studio-project-template` (the generic Image and Video starters) and its `#studio-template-samples` strip,
   `#studio-brief` (project `Description` and `Pinned references` with

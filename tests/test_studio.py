@@ -407,7 +407,9 @@ def test_new_project_templates_are_flat():
     assert 'ids: ["single", "series", "edit"]' in source
     assert 'ids: ["clip", "clip_series"]' in source
     assert "Create Your Own" not in source
-    assert "template.rail_name || template.name" in source
+    assert "renderStudioTemplates" not in source
+    html = (config.TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
+    assert "studio-template-list" not in html
     assert "template?.samples || []" in source
 
 

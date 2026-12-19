@@ -1781,49 +1781,6 @@ body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
 .studio-state.queued { color: var(--warn); }
 .studio-state.ready { color: var(--signal); }
 .studio-state.failed { color: var(--danger); }
-.studio-templates { margin-top: 8px; }
-.studio-template-list { display: grid; gap: 0; }
-.studio-template-group + .studio-template-group { margin-top: 4px; }
-.studio-template-group .studio-subhead { margin: 8px 12px 4px; }
-.studio-template {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 2px;
-  width: calc(100% - 16px);
-  margin: 0 8px;
-  text-align: left;
-  padding: 6px 4px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text);
-  font-weight: 400;
-  cursor: pointer;
-}
-.studio-template { min-width: 0; overflow: hidden; }
-.studio-template strong, .studio-template .studio-template-name { font-weight: 500; }
-.studio-template > .tiny { font: 11px var(--mono); }
-.studio-template > span, .studio-template > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.studio-template:hover { background: var(--hover); }
-.studio-template.has-sample {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  grid-template-rows: auto auto;
-  column-gap: 8px;
-  row-gap: 0;
-  align-items: center;
-}
-.studio-template-thumb {
-  grid-row: 1 / span 2;
-  width: 36px;
-  height: 36px;
-  object-fit: cover;
-  border: 1px solid var(--line-2);
-  border-radius: 3px;
-  background: var(--media-bg);
-}
 .studio-template-samples {
   display: flex;
   gap: 6px;
@@ -2350,7 +2307,7 @@ body.pane-dragging iframe, body.pane-dragging video { pointer-events: none; }
   .studio-grid { grid-template-columns: 1fr; }
   .studio-rail, .studio-main { max-height: none; height: auto; }
   .studio-rail { border-right: 0; border-bottom: 1px solid var(--line); }
-  .studio-rail .studio-templates, .studio-rail .studio-scene-tree { display: none; }
+  .studio-rail .studio-scene-tree { display: none; }
   .studio-rail .studio-list { max-height: 168px; overflow: auto; }
   .studio-rail .pane-h { padding-right: 8px; }
   .studio-main > :not(.studio-main-head) { margin-left: 8px; margin-right: 8px; }
