@@ -33,7 +33,8 @@ kiyora mcp            # MCP server for external agents (kiyora[mcp] extra)
 kiyora lora ...         # search/add/add-local/verify/remove/convert LoRAs
 kiyora kira list        # list Kira workspace clones and branches
 kiyora kira land <ref>  # fetch a Kira branch into the repo and show the diff
-.venv/bin/pytest -q   # test suite
+.venv/bin/pytest -q   # full test suite
+.venv/bin/pytest -q -m critical  # CI Validate tier (fast)
 .venv/bin/ruff check . # lint
 ```
 

@@ -76,6 +76,7 @@ include = [
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = ["critical: fast critical-path tests run by CI Validate (see tests/conftest.py)"]
 
 [tool.ruff]
 line-length = 100

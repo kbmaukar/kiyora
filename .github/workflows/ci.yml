@@ -5,6 +5,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      run_full:
+        description: Run the full test suite
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -14,9 +20,63 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Fast and required: lint, critical-path tests (`-m critical`), JS syntax and a
+  # package build. Keep it around a minute.
   validate:
     name: Validate
     if: github.repository == 'variable-hq/kiyora'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      extended: ${{ steps.changes.outputs.extended }}
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+
+      - name: Classify changed paths
+        id: changes
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "extended=${{ inputs.run_full }}" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD^1 HEAD | grep -Eq '^(deploy/|install\.sh|run\.sh|pyproject\.toml|requirements-dev\.lock|\.opencode/|workflows/|loras/|models/|tests/fixtures/|app/(cli|kira_cli|lumi_cli|lora_cli|stack|processes|migration|overlays|model_setup|llm_runtime|comfy_runtime|release_preflight|assistant_providers|hardware)\.py)'; then
+            echo extended=true >> "$GITHUB_OUTPUT"
+          else
+            echo extended=false >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - run: python -m pip install --requirement requirements-dev.lock
+      - run: python -m pip install --no-deps --editable .
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Critical tests
+        timeout-minutes: 3
+        run: pytest -q -m critical -o faulthandler_timeout=60 --ignore=tests/test_postprocess.py
+
+      - name: Check frontend syntax
+        run: |
+          node --check static/app.js
+          node --check static/studio.js
+          node --check static/compare.js
+
+      - name: Build package
+        run: python -m build
+
+  # Everything the critical tier skips (launcher, setup, packaging and runtime
+  # suites). Runs when those areas change, or on demand from the Actions tab.
+  extended:
+    name: Extended
+    needs: validate
+    if: needs.validate.outputs.extended == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -32,20 +92,6 @@ jobs:
       - run: python -m pip install --requirement requirements-dev.lock
       - run: python -m pip install --no-deps --editable .
 
-      - name: Lint
-        run: ruff check .
-
-      - name: Test
-        timeout-minutes: 8
-        run: pytest -q -o faulthandler_timeout=120 --ignore=tests/test_postprocess.py
-
-      - name: Check frontend syntax
-        run: |
-          node --check static/app.js
-          node --check static/studio.js
-          node --check static/compare.js
-
-      - name: Build package
-        run: |
-          python -m build
-          python -m zipfile -l dist/*.whl
+      - name: Extended tests
+        timeout-minutes: 10
+        run: pytest -q -m "not critical" -o faulthandler_timeout=120 --ignore=tests/test_postprocess.py
