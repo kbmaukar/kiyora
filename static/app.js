@@ -20,6 +20,50 @@ const state = {
     operations: new Map(),
     rememberedOperations: new Set(),
     busy: false,
+    pollTimer: null,
+    polling: false,
+    operationVersions: new Map(),
+    activeControls: new Map(),
+    previewVersion: 0,
+    previewPending: 0,
+  },
+  customModels: {
+    inventory: null,
+    error: "",
+    loading: false,
+    version: 0,
+    reloading: false,
+    lastLoadedAt: 0,
+    status: "",
+    sources: [],
+    detectCandidates: [],
+    detectLoading: false,
+    detectReason: "",
+    detectChecked: [],
+    manualOpen: false,
+    sourceBusy: false,
+    sourceError: "",
+    sourcePreview: null,
+    scanRunning: false,
+    scanPolling: false,
+  },
+  setupRepair: {
+    plan: null,
+    loading: false,
+    executing: false,
+    checkedAt: 0,
+    result: null,
+    waiting: false,
+    awaitedServices: [],
+    executedActions: [],
+    pollTimer: null,
+    closeTimer: null,
+    healthUnavailable: false,
+    services: null,
+    refreshPromise: null,
+    refreshError: null,
+    conflictPending: false,
+    conflictServices: [],
   },
   backends: [],
   backendHealth: {},
@@ -46,7 +90,11 @@ const state = {
   latestStatus: "idle",
   queue: {},
   queueModes: {},
-  compare: { a: null, b: null },
+  compare: { a: null, b: null, zoom: 1, panX: 0, panY: 0 },
+  resultView: { zoom: 1, panX: 0, panY: 0 },
+  resultNav: { jobId: null, newer: null, older: null, position: 0, total: 0, loaded: false },
+  resultNavRequest: null,
+  resultNavToken: 0,
   pendingCompareA: null,
   pendingCompareJobId: null,
   reviseRefs: [],
@@ -76,6 +124,7 @@ const state = {
     maxImageBytes: 10 * 1024 * 1024,
     busy: false,
     enabled: true,
+    adminAllowed: true,
     messages: [],
     provider: null,
     providerName: null,
@@ -98,13 +147,17 @@ const state = {
   },
 };
 
-const HISTORY_PAGE_SIZES = [5, 10, 15];
+const HISTORY_PAGE_SIZES = [5, 10, 15, 20];
 const HISTORY_PAGE_SIZE = 5;
 const HISTORY_PAGE_STORAGE = "kiyora_history_page_size";
 const PROFILE_STORAGE = "kiyora_profile";
 const MODE_STORAGE = "kiyora_mode";
 const GALLERY_HANDOFF_KEY = "kiyora_gallery_reference";
 const RESOURCE_STALE_MS = 10000;
+const RESULT_ZOOM_LEVELS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5];
+const RESULT_BASE_ZOOM = 1;
+const RESULT_MIN_ZOOM = RESULT_ZOOM_LEVELS[0];
+const RESULT_MAX_ZOOM = RESULT_ZOOM_LEVELS[RESULT_ZOOM_LEVELS.length - 1];
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -172,7 +225,7 @@ async function restoreModelOperation(entry) {
       return operation;
     } catch (error) {
       if (
-        !error.message.includes("OPERATION_NOT_FOUND")
+        !apiErrorCode(error, "OPERATION_NOT_FOUND")
         || kind === routes[routes.length - 1]
       ) {
         throw error;
@@ -180,6 +233,83 @@ async function restoreModelOperation(entry) {
     }
   }
   return null;
+}
+
+function modelOperationVersion(operationId) {
+  return state.modelManager.operationVersions.get(operationId) || 0;
+}
+
+function bumpModelOperationVersion(operationId) {
+  const version = modelOperationVersion(operationId) + 1;
+  state.modelManager.operationVersions.set(operationId, version);
+  return version;
+}
+
+function recordModelOperation(operation, { bump = false } = {}) {
+  if (!operation?.operation_id) return;
+  if (bump) bumpModelOperationVersion(operation.operation_id);
+  state.modelManager.operations.set(operation.operation_id, operation);
+  state.modelManager.rememberedOperations.add(operation.operation_id);
+  if (operation.kind !== "llm_setup" && operation.state === "ready") {
+    const variant = modelVariant(operation.variant_id);
+    if (variant) {
+      variant.installed = true;
+      variant.partially_installed = false;
+    }
+  }
+}
+
+async function refreshModelCatalogState() {
+  try {
+    state.modelManager.catalog = await api("/api/models");
+  } catch (error) {
+    console.warn("model catalog refresh failed", error);
+  }
+}
+
+function selectVariantForSetup(variant, message = "") {
+  state.modelManager.selected.clear();
+  state.modelManager.selected.add(variant.variant_id);
+  state.modelManager.selectionInitialized = true;
+  invalidateModelPreview();
+  renderModelSetup();
+  updateModelConfirm();
+  modelError(message);
+}
+
+function invalidateModelPreview() {
+  state.modelManager.previewVersion += 1;
+  state.modelManager.preview = null;
+}
+
+function modelPreviewInputs() {
+  return {
+    variantIds: Array.from(state.modelManager.selected),
+    overrideExceedsSpecs: Boolean($("#model-over-spec")?.checked),
+  };
+}
+
+function modelPreviewMatchesInputs(preview) {
+  if (!preview?.token) return false;
+  const inputIds = Array.isArray(preview.input_variant_ids)
+    ? preview.input_variant_ids
+    : preview.requested_variant_ids;
+  if (!Array.isArray(inputIds)) return false;
+  const current = modelPreviewInputs();
+  const previewIds = inputIds.map(String).sort();
+  const currentIds = [...current.variantIds].sort();
+  if (
+    previewIds.length !== currentIds.length
+    || previewIds.some((id, index) => id !== currentIds[index])
+  ) {
+    return false;
+  }
+  return Boolean(preview.override_exceeds_specs) === current.overrideExceedsSpecs;
+}
+
+function currentModelPreview() {
+  const preview = state.modelManager.preview;
+  return preview && modelPreviewMatchesInputs(preview) ? preview : null;
 }
 
 function setStatusIcon(target, status) {
@@ -381,12 +511,28 @@ function modelError(detail) {
 function renderModelSetup() {
   const catalog = state.modelManager.catalog;
   const list = $("#model-manager-list");
-  const preview = state.modelManager.preview;
+  const preview = currentModelPreview();
   if (!catalog || !list) return;
   list.replaceChildren();
   const runtime = preview?.runtime || catalog.runtime || {};
   $("#model-runtime").textContent = modelRuntimeStatus(runtime);
   $("#model-llm").textContent = modelLlmStatus(preview?.llm || catalog.llm);
+  const blockerBox = $("#model-runtime-reasons");
+  if (blockerBox) {
+    const blockers = (runtime.reasons || []).filter((reason) =>
+      reason && reason.blocking
+    );
+    blockerBox.replaceChildren();
+    blockerBox.classList.toggle("hidden", blockers.length === 0);
+    for (const reason of blockers) {
+      const line = document.createElement("p");
+      line.textContent = [
+        reason.message || reason.code || "Setup requirement not met.",
+        reason.remediation ? `Fix: ${reason.remediation}` : "",
+      ].filter(Boolean).join(" ");
+      blockerBox.appendChild(line);
+    }
+  }
   const hardware = catalog.hardware || {};
   const disk = hardware.disk || {};
   $("#model-hardware").textContent = [
@@ -432,7 +578,7 @@ function renderModelSetup() {
       } else {
         state.modelManager.selected.delete(variant.variant_id);
       }
-      state.modelManager.preview = null;
+      invalidateModelPreview();
       updateModelConfirm();
     });
     const main = document.createElement("span");
@@ -449,6 +595,8 @@ function renderModelSetup() {
       .filter((reason) => reason.message)
       .slice(0, 2)
       .map((reason) => reason.message);
+    const offload = (variant.fit || {}).cpu_offload;
+    if (offload?.message) fitReasons.push(offload.message);
     const resolved = previewRequested.get(variant.variant_id);
     note.textContent = resolved
       ? `Will resolve to ${resolved.name || resolved.variant_id}. ${fitReasons.join(" ")}`
@@ -458,20 +606,54 @@ function renderModelSetup() {
     row.appendChild(selector);
     const maintenance = document.createElement("div");
     maintenance.className = "row";
-    for (const action of ["verify", "repair"]) {
+    const maintenanceActions = (
+      variant.installed || variant.partially_installed
+    )
+      ? ["verify", "repair"]
+      : ["verify", "install"];
+    for (const action of maintenanceActions) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "ghost small";
       button.textContent = action[0].toUpperCase() + action.slice(1);
-      button.disabled = state.modelManager.busy;
+      const unsupportedAction = action !== "verify" && !variant.selectable;
+      button.disabled = state.modelManager.busy || unsupportedAction;
+      if (unsupportedAction) button.title = "Unsupported on this machine";
       button.setAttribute(
         "aria-label",
         `${button.textContent} ${variant.name}`,
       );
-      button.addEventListener("click", (event) => {
+      button.addEventListener("click", async (event) => {
         event.preventDefault();
         event.stopPropagation();
-        createModelOperation(variant, action);
+        if (
+          action === "install"
+          && variant.verdict === "exceeds_specs"
+          && !$("#model-over-spec")?.checked
+        ) {
+          selectVariantForSetup(
+            variant,
+            "This model exceeds detected specs. Tick “I understand this "
+            + "selection exceeds detected specs”, then click Install again.",
+          );
+          return;
+        }
+        if (
+          action === "install"
+          && variant.fit?.selected_variant_id
+          && variant.fit.selected_variant_id !== variant.variant_id
+        ) {
+          selectVariantForSetup(variant);
+          await reviewModelSetup();
+          if (state.modelManager.preview) {
+            modelError(
+              "This model resolves to a different variant on this machine. "
+              + "Review and confirm the resolved selection below.",
+            );
+          }
+          return;
+        }
+        await createModelOperation(variant, action);
       });
       maintenance.appendChild(button);
     }
@@ -494,7 +676,7 @@ function updateModelConfirm() {
   const overSpecCheck = $("#model-over-spec");
   if (overSpecWrap) overSpecWrap.classList.toggle("hidden", !overSpec);
   if (!overSpec && overSpecCheck) overSpecCheck.checked = false;
-  const preview = state.modelManager.preview;
+  const preview = currentModelPreview();
   const review = $("#btn-review-model-setup");
   if (review) {
     review.disabled = state.modelManager.busy || ids.length === 0;
@@ -524,7 +706,7 @@ async function loadModels() {
   modelError("");
   try {
     state.modelManager.catalog = await api("/api/models");
-    state.modelManager.preview = null;
+    invalidateModelPreview();
     renderModelSetup();
     let savedIds = [];
     try {
@@ -552,11 +734,10 @@ async function loadModels() {
         try {
           const operation = await restoreModelOperation(entry);
           if (!operation) continue;
-          state.modelManager.operations.set(operationId, operation);
-          state.modelManager.rememberedOperations.add(operationId);
+          recordModelOperation(operation, { bump: true });
           profilesChanged = operation.state === "ready" || profilesChanged;
         } catch (error) {
-          if (error.message.includes("OPERATION_NOT_FOUND")) {
+          if (apiErrorCode(error, "OPERATION_NOT_FOUND")) {
             state.modelManager.operations.delete(operationId);
             state.modelManager.rememberedOperations.delete(operationId);
           } else {
@@ -579,32 +760,40 @@ async function loadModels() {
 
 async function reviewModelSetup() {
   const button = $("#btn-review-model-setup");
+  const inputs = modelPreviewInputs();
+  const requestVersion = ++state.modelManager.previewVersion;
+  state.modelManager.previewPending = requestVersion;
   button.disabled = true;
   state.modelManager.busy = true;
   modelError("");
   try {
-    state.modelManager.preview = await api("/api/setup/preview", {
+    const preview = await api("/api/setup/preview", {
       method: "POST",
       json: {
-        variant_ids: Array.from(state.modelManager.selected),
-        override_exceeds_specs: $("#model-over-spec").checked,
+        variant_ids: inputs.variantIds,
+        override_exceeds_specs: inputs.overrideExceedsSpecs,
       },
     });
-    renderModelSetup();
+    if (state.modelManager.previewVersion !== requestVersion) return;
+    if (!modelPreviewMatchesInputs(preview)) return;
+    state.modelManager.preview = preview;
   } catch (error) {
+    if (state.modelManager.previewVersion !== requestVersion) return;
     state.modelManager.preview = null;
     modelError(error.message);
-    updateModelConfirm();
   } finally {
-    state.modelManager.busy = false;
-    button.disabled = false;
+    if (state.modelManager.previewPending === requestVersion) {
+      state.modelManager.previewPending = 0;
+      state.modelManager.busy = false;
+      button.disabled = false;
+    }
     renderModelSetup();
     updateModelConfirm();
   }
 }
 
 async function confirmModelSetup() {
-  const preview = state.modelManager.preview;
+  const preview = currentModelPreview();
   if (!preview?.token) return;
   state.modelManager.busy = true;
   modelError("");
@@ -620,16 +809,10 @@ async function confirmModelSetup() {
       },
     });
     for (const operation of result.operations || []) {
-      state.modelManager.operations.set(
-        operation.operation_id,
-        operation,
-      );
-      state.modelManager.rememberedOperations.add(operation.operation_id);
+      recordModelOperation(operation, { bump: true });
     }
     if (result.llm?.operation) {
-      const operation = result.llm.operation;
-      state.modelManager.operations.set(operation.operation_id, operation);
-      state.modelManager.rememberedOperations.add(operation.operation_id);
+      recordModelOperation(result.llm.operation, { bump: true });
     }
     saveModelOperationIds();
     state.modelManager.preview = null;
@@ -643,7 +826,7 @@ async function confirmModelSetup() {
       llmPartial ? "warn" : "ok",
     );
   } catch (error) {
-    if (error.message.includes("SETUP_PREVIEW_CHANGED")) {
+    if (apiErrorCode(error, "SETUP_PREVIEW_CHANGED")) {
       state.modelManager.preview = null;
       updateModelConfirm();
       modelError("The model plan changed. Review and confirm it again.");
@@ -656,6 +839,757 @@ async function confirmModelSetup() {
     renderModelSetup();
     updateModelConfirm();
   }
+}
+
+function setupRepairModalOpen() {
+  const modal = $("#setup-repair-modal");
+  return Boolean(modal && !modal.classList.contains("hidden"));
+}
+
+function clearSetupRepairTimers() {
+  const repair = state.setupRepair;
+  if (repair.pollTimer) {
+    clearInterval(repair.pollTimer);
+    repair.pollTimer = null;
+  }
+  if (repair.closeTimer) {
+    clearTimeout(repair.closeTimer);
+    repair.closeTimer = null;
+  }
+}
+
+function scheduleSetupRepairClose(delay = 1500) {
+  const repair = state.setupRepair;
+  if (repair.closeTimer) clearTimeout(repair.closeTimer);
+  if (!setupRepairModalOpen()) return;
+  repair.closeTimer = setTimeout(() => {
+    repair.closeTimer = null;
+    if (!repair.executing && !repair.waiting) closeSetupRepairModal();
+  }, delay);
+}
+
+async function refreshSetupRepair({ force = false } = {}) {
+  const repair = state.setupRepair;
+  if (repair.executing) return null;
+  if (repair.refreshPromise) {
+    const existing = await repair.refreshPromise;
+    if (existing || !force) return existing;
+  }
+  if (repair.executing) return null;
+  if (!force && repair.waiting) return null;
+  if (
+    !force
+    && !repair.conflictPending
+    && Date.now() - repair.checkedAt < 30000
+  ) {
+    return null;
+  }
+  repair.loading = true;
+  let request = null;
+  request = (async () => {
+    try {
+      const plan = await api("/api/setup/repair");
+      repair.plan = plan;
+      repair.checkedAt = Date.now();
+      repair.refreshError = null;
+      const errorBox = $("#setup-repair-error");
+      if (errorBox) {
+        errorBox.textContent = "";
+        errorBox.classList.toggle("hidden", true);
+      }
+      const conflictPending = Boolean(repair.conflictPending);
+      const conflictServices = repair.conflictServices || [];
+      const conflictActions = repair.executedActions || [];
+      repair.conflictPending = false;
+      repair.conflictServices = [];
+      if (conflictPending && !plan.needed) {
+        await settleSetupRepairReadyServices(
+          plan,
+          conflictServices,
+          conflictActions,
+        );
+      }
+      return plan;
+    } catch (error) {
+      console.warn("setup repair detection failed", error);
+      repair.refreshError = error?.message || "request failed";
+      return null;
+    } finally {
+      repair.loading = false;
+      if (repair.refreshPromise === request) repair.refreshPromise = null;
+    }
+  })();
+  repair.refreshPromise = request;
+  const plan = await request;
+  renderSetupRepairButton();
+  if (setupRepairModalOpen()) {
+    renderSetupRepairModal(repair.plan, repair.result);
+  }
+  return plan;
+}
+
+async function refreshSetupRepairServices() {
+  try {
+    const data = await api("/api/stack");
+    const services = data?.services;
+    if (!services || typeof services !== "object") {
+      throw new Error("stack status is unavailable");
+    }
+    state.setupRepair.services = services;
+    return services;
+  } catch (error) {
+    console.warn("setup repair stack status failed", error);
+    return null;
+  }
+}
+
+function renderSetupRepairButton() {
+  const repair = state.setupRepair;
+  const button = $("#btn-setup-repair");
+  const label = $("#setup-repair-label");
+  if (!button) return;
+  const plan = repair.plan;
+  const refreshError = Boolean(repair.refreshError);
+  const needed = Boolean(plan && plan.needed) || refreshError;
+  button.classList.toggle("hidden", !needed);
+  if (!needed) return;
+  if (label) label.textContent = plan?.label || "Setup";
+  if (refreshError) {
+    button.title = "Setup state could not be refreshed. Open to retry.";
+    button.setAttribute(
+      "aria-label",
+      `${plan?.label || "Setup"} — setup state could not be refreshed; retry refresh`,
+    );
+    return;
+  }
+  const actionCount = (plan.actions || []).length;
+  button.title = plan.summary
+    + (actionCount ? " Open to review fixes." : " Open for guidance.");
+  button.setAttribute(
+    "aria-label",
+    `${plan.label || "Setup"} — ${plan.summary || "review setup issues"}`,
+  );
+}
+
+function setupRepairServiceForAction(actionId) {
+  const action = (state.setupRepair.executedActions || []).find(
+    (item) => item.id === actionId,
+  );
+  if (action?.service) return action.service;
+  if (actionId === "start_comfy") return "comfy";
+  if (actionId === "start_llm" || actionId === "llm_setup") return "llm";
+  return null;
+}
+
+function setupRepairServiceLabel(service) {
+  if (service === "comfy") return "ComfyUI";
+  if (service === "llm") return "LLM";
+  return service || "Service";
+}
+
+function setupRepairServiceForActionDefinition(action) {
+  if (action?.service) return action.service;
+  if (action?.id === "start_comfy") return "comfy";
+  if (action?.id === "start_llm" || action?.id === "llm_setup") return "llm";
+  return null;
+}
+
+function setupRepairServicesFromActions(actions) {
+  const services = new Set();
+  for (const action of actions || []) {
+    const service = setupRepairServiceForActionDefinition(action);
+    if (service) services.add(service);
+  }
+  return Array.from(services);
+}
+
+function setupRepairAwaitedServices(actions, result) {
+  const services = new Set();
+  for (const action of actions || []) {
+    const service = setupRepairServiceForActionDefinition(action);
+    if (!service) continue;
+    const outcome = (result?.results || []).find(
+      (item) => item.id === action.id,
+    );
+    if (!outcome || outcome.ok) services.add(service);
+  }
+  return Array.from(services);
+}
+
+function setupRepairReadySummary(services) {
+  const labels = services.map(setupRepairServiceLabel);
+  if (labels.length === 1) return `Repair complete — ${labels[0]} is ready.`;
+  return `Repair complete — ${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]} are ready.`;
+}
+
+async function settleSetupRepairReadyServices(fresh, services, executedActions) {
+  const repair = state.setupRepair;
+  let servicesReady = true;
+  if (services.length) {
+    const snapshot = await refreshSetupRepairServices();
+    servicesReady = Boolean(snapshot) && services.every(
+      (name) => serviceState(snapshot[name]) === "running",
+    );
+    repair.healthUnavailable = !snapshot;
+  } else {
+    repair.healthUnavailable = false;
+  }
+  if (!servicesReady) {
+    repair.waiting = true;
+    repair.awaitedServices = services;
+    repair.result = {
+      ok: true,
+      summary: "Waiting for started services to become ready.",
+      results: (executedActions || [])
+        .filter((action) => setupRepairServiceForActionDefinition(action))
+        .map((action) => {
+          const service = setupRepairServiceForActionDefinition(action);
+          return {
+            id: action.id,
+            title: action.title || action.id,
+            ok: true,
+            message: `${setupRepairServiceLabel(service)} is starting.`,
+          };
+        }),
+    };
+    renderSetupRepairButton();
+    if (setupRepairModalOpen()) {
+      renderSetupRepairModal(fresh, repair.result);
+    }
+    if (repair.pollTimer) clearInterval(repair.pollTimer);
+    repair.pollTimer = setInterval(pollSetupRepairProgress, 1500);
+    return false;
+  }
+  const result = {
+    ok: true,
+    summary: "Kiyora setup is now complete.",
+    results: [],
+  };
+  repair.result = result;
+  repair.waiting = false;
+  repair.healthUnavailable = false;
+  renderSetupRepairButton();
+  if (setupRepairModalOpen()) {
+    renderSetupRepairModal(fresh, result);
+  }
+  toast("Kiyora setup is complete.", "ok");
+  scheduleSetupRepairClose(1200);
+  return true;
+}
+
+function renderSetupRepairModal(plan, result = state.setupRepair.result) {
+  const repair = state.setupRepair;
+  const refreshError = repair.refreshError || "";
+  if (!plan && !refreshError) return;
+  const displayPlan = plan || {
+    label: "Repair",
+    summary: "",
+    issues: [],
+    actions: [],
+  };
+  const waiting = repair.waiting;
+  const serviceSource = repair.services || state.services || {};
+  $("#setup-repair-title").textContent = displayPlan.label === "Repair"
+    ? "Repair Kiyora"
+    : "Set up Kiyora";
+  $("#setup-repair-summary").textContent = refreshError
+    ? "Could not refresh setup state."
+    : waiting
+      ? "Repair started — waiting for services to become ready…"
+      : (displayPlan.summary || "");
+  const issueBox = $("#setup-repair-issues");
+  issueBox.replaceChildren();
+  const issues = !refreshError && Array.isArray(displayPlan.issues)
+    ? displayPlan.issues
+    : [];
+  if (refreshError) {
+    const warning = document.createElement("p");
+    warning.className = "tiny muted";
+    warning.textContent = "The previous plan may be out of date. Retry refresh to load the current setup state.";
+    issueBox.appendChild(warning);
+  } else if (!issues.length) {
+    const empty = document.createElement("p");
+    empty.className = "tiny muted";
+    empty.textContent = "No setup issues were detected.";
+    issueBox.appendChild(empty);
+  }
+  if (!refreshError) {
+    for (const issue of issues) {
+      const card = document.createElement("div");
+      card.className = "setup-repair-issue" + (issue.severity === "error" ? " error" : "");
+      const head = document.createElement("div");
+      head.className = "row wrap";
+      const message = document.createElement("strong");
+      message.textContent = issue.message || issue.code || "Setup issue";
+      const status = document.createElement("span");
+      status.className = "tiny muted";
+      status.textContent = issue.fixable ? "automatic fix" : "manual step";
+      head.append(message, status);
+      card.appendChild(head);
+      if (issue.remediation) {
+        const fix = document.createElement("p");
+        fix.className = "tiny muted";
+        fix.textContent = issue.remediation;
+        card.appendChild(fix);
+      }
+      issueBox.appendChild(card);
+    }
+  }
+  const actionList = $("#setup-repair-actions");
+  actionList.replaceChildren();
+  const actions = !refreshError && Array.isArray(displayPlan.actions)
+    ? displayPlan.actions
+    : [];
+  if (refreshError) {
+    const empty = document.createElement("li");
+    empty.textContent = "Actions are hidden until the current setup state is loaded.";
+    actionList.appendChild(empty);
+  } else if (!actions.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "No automatic fix is available. Follow the guidance above, then reopen setup.";
+    actionList.appendChild(empty);
+  }
+  if (!refreshError) {
+    for (const action of actions) {
+      const item = document.createElement("li");
+      const title = document.createElement("strong");
+      title.textContent = action.title || action.id || "Setup action";
+      item.appendChild(title);
+      if (action.description) {
+        const description = document.createElement("span");
+        description.className = "tiny muted";
+        description.textContent = action.description;
+        item.appendChild(description);
+      }
+      const steps = Array.isArray(action.steps) ? action.steps : [];
+      if (steps.length) {
+        const stepList = document.createElement("ul");
+        for (const step of steps) {
+          const line = document.createElement("li");
+          line.className = "tiny";
+          line.textContent = step;
+          stepList.appendChild(line);
+        }
+        item.appendChild(stepList);
+      }
+      if (action.command_hint) {
+        const hint = document.createElement("span");
+        hint.className = "tiny faint mono";
+        hint.textContent = `Equivalent command: ${action.command_hint}`;
+        item.appendChild(hint);
+      }
+      actionList.appendChild(item);
+    }
+  }
+  $("#setup-repair-note").textContent = waiting
+    ? "Kiyora is waiting for the started services to report ready."
+    : refreshError
+      ? `Could not refresh setup state (${refreshError}). Retry refresh to load the current plan.`
+      : actions.length
+        ? "Nothing runs until you confirm. Kiyora will use its existing setup routines for these steps."
+        : "No automatic action is available; apply the manual steps above, then refresh Kiyora.";
+  const refreshButton = $("#btn-refresh-setup-repair");
+  if (refreshButton) {
+    refreshButton.classList.toggle("hidden", !refreshError);
+    refreshButton.disabled = repair.executing || repair.loading;
+    refreshButton.textContent = repair.loading ? "Refreshing…" : "Retry refresh";
+  }
+  const runButton = $("#btn-run-setup-repair");
+  const cancelButton = $("#btn-cancel-setup-repair");
+  if (runButton) {
+    runButton.classList.toggle(
+      "hidden",
+      actions.length === 0 || waiting || Boolean(refreshError),
+    );
+    runButton.disabled = repair.executing;
+    runButton.textContent = repair.executing
+      ? "Running…"
+      : (displayPlan.confirm_label || "Run setup");
+  }
+  if (cancelButton) {
+    cancelButton.textContent = actions.length && !waiting && !refreshError
+      ? "Cancel"
+      : "Close";
+    cancelButton.disabled = repair.executing;
+  }
+  const resultBox = $("#setup-repair-result");
+  if (resultBox) {
+    const showExecution = repair.executing && !result;
+    resultBox.replaceChildren();
+    resultBox.classList.toggle("hidden", !result && !showExecution);
+    resultBox.classList.toggle("error", Boolean(result && !result.ok));
+    if (showExecution) {
+      const summary = document.createElement("p");
+      summary.textContent = "Running setup actions…";
+      resultBox.appendChild(summary);
+      for (const action of actions) {
+        const line = document.createElement("p");
+        line.className = "setup-repair-line";
+        line.dataset.state = "running";
+        line.textContent = `… ${action.title || action.id || "Setup action"}`;
+        resultBox.appendChild(line);
+      }
+    } else if (result) {
+      const summary = document.createElement("p");
+      summary.textContent = result.summary || (result.ok ? "Setup action completed." : "Setup action failed.");
+      resultBox.appendChild(summary);
+      for (const item of result.results || []) {
+        const line = document.createElement("p");
+        line.className = "setup-repair-line";
+        let stateTag = item.ok ? "ready" : "error";
+        let text = item.ok
+          ? (item.message || `${item.title || item.id || "Action"} completed.`)
+          : `${item.title || item.id || "Action"}: ${item.message || "failed"}`;
+        if (item.ok) {
+          const service = setupRepairServiceForAction(item.id);
+          if (service) {
+            const current = serviceState(serviceSource[service]);
+            const label = setupRepairServiceLabel(service);
+            if (current === "running") {
+              stateTag = "ready";
+              text = `${label} is ready.`;
+            } else if (waiting && current === "starting") {
+              stateTag = "starting";
+              text = `${label} is starting…`;
+            } else if (waiting) {
+              stateTag = "pending";
+              text = `${label}: ${item.message || "start requested"}`;
+            } else if (current === "error" || current === "stopped") {
+              stateTag = "error";
+              text = `${label} is not running (${current}).`;
+            }
+          }
+        }
+        line.dataset.state = stateTag;
+        const icon = stateTag === "error" ? "✕" : stateTag === "ready" ? "✓" : "…";
+        line.textContent = `${icon} ${text}`;
+        resultBox.appendChild(line);
+      }
+      if (waiting) {
+        const note = document.createElement("p");
+        note.className = "tiny muted";
+        note.textContent = repair.healthUnavailable
+          ? "Stack status unavailable — retrying…"
+          : "Waiting for services to become ready…";
+        resultBox.appendChild(note);
+      }
+    }
+  }
+}
+
+async function openSetupRepairModal() {
+  const repair = state.setupRepair;
+  if (repair.executing) return;
+  clearSetupRepairTimers();
+  repair.result = null;
+  repair.waiting = false;
+  repair.awaitedServices = [];
+  if (!repair.conflictPending) {
+    repair.executedActions = [];
+    repair.conflictServices = [];
+  }
+  repair.healthUnavailable = false;
+  repair.services = null;
+  repair.refreshError = null;
+  const plan = await refreshSetupRepair({ force: true });
+  if (!plan) {
+    const error = $("#setup-repair-error");
+    if (error) {
+      error.textContent = `Could not refresh setup state: ${repair.refreshError || "request failed"}. Retry refresh.`;
+      error.classList.remove("hidden");
+    }
+    renderSetupRepairButton();
+    renderSetupRepairModal(repair.plan, null);
+    $("#setup-repair-modal").classList.remove("hidden");
+    $("#btn-setup-repair")?.setAttribute("aria-expanded", "true");
+    const refreshButton = $("#btn-refresh-setup-repair");
+    if (refreshButton && !refreshButton.classList.contains("hidden")) refreshButton.focus();
+    return;
+  }
+  if (!plan.needed && !repair.waiting) {
+    toast("Kiyora setup looks complete.", "ok");
+    return;
+  }
+  const error = $("#setup-repair-error");
+  if (error) {
+    error.textContent = "";
+    error.classList.add("hidden");
+  }
+  renderSetupRepairModal(plan);
+  $("#setup-repair-modal").classList.remove("hidden");
+  $("#btn-setup-repair")?.setAttribute("aria-expanded", "true");
+  const runButton = $("#btn-run-setup-repair");
+  if (runButton && !runButton.classList.contains("hidden")) runButton.focus();
+}
+
+function closeSetupRepairModal() {
+  const repair = state.setupRepair;
+  if (repair.executing) return;
+  clearSetupRepairTimers();
+  repair.waiting = false;
+  repair.awaitedServices = [];
+  repair.healthUnavailable = false;
+  repair.services = null;
+  $("#setup-repair-modal")?.classList.add("hidden");
+  $("#btn-setup-repair")?.setAttribute("aria-expanded", "false");
+}
+
+async function retrySetupRepairRefresh() {
+  const repair = state.setupRepair;
+  if (repair.loading || repair.executing) return false;
+  const refreshButton = $("#btn-refresh-setup-repair");
+  if (refreshButton) {
+    refreshButton.disabled = true;
+    refreshButton.textContent = "Refreshing…";
+  }
+  const plan = await refreshSetupRepair({ force: true });
+  const box = $("#setup-repair-error");
+  if (!plan) {
+    if (box) {
+      box.textContent = `Could not refresh setup state: ${repair.refreshError || "request failed"}. Retry refresh.`;
+      box.classList.remove("hidden");
+    }
+    renderSetupRepairButton();
+    if (setupRepairModalOpen()) renderSetupRepairModal(repair.plan, repair.result);
+    return false;
+  }
+  if (box) {
+    box.textContent = "";
+    box.classList.add("hidden");
+  }
+  renderSetupRepairButton();
+  if (setupRepairModalOpen()) renderSetupRepairModal(plan, repair.result);
+  return true;
+}
+
+function rememberSetupRepairOperations(operations) {
+  let changed = false;
+  for (const operation of operations || []) {
+    if (!operation?.operation_id) continue;
+    const kind = operation.kind || "model";
+    recordModelOperation({
+      kind,
+      operation_id: operation.operation_id,
+      variant_id: operation.variant_id,
+      state: "pending",
+      allowed_actions: [],
+    }, { bump: true });
+    changed = true;
+  }
+  if (changed) saveModelOperationIds();
+}
+
+async function pollSetupRepairProgress() {
+  const repair = state.setupRepair;
+  if (!repair.waiting || repair.executing) return;
+  const snapshot = await refreshSetupRepairServices();
+  if (!repair.waiting) return;
+  if (!snapshot) {
+    repair.healthUnavailable = true;
+    if (setupRepairModalOpen()) {
+      renderSetupRepairModal(repair.plan, repair.result);
+    }
+    return;
+  }
+  repair.healthUnavailable = false;
+  const services = repair.awaitedServices || [];
+  const states = services.map(
+    (name) => serviceState(snapshot[name]),
+  );
+  const failed = services.filter(
+    (_name, index) => ["error", "stopped"].includes(states[index]),
+  );
+  if (failed.length) {
+    repair.waiting = false;
+    if (repair.pollTimer) {
+      clearInterval(repair.pollTimer);
+      repair.pollTimer = null;
+    }
+    repair.result = {
+      ...(repair.result || {}),
+      ok: false,
+      summary: `Repair could not start ${failed.map(setupRepairServiceLabel).join(" and ")}.`,
+    };
+    const fresh = await refreshSetupRepair({ force: true });
+    const box = $("#setup-repair-error");
+    if (fresh && box) {
+      box.textContent = "";
+      box.classList.add("hidden");
+    } else if (!fresh && box) {
+      box.textContent = `Could not refresh the setup state: ${repair.refreshError || "request failed"}. Retry refresh.`;
+      box.classList.remove("hidden");
+    }
+    renderSetupRepairButton();
+    if (setupRepairModalOpen()) {
+      renderSetupRepairModal(fresh || repair.plan, repair.result);
+    }
+    toast(
+      fresh
+        ? repair.result.summary
+        : `${repair.result.summary} Could not refresh setup state.`,
+      "error",
+    );
+    return;
+  }
+  if (services.length && states.every((state) => state === "running")) {
+    repair.waiting = false;
+    if (repair.pollTimer) {
+      clearInterval(repair.pollTimer);
+      repair.pollTimer = null;
+    }
+    repair.result = {
+      ...(repair.result || {}),
+      ok: true,
+      summary: setupRepairReadySummary(services),
+    };
+    renderSetupRepairButton();
+    if (setupRepairModalOpen()) {
+      renderSetupRepairModal(repair.plan, repair.result);
+    }
+    toast(repair.result.summary, "ok");
+    scheduleSetupRepairClose();
+    return;
+  }
+  if (setupRepairModalOpen()) {
+    renderSetupRepairModal(repair.plan, repair.result);
+  }
+}
+
+async function runSetupRepair() {
+  const repair = state.setupRepair;
+  const plan = repair.plan;
+  if (!plan || !(plan.actions || []).length || repair.executing) return;
+  const executedActions = Array.isArray(plan.actions) ? [...plan.actions] : [];
+  clearSetupRepairTimers();
+  repair.executing = true;
+  repair.waiting = false;
+  repair.awaitedServices = [];
+  repair.executedActions = executedActions;
+  repair.result = null;
+  repair.healthUnavailable = false;
+  repair.services = null;
+  repair.refreshError = null;
+  repair.conflictPending = false;
+  repair.conflictServices = [];
+  let outcome = null;
+  const error = $("#setup-repair-error");
+  if (error) {
+    error.textContent = "";
+    error.classList.add("hidden");
+  }
+  renderSetupRepairModal(plan);
+  try {
+    const result = await api("/api/setup/repair", {
+      method: "POST",
+      json: {
+        confirmed: true,
+        plan_token: plan.token,
+      },
+    });
+    outcome = result;
+    repair.plan = result.plan || null;
+    repair.checkedAt = Date.now();
+    repair.result = result;
+    const operations = [];
+    for (const item of result.results || []) {
+      operations.push(...(item.operations || []));
+    }
+    rememberSetupRepairOperations(operations);
+    repair.executing = false;
+    renderSetupRepairButton();
+    if (result.ok && operations.length) {
+      closeSetupRepairModal();
+      toast(result.summary || "Kiyora setup started.", "ok");
+      await Promise.all([checkHealth(), loadProfiles()]);
+      openSettings("models");
+      return;
+    }
+    const awaited = result.ok
+      ? setupRepairAwaitedServices(executedActions, result)
+      : [];
+    if (result.ok && awaited.length) {
+      repair.waiting = true;
+      repair.awaitedServices = awaited;
+      renderSetupRepairButton();
+      if (setupRepairModalOpen()) {
+        renderSetupRepairModal(repair.plan || plan, result);
+      }
+      repair.pollTimer = setInterval(pollSetupRepairProgress, 1500);
+      await pollSetupRepairProgress();
+      return;
+    }
+    if (result.ok) {
+      closeSetupRepairModal();
+      toast(result.summary || "Kiyora setup complete.", "ok");
+      await Promise.all([checkHealth(), loadProfiles()]);
+      return;
+    }
+    if (setupRepairModalOpen()) {
+      renderSetupRepairModal(repair.plan || plan, result);
+    }
+    toast(result.summary || "Setup action failed.", "error");
+  } catch (error) {
+    repair.executing = false;
+    if (apiErrorCode(error, "SETUP_REPAIR_PLAN_CHANGED")) {
+      const services = setupRepairServicesFromActions(executedActions);
+      const fresh = await refreshSetupRepair({ force: true });
+      if (!fresh) {
+        repair.result = null;
+        repair.waiting = false;
+        repair.conflictPending = true;
+        repair.conflictServices = services;
+        const box = $("#setup-repair-error");
+        if (box) {
+          box.textContent = "The setup state changed while starting, but the refreshed plan could not be loaded: "
+            + `${repair.refreshError || "request failed"}. Retry refresh.`;
+          box.classList.remove("hidden");
+        }
+        renderSetupRepairButton();
+        if (setupRepairModalOpen()) renderSetupRepairModal(repair.plan, null);
+        toast("Could not refresh the setup plan. Retry refresh.", "error");
+        return;
+      }
+      repair.conflictPending = false;
+      repair.conflictServices = [];
+      if (!fresh.needed) {
+        await settleSetupRepairReadyServices(fresh, services, executedActions);
+      } else {
+        repair.result = null;
+        const box = $("#setup-repair-error");
+        if (box) {
+          box.textContent = "The setup state changed while starting. "
+            + "The plan below has been refreshed — review and run the "
+            + "available actions again.";
+          box.classList.remove("hidden");
+        }
+        renderSetupRepairButton();
+        if (setupRepairModalOpen()) renderSetupRepairModal(fresh);
+      }
+
+    } else {
+      const box = $("#setup-repair-error");
+      if (box) {
+        box.textContent = error.message;
+        box.classList.remove("hidden");
+      }
+      toast("Setup failed: " + error.message, "error");
+    }
+  } finally {
+    repair.executing = false;
+    renderSetupRepairButton();
+    if (setupRepairModalOpen() && !repair.waiting) {
+      renderSetupRepairModal(
+        repair.plan || plan,
+        repair.result || outcome,
+      );
+    }
+  }
+}
+
+function modelVariant(variantId) {
+  return (state.modelManager.catalog?.variants || []).find(
+    (item) => item.variant_id === variantId,
+  ) || null;
 }
 
 function renderModelOperations() {
@@ -678,18 +1612,24 @@ function renderModelOperations() {
     head.append(title, stateLabel);
     const detail = document.createElement("p");
     detail.className = "tiny muted";
-    detail.textContent = operation.error?.message || (
-      operation.bytes_total
+    const progress = operation.action === "verify"
+      ? "Checking installed files…"
+      : operation.bytes_total
         ? `${formatBytes(operation.bytes_done)} / ${formatBytes(operation.bytes_total)}`
-        : "Waiting for I/O."
-    );
+        : "Waiting for I/O.";
+    detail.textContent = operation.error?.message || progress;
     const actions = document.createElement("div");
     actions.className = "row wrap";
+    const controlActive = state.modelManager.activeControls.has(
+      operation.operation_id,
+    );
     for (const action of operation.allowed_actions || []) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "ghost small";
       button.textContent = action[0].toUpperCase() + action.slice(1);
+      button.disabled = controlActive;
+      if (controlActive) button.title = "Operation in progress";
       button.setAttribute(
         "aria-label",
         `${button.textContent} ${operation.variant_id || operation.operation_id}`,
@@ -700,12 +1640,44 @@ function renderModelOperations() {
       ));
       actions.appendChild(button);
     }
+    if (
+      operation.kind !== "llm_setup"
+      && operation.state === "failed"
+      && operation.action === "install"
+      && apiErrorCode(operation.error || {}, "DESTINATION_CONFLICT")
+    ) {
+      const repair = document.createElement("button");
+      repair.type = "button";
+      repair.className = "ghost small";
+      repair.textContent = "Repair";
+      const variant = modelVariant(operation.variant_id);
+      const unsupportedAction = Boolean(variant && !variant.selectable);
+      repair.disabled = unsupportedAction || controlActive;
+      if (unsupportedAction) repair.title = "Unsupported on this machine";
+      else if (controlActive) repair.title = "Operation in progress";
+      repair.setAttribute(
+        "aria-label",
+        `Repair ${operation.variant_id || operation.operation_id}`,
+      );
+      repair.addEventListener("click", () => createModelOperation(
+        operation,
+        "repair",
+      ));
+      actions.appendChild(repair);
+    }
     if (operation.state === "ready") {
+      const variant = modelVariant(operation.variant_id);
       for (const action of ["verify", "repair"]) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "ghost small";
         button.textContent = action[0].toUpperCase() + action.slice(1);
+        const unsupportedAction = (
+          action === "repair" && variant && !variant.selectable
+        );
+        button.disabled = Boolean(unsupportedAction) || controlActive;
+        if (unsupportedAction) button.title = "Unsupported on this machine";
+        else if (controlActive) button.title = "Operation in progress";
         button.setAttribute(
           "aria-label",
           `${button.textContent} ${operation.variant_id}`,
@@ -730,11 +1702,134 @@ function renderModelOperations() {
     ));
     actions.appendChild(refresh);
     card.append(head, detail, actions);
+    if (operation.state === "failed") {
+      const askRow = document.createElement("div");
+      askRow.className = "row wrap model-operation-ask";
+      const ask = document.createElement("button");
+      ask.type = "button";
+      ask.className = "ghost small";
+      ask.textContent = "Ask Kira";
+      ask.setAttribute(
+        "aria-label",
+        `Ask Kira about ${operation.variant_id || operation.operation_id}`,
+      );
+      ask.addEventListener("click", () => askKiraWithContext({
+        profileId: operation.variant_id || operation.operation_id,
+        operationId: operation.operation_id || "",
+        modelsRoot: customModelsRootPath(),
+        operationError: [
+          operation.error?.code,
+          operation.error?.message,
+        ].filter(Boolean).join(": ") || operation.state,
+        question: "Why did this model operation fail, and what should I do next?",
+      }));
+      askRow.appendChild(ask);
+      card.appendChild(askRow);
+    }
     box.appendChild(card);
+  }
+  syncModelOperationPolling();
+}
+
+const MODEL_ACTIVE_STATES = new Set([
+  "pending",
+  "downloading",
+  "verifying",
+  "running",
+]);
+
+function modelOperationsActive() {
+  return Array.from(state.modelManager.operations.values()).some(
+    (operation) => MODEL_ACTIVE_STATES.has(operation.state),
+  );
+}
+
+function stopModelOperationPolling() {
+  if (state.modelManager.pollTimer) {
+    clearInterval(state.modelManager.pollTimer);
+    state.modelManager.pollTimer = null;
+  }
+}
+
+function syncModelOperationPolling() {
+  if (!modelOperationsActive()) {
+    stopModelOperationPolling();
+    return;
+  }
+  if (!state.modelManager.pollTimer) {
+    state.modelManager.pollTimer = setInterval(pollModelOperations, 1200);
+  }
+}
+
+async function pollModelOperations() {
+  if (!modelOperationsActive()) {
+    stopModelOperationPolling();
+    return;
+  }
+  if (state.modelManager.polling) return;
+  state.modelManager.polling = true;
+  let profilesChanged = false;
+  let catalogChanged = false;
+  let refreshCatalog = false;
+  try {
+    for (const [operationId, existing] of Array.from(
+      state.modelManager.operations.entries(),
+    )) {
+      if (!MODEL_ACTIVE_STATES.has(existing.state)) continue;
+      const version = modelOperationVersion(operationId);
+      try {
+        const operation = await api(
+          existing?.kind === "llm_setup"
+            ? `/api/setup/llm/operations/${encodeURIComponent(operationId)}`
+            : `/api/models/operations/${encodeURIComponent(operationId)}`,
+        );
+        if (modelOperationVersion(operationId) !== version) continue;
+        const current = state.modelManager.operations.get(operationId);
+        if (!current || !MODEL_ACTIVE_STATES.has(current.state)) continue;
+        const previousState = current.state;
+        recordModelOperation(operation);
+        if (operation.state !== previousState) {
+          if (operation.state === "ready") {
+            profilesChanged = true;
+            catalogChanged = true;
+          } else if (
+            operation.state === "failed"
+            || operation.state === "cancelled"
+          ) {
+            refreshCatalog = true;
+          }
+        }
+      } catch (error) {
+        if (modelOperationVersion(operationId) !== version) continue;
+        if (apiErrorCode(error, "OPERATION_NOT_FOUND")) {
+          state.modelManager.operations.delete(operationId);
+          state.modelManager.rememberedOperations.delete(operationId);
+          saveModelOperationIds();
+        }
+      }
+    }
+    if (refreshCatalog) {
+      await refreshModelCatalogState();
+      catalogChanged = true;
+    }
+    if (catalogChanged) renderModelSetup();
+    renderModelOperations();
+    if (profilesChanged) await refreshModelProfiles();
+  } finally {
+    state.modelManager.polling = false;
+  }
+}
+
+async function refreshModelProfiles() {
+  try {
+    await loadProfiles();
+  } catch (error) {
+    console.warn("profile refresh after model change failed", error);
   }
 }
 
 async function refreshModelOperation(operationId) {
+  const version = bumpModelOperationVersion(operationId);
   try {
     const existing = state.modelManager.operations.get(operationId);
     const operation = await api(
@@ -742,13 +1837,25 @@ async function refreshModelOperation(operationId) {
         ? `/api/setup/llm/operations/${encodeURIComponent(operationId)}`
         : `/api/models/operations/${encodeURIComponent(operationId)}`
     );
-    state.modelManager.operations.set(operationId, operation);
-    state.modelManager.rememberedOperations.add(operationId);
+    if (modelOperationVersion(operationId) !== version) return;
+    const previousState = existing?.state;
+    recordModelOperation(operation);
     saveModelOperationIds();
+    const ready = operation.state === "ready";
+    const refreshCatalog = ready
+      || (
+        previousState !== operation.state
+        && (operation.state === "failed" || operation.state === "cancelled")
+      );
+    if (refreshCatalog) {
+      await refreshModelCatalogState();
+      renderModelSetup();
+    }
     renderModelOperations();
-    if (operation.state === "ready") await loadProfiles();
+    if (ready) await refreshModelProfiles();
   } catch (error) {
-    if (error.message.includes("OPERATION_NOT_FOUND")) {
+    if (modelOperationVersion(operationId) !== version) return;
+    if (apiErrorCode(error, "OPERATION_NOT_FOUND")) {
       state.modelManager.operations.delete(operationId);
       state.modelManager.rememberedOperations.delete(operationId);
       saveModelOperationIds();
@@ -761,7 +1868,11 @@ async function refreshModelOperation(operationId) {
 }
 
 async function controlModelOperation(operationId, action) {
+  if (state.modelManager.activeControls.has(operationId)) return;
   modelError("");
+  const version = bumpModelOperationVersion(operationId);
+  state.modelManager.activeControls.set(operationId, version);
+  renderModelOperations();
   try {
     const existing = state.modelManager.operations.get(operationId);
     const operation = await api(
@@ -770,25 +1881,39 @@ async function controlModelOperation(operationId, action) {
         : `/api/models/operations/${encodeURIComponent(operationId)}/${action}`,
       { method: "POST" },
     );
-    state.modelManager.operations.set(operationId, operation);
-    state.modelManager.rememberedOperations.add(operationId);
+    if (state.modelManager.activeControls.get(operationId) !== version) return;
+    state.modelManager.activeControls.delete(operationId);
+    bumpModelOperationVersion(operationId);
+    recordModelOperation(operation);
     saveModelOperationIds();
+    const ready = operation.state === "ready";
+    if (
+      ready
+      || operation.state === "failed"
+      || operation.state === "cancelled"
+    ) {
+      await refreshModelCatalogState();
+      renderModelSetup();
+    }
     renderModelOperations();
-    if (operation.state === "ready") await loadProfiles();
+    if (ready) await refreshModelProfiles();
   } catch (error) {
-    if (error.message.includes("OPERATION_NOT_FOUND")) {
+    if (state.modelManager.activeControls.get(operationId) !== version) return;
+    state.modelManager.activeControls.delete(operationId);
+    if (apiErrorCode(error, "OPERATION_NOT_FOUND")) {
       state.modelManager.operations.delete(operationId);
       state.modelManager.rememberedOperations.delete(operationId);
       saveModelOperationIds();
       renderModelOperations();
       modelError("That remembered operation expired. Refresh the model row and retry.");
     } else {
+      renderModelOperations();
       modelError(error.message);
     }
   }
 }
 
-async function createModelOperation(operation, action) {
+async function createModelOperation(operation, action, options = {}) {
   modelError("");
   try {
     const created = await api("/api/models/operations", {
@@ -797,15 +1922,1234 @@ async function createModelOperation(operation, action) {
         action,
         bundle_id: operation.bundle_id,
         variant_id: operation.variant_id,
+        override_exceeds_specs: action === "install"
+          && Boolean(options.overrideExceedsSpecs || $("#model-over-spec")?.checked),
       },
     });
-    state.modelManager.operations.set(created.operation_id, created);
-    state.modelManager.rememberedOperations.add(created.operation_id);
+    recordModelOperation(created, { bump: true });
     saveModelOperationIds();
     renderModelOperations();
   } catch (error) {
+    if (
+      action === "install"
+      && (
+        apiErrorCode(error, "SETUP_REVIEW_REQUIRED")
+        || apiErrorCode(error, "RENDERER_NOT_READY")
+      )
+    ) {
+      const variant = modelVariant(operation.variant_id);
+      if (variant) {
+        selectVariantForSetup(variant);
+        await reviewModelSetup();
+        if (state.modelManager.preview) {
+          modelError(
+            `${error.message} Review and confirm the resolved selection below.`,
+          );
+        }
+        return;
+      }
+    }
     modelError(error.message);
   }
+}
+
+/* ---------- Custom models (read-only onboarding) ---------- */
+
+function customModelsRootPath() {
+  return state.customModels.inventory?.models_root?.path || "";
+}
+
+function customModelsEl(tag, className = "", text = null) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== null && text !== undefined) node.textContent = String(text);
+  return node;
+}
+
+function customModelsButton(label, onClick, className = "ghost small") {
+  const button = customModelsEl("button", className, label);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+async function writeClipboardText(text) {
+  try {
+    if (
+      navigator.clipboard
+      && typeof navigator.clipboard.writeText === "function"
+    ) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (error) {
+    // Fall back to the selection-based copy path below.
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    if (area.style) {
+      area.style.position = "fixed";
+      area.style.top = "-1000px";
+    }
+    document.body.appendChild(area);
+    if (typeof area.select === "function") area.select();
+    const ok = typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+    if (typeof area.remove === "function") area.remove();
+    return Boolean(ok);
+  } catch (error) {
+    return false;
+  }
+}
+
+async function copyCustomModelsText(text, successMessage) {
+  if (!text) {
+    toast("Nothing to copy yet.", "warn");
+    return false;
+  }
+  const ok = await writeClipboardText(text);
+  toast(
+    ok ? successMessage : "Copy failed; select the text and copy manually.",
+    ok ? "ok" : "error",
+  );
+  return ok;
+}
+
+function renderCustomModelsFolders(inventory) {
+  const box = $("#custom-models-folders");
+  if (!box) return;
+  box.replaceChildren();
+  const folders = Array.isArray(inventory?.folders) ? inventory.folders : [];
+  if (!folders.length) {
+    box.appendChild(customModelsEl(
+      "p",
+      "tiny muted",
+      inventory
+        ? "No model folders reported yet."
+        : state.customModels.loading ? "Loading folders…" : "Refresh inventory to list model folders.",
+    ));
+    return;
+  }
+  for (const folder of folders) {
+    const row = customModelsEl("div", "custom-models-folder");
+    const head = customModelsEl("div", "custom-models-row-head");
+    head.appendChild(customModelsEl(
+      "code",
+      "custom-models-folder-name",
+      folder.name || folder.path || "folder",
+    ));
+    const authority = folder.authority || "unknown";
+    const verified = authority === "verified_local";
+    const badge = customModelsEl(
+      "span",
+      "custom-models-badge" + (verified ? "" : " warn"),
+      verified ? "verified local" : "reported · unverified",
+    );
+    badge.title = verified
+      ? "Verified local folder under the models root"
+      : "ComfyUI-reported folder; display context only, not a write target";
+    head.appendChild(badge);
+    row.appendChild(head);
+    const details = [];
+    if (folder.path) details.push(folder.path);
+    if (Array.isArray(folder.sources) && folder.sources.length) {
+      details.push("sources: " + folder.sources.join(", "));
+    }
+    if (folder.exists === false) details.push("missing");
+    else if (folder.exists === null || folder.exists === undefined) details.push("status unknown");
+    if (folder.writable === false) details.push("not writable");
+    if (folder.file_count !== undefined && folder.file_count !== null) {
+      const count = Number(folder.file_count) || 0;
+      details.push(`${count} file${count === 1 ? "" : "s"}`);
+    }
+    if (folder.truncated) details.push("truncated");
+    row.appendChild(customModelsEl("p", "tiny muted", details.join(" · ")));
+    if (!verified && (folder.sources || []).includes("reported")) {
+      row.appendChild(customModelsEl(
+        "p",
+        "tiny muted",
+        "Reported by ComfyUI — shown for context only.",
+      ));
+    }
+    box.appendChild(row);
+  }
+}
+
+function renderCustomModelsWarnings(inventory) {
+  const wrap = $("#custom-models-warnings-wrap");
+  const box = $("#custom-models-warnings");
+  if (!wrap || !box) return;
+  const warnings = Array.isArray(inventory?.warnings) ? inventory.warnings : [];
+  box.replaceChildren();
+  wrap.classList.toggle("hidden", !warnings.length);
+  for (const warning of warnings) {
+    const row = customModelsEl("div", "custom-models-warning");
+    const body = customModelsEl("div", "custom-models-warning-text");
+    body.appendChild(customModelsEl("strong", "", warning.code || "warning"));
+    if (warning.message) {
+      body.appendChild(customModelsEl("span", "", " " + warning.message));
+    }
+    if (warning.path) {
+      body.appendChild(customModelsEl("code", "custom-models-inline-path", warning.path));
+    }
+    row.appendChild(body);
+    const code = warning.code || "warning";
+    row.appendChild(customModelsButton("Ask Kira", () => askKiraWithContext({
+      modelsRoot: customModelsRootPath(),
+      warnings: [
+        `${code}: ${warning.message || ""}${warning.path ? ` (${warning.path})` : ""}`,
+      ],
+      question: "What should I do about this model folder warning?",
+    })));
+    box.appendChild(row);
+  }
+}
+
+function renderCustomModelsMissing(inventory) {
+  const wrap = $("#custom-models-missing-wrap");
+  const box = $("#custom-models-missing");
+  if (!wrap || !box) return;
+  const profiles = (Array.isArray(inventory?.profiles) ? inventory.profiles : [])
+    .filter((profile) => (
+      (Array.isArray(profile.missing_models) && profile.missing_models.length > 0)
+      || profile.available === false
+    ));
+  box.replaceChildren();
+  wrap.classList.toggle("hidden", !profiles.length);
+  if (!profiles.length) return;
+  for (const profile of profiles) {
+    const missing = Array.isArray(profile.missing_models)
+      ? profile.missing_models.filter(Boolean)
+      : [];
+    const row = customModelsEl("div", "custom-models-missing-row");
+    const head = customModelsEl("div", "custom-models-row-head");
+    head.appendChild(customModelsEl(
+      "strong",
+      "",
+      profile.name && profile.name !== profile.id
+        ? `${profile.name} (${profile.id})`
+        : profile.id || "profile",
+    ));
+    if (profile.kind) {
+      head.appendChild(customModelsEl("span", "custom-models-badge", profile.kind));
+    }
+    row.appendChild(head);
+    if (missing.length) {
+      const list = customModelsEl("ul", "missing-model-list");
+      for (const path of missing) {
+        const item = document.createElement("li");
+        item.appendChild(customModelsEl("code", "custom-models-missing-file", path));
+        list.appendChild(item);
+      }
+      row.appendChild(list);
+    } else {
+      row.appendChild(customModelsEl("p", "tiny muted", "Unavailable; no missing paths reported."));
+    }
+    row.appendChild(customModelsButton("Ask Kira", () => askKiraWithContext({
+      profileId: profile.id || "",
+      missingModels: missing,
+      modelsRoot: customModelsRootPath(),
+      question: `Why is the profile "${profile.id || profile.name || "selected"}" unavailable, and where should these model files go?`,
+    })));
+    box.appendChild(row);
+  }
+}
+
+function renderCustomModelsInventoryFiles(inventory) {
+  const box = $("#custom-models-inventory");
+  const summary = $("#custom-models-inventory-summary");
+  if (!box) return;
+  const files = Array.isArray(inventory?.files) ? inventory.files : [];
+  const capped = Boolean(inventory?.limits?.truncated);
+  const pagination = inventory?.pagination;
+  if (summary) {
+    if (!inventory) {
+      summary.textContent = "";
+    } else if (inventory.full_listing && pagination?.complete) {
+      summary.textContent = `${pagination.total_files ?? files.length} files`;
+    } else if (inventory.full_listing) {
+      summary.textContent = `${files.length} files loaded…`;
+    } else {
+      summary.textContent = `${files.length}${capped ? " shown; scan capped" : ""}`;
+    }
+  }
+  box.replaceChildren();
+  if (!inventory) {
+    box.appendChild(customModelsEl(
+      "p",
+      "tiny muted",
+      state.customModels.loading ? "Loading model files…" : "No inventory loaded yet.",
+    ));
+    return;
+  }
+  if (!files.length) {
+    box.appendChild(customModelsEl("p", "tiny muted", "No model files found under the models root yet."));
+    return;
+  }
+  for (const file of files) {
+    const row = customModelsEl("div", "custom-models-file");
+    const head = customModelsEl("div", "custom-models-row-head");
+    head.appendChild(customModelsEl(
+      "code",
+      "custom-models-file-name",
+      file.relative_path || [file.folder, file.name].filter(Boolean).join("/") || "file",
+    ));
+    const badges = customModelsEl("span", "custom-models-file-badges");
+    if (file.orphan) badges.appendChild(customModelsEl("span", "custom-models-badge warn", "orphan"));
+    if (file.partial) badges.appendChild(customModelsEl("span", "custom-models-badge warn", "partial"));
+    if (file.broken_symlink) badges.appendChild(customModelsEl("span", "custom-models-badge warn", "broken symlink"));
+    if (file.shadowed) badges.appendChild(customModelsEl("span", "custom-models-badge warn", "shadowed"));
+    else if (file.visibility === "unresolved_shadow_risk") {
+      badges.appendChild(customModelsEl("span", "custom-models-badge warn", "shadow risk"));
+    } else if (file.visibility === "not_visible") {
+      badges.appendChild(customModelsEl("span", "custom-models-badge warn", "not visible"));
+    } else if (file.visibility === "effective") {
+      badges.appendChild(customModelsEl("span", "custom-models-badge", "effective"));
+    }
+    if (badges.children.length) head.appendChild(badges);
+    row.appendChild(head);
+    const details = [];
+    if (file.size_bytes !== undefined && file.size_bytes !== null) {
+      details.push(formatBytes(file.size_bytes));
+    }
+    if (Array.isArray(file.referenced_by) && file.referenced_by.length) {
+      details.push("referenced by " + file.referenced_by.join(", "));
+    } else if (!file.orphan) {
+      details.push("not referenced by a profile");
+    }
+    if (file.origin) details.push(`source: ${file.origin}`);
+    if (file.path) details.push(file.path);
+    row.appendChild(customModelsEl("p", "tiny muted", details.join(" · ")));
+    box.appendChild(row);
+  }
+}
+
+function renderCustomModelsNearMisses(inventory) {
+  const wrap = $("#custom-models-near-misses-wrap");
+  const box = $("#custom-models-near-misses");
+  if (!wrap || !box) return;
+  const entries = Array.isArray(inventory?.near_misses) ? inventory.near_misses : [];
+  box.replaceChildren();
+  wrap.classList.toggle("hidden", !entries.length);
+  for (const entry of entries) {
+    const row = customModelsEl("div", "custom-models-near-miss");
+    const text = customModelsEl("div");
+    text.appendChild(customModelsEl("code", "custom-models-inline-path", entry.expected || "expected"));
+    if (entry.found) {
+      text.appendChild(customModelsEl("span", "", ` found as `));
+      text.appendChild(customModelsEl("code", "custom-models-inline-path", entry.found));
+    } else {
+      text.appendChild(customModelsEl("span", "", " not found"));
+    }
+    if (entry.reason) text.appendChild(customModelsEl("span", "tiny muted", ` · ${entry.reason}`));
+    if (entry.suggestion) text.appendChild(customModelsEl("p", "tiny muted", entry.suggestion));
+    row.appendChild(text);
+    if (entry.expected) {
+      row.appendChild(customModelsButton("Ask Kira", () => askKiraWithContext({
+        missingModels: [entry.expected],
+        modelsRoot: customModelsRootPath(),
+        warnings: [
+          `near miss: expected ${entry.expected}${entry.found ? `, found ${entry.found}` : ""}`
+          + `${entry.reason ? ` (${entry.reason})` : ""}`,
+        ],
+        question: "Where should this model file go, and is it safe to move or symlink?",
+      })));
+    }
+    box.appendChild(row);
+  }
+}
+
+function renderCustomModelsOperations(inventory) {
+  const wrap = $("#custom-models-operations-wrap");
+  const box = $("#custom-models-operations");
+  if (!wrap || !box) return;
+  const operations = Array.isArray(inventory?.operations) ? inventory.operations : [];
+  box.replaceChildren();
+  wrap.classList.toggle("hidden", !operations.length);
+  for (const operation of operations) {
+    const row = customModelsEl("div", "custom-models-operation");
+    const head = customModelsEl("div", "custom-models-row-head");
+    head.appendChild(customModelsEl(
+      "strong",
+      "",
+      operation.variant_id || operation.operation_id || operation.kind || "model operation",
+    ));
+    head.appendChild(customModelsEl(
+      "span",
+      "custom-models-badge" + (operation.state === "failed" ? " warn" : ""),
+      [operation.state, operation.action].filter(Boolean).join(" · ") || "operation",
+    ));
+    row.appendChild(head);
+    const error = [
+      operation.error_code,
+      operation.error_message,
+    ].filter(Boolean).join(": ");
+    if (error) row.appendChild(customModelsEl("p", "tiny muted", error));
+    if (operation.operation_id) {
+      row.appendChild(customModelsEl("p", "tiny muted", `Operation: ${operation.operation_id}`));
+    }
+    if (operation.state === "failed" || error) {
+      row.appendChild(customModelsButton("Ask Kira", () => askKiraWithContext({
+        profileId: operation.variant_id || operation.operation_id || "",
+        operationId: operation.operation_id || "",
+        modelsRoot: customModelsRootPath(),
+        operationError: error || operation.state || "failed",
+        question: "Why did this model operation fail, and what should I do next?",
+      })));
+    }
+    box.appendChild(row);
+  }
+}
+
+function modelSourceOriginLabel(origin) {
+  if (origin === "config") return "configured";
+  if (origin === "detected") return "ComfyUI runtime";
+  return "manual";
+}
+
+function modelSourceVisibilityLabel(source) {
+  if (source.visibility === "visible") return "visible to ComfyUI";
+  if (source.visibility === "partial") return "partially visible";
+  if (source.visibility === "not_visible") return "not visible to ComfyUI";
+  return "visibility unknown";
+}
+
+function renderModelSources() {
+  const box = $("#models-source-list");
+  if (!box) return;
+  const sources = Array.isArray(state.customModels.sources)
+    ? state.customModels.sources
+    : (Array.isArray(state.customModels.inventory?.sources)
+      ? state.customModels.inventory.sources
+      : []);
+  box.replaceChildren();
+  if (!sources.length) {
+    box.appendChild(customModelsEl(
+      "p",
+      "tiny muted",
+      "No extra model folders yet. Find existing models or add one manually.",
+    ));
+    return;
+  }
+  for (const source of sources) {
+    const row = customModelsEl("div", "custom-models-source");
+    const head = customModelsEl("div", "custom-models-row-head");
+    head.appendChild(customModelsEl(
+      "code",
+      "custom-models-folder-name",
+      source.path || "model folder",
+    ));
+    const badges = customModelsEl("span", "custom-models-file-badges");
+    badges.appendChild(customModelsEl("span", "custom-models-badge", "read-only"));
+    badges.appendChild(customModelsEl(
+      "span",
+      "custom-models-badge",
+      modelSourceOriginLabel(source.origin),
+    ));
+    const visibility = source.visibility || "unknown";
+    const visibleBadge = customModelsEl(
+      "span",
+      "custom-models-badge" + (visibility === "visible" ? "" : " warn"),
+      modelSourceVisibilityLabel(source),
+    );
+    visibleBadge.title = source.reason
+      ? `Renderer: ${source.reason}`
+      : "Visibility for the selected ComfyUI renderer";
+    badges.appendChild(visibleBadge);
+    if (source.status && source.status !== "ready") {
+      badges.appendChild(customModelsEl(
+        "span",
+        "custom-models-badge warn",
+        source.status,
+      ));
+    }
+    head.appendChild(badges);
+    row.appendChild(head);
+    const categories = Object.keys(source.categories || {});
+    const details = [];
+    if (categories.length) details.push("categories: " + categories.join(", "));
+    if (source.status === "ready") details.push("ready");
+    row.appendChild(customModelsEl("p", "tiny muted", details.join(" · ")));
+    for (const warning of source.warnings || []) {
+      if (warning?.message) {
+        row.appendChild(customModelsEl(
+          "p",
+          "tiny muted",
+          `${warning.code || "warning"}: ${warning.message}`,
+        ));
+      }
+    }
+    const actions = customModelsEl("div", "row wrap custom-models-actions");
+    actions.appendChild(customModelsButton(
+      "Open",
+      () => openModelSource(source),
+    ));
+    actions.appendChild(customModelsButton(
+      "Rescan",
+      () => rescanModelSource(source.id),
+    ));
+    if (!String(source.id || "").startsWith("config-")) {
+      actions.appendChild(customModelsButton(
+        "Remove",
+        () => removeModelSource(source.id),
+      ));
+    }
+    row.appendChild(actions);
+    box.appendChild(row);
+  }
+}
+
+function modelDetectReasonText(reason, detail = "") {
+  if (reason === "renderer_unavailable") {
+    return "ComfyUI could not be reached to read its model folders. Add a model folder manually, or retry."
+      + (detail ? ` (${detail})` : "");
+  }
+  if (reason === "renderer_unsupported") {
+    return "This ComfyUI endpoint does not report its model folders. Add a model folder manually.";
+  }
+  if (reason === "no_candidates") {
+    return "No existing model folders were found in ComfyUI or common locations. Add a model folder manually.";
+  }
+  return reason ? `Could not find existing models (${reason}). Add a model folder manually.` : "";
+}
+
+function renderModelDetectCandidates() {
+  const box = $("#models-detect-candidates");
+  if (!box) return;
+  box.replaceChildren();
+  const loading = state.customModels.detectLoading;
+  const candidates = state.customModels.detectCandidates || [];
+  box.classList.toggle("hidden", !loading && !candidates.length);
+  if (loading) {
+    box.appendChild(customModelsEl("p", "tiny muted", "Looking for model folders…"));
+    return;
+  }
+  if (!candidates.length) return;
+  let usable = 0;
+  for (const candidate of candidates) {
+    const row = customModelsEl("div", "custom-models-candidate");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = candidate.usable && candidate.selected !== false;
+    checkbox.disabled = !candidate.usable;
+    checkbox.addEventListener("change", () => {
+      candidate.selected = Boolean(checkbox.checked);
+    });
+    row.appendChild(checkbox);
+    const body = customModelsEl("div", "custom-models-candidate-body");
+    const head = customModelsEl("div", "custom-models-row-head");
+    head.appendChild(customModelsEl("code", "custom-models-folder-name", candidate.path));
+    const badges = customModelsEl("span", "custom-models-file-badges");
+    badges.appendChild(customModelsEl(
+      "span",
+      "custom-models-badge",
+      candidate.origin || "detected",
+    ));
+    const status = candidate.status || (candidate.usable ? "available" : "rejected");
+    badges.appendChild(customModelsEl(
+      "span",
+      "custom-models-badge" + (candidate.usable ? "" : " warn"),
+      status,
+    ));
+    head.appendChild(badges);
+    body.appendChild(head);
+    const categories = Object.keys(candidate.categories || {});
+    const details = [];
+    if (categories.length) details.push("categories: " + categories.join(", "));
+    if (candidate.reason) details.push(candidate.reason);
+    if (candidate.message) details.push(candidate.message);
+    body.appendChild(customModelsEl("p", "tiny muted", details.join(" · ")));
+    row.appendChild(body);
+    box.appendChild(row);
+    if (candidate.usable) usable += 1;
+  }
+  if (usable) {
+    const actions = customModelsEl("div", "row wrap custom-models-actions");
+    const addButton = customModelsButton(
+      "Add selected",
+      addDetectedModelSources,
+      "primary small",
+    );
+    addButton.id = "btn-models-detect-add";
+    actions.appendChild(addButton);
+    actions.appendChild(customModelsButton(
+      "Clear candidates",
+      () => {
+        state.customModels.detectCandidates = [];
+        renderCustomModels();
+      },
+    ));
+    box.appendChild(actions);
+  }
+}
+
+function renderModelSourceManual() {
+  const form = $("#models-source-manual-form");
+  if (!form) return;
+  form.classList.toggle("hidden", !state.customModels.manualOpen);
+  const errorBox = $("#models-source-error");
+  if (errorBox) {
+    errorBox.textContent = state.customModels.sourceError || "";
+    errorBox.classList.toggle("hidden", !state.customModels.sourceError);
+  }
+  const previewBox = $("#models-source-preview");
+  if (previewBox) {
+    previewBox.textContent = "";
+    const preview = state.customModels.sourcePreview;
+    if (preview) {
+      const categories = Object.entries(preview.categories || {})
+        .map(([name, path]) => `${name}: ${path}`)
+        .join(" · ");
+      previewBox.textContent = `Read-only source: ${preview.path}`
+        + (categories ? ` — ${categories}` : "");
+    }
+  }
+  const detectStatus = $("#models-detect-status");
+  if (detectStatus) {
+    detectStatus.textContent = state.customModels.detectLoading
+      ? "Searching ComfyUI and common model locations…"
+      : modelDetectReasonText(
+        state.customModels.detectReason,
+        state.customModels.detectDetail || "",
+      );
+  }
+}
+
+function renderModelScanStatus() {
+  const scan = state.customModels.inventory?.scan || null;
+  const status = $("#models-source-scan-status");
+  const cancel = $("#btn-models-scan-cancel");
+  const progress = $("#models-inventory-progress");
+  const pager = $("#models-inventory-pager");
+  const running = scan?.state === "running" || state.customModels.scanRunning;
+  if (status) {
+    if (running) {
+      const seen = Number(scan?.scanned_entries) || 0;
+      status.textContent = seen
+        ? `Scanning model folders… ${seen} entries visited`
+        : "Scanning model folders…";
+    } else if (scan?.state === "complete") {
+      status.textContent = `Model scan complete: ${scan.total_files || 0} files.`;
+    } else if (scan?.state === "cancelled") {
+      status.textContent = "Model scan cancelled. Refresh inventory to scan again.";
+    } else if (scan?.state === "failed") {
+      status.textContent = `Model scan failed: ${scan.error || "unknown error"}`;
+    } else {
+      status.textContent = "";
+    }
+  }
+  if (cancel) cancel.classList.toggle("hidden", !running);
+  if (progress) {
+    progress.textContent = running
+      ? "Scanning every approved model folder to build the complete list…"
+      : "";
+  }
+  if (pager) {
+    const pagination = state.customModels.inventory?.pagination;
+    if (state.customModels.inventory?.full_listing && pagination?.complete) {
+      pager.textContent = `Showing all ${pagination.total_files ?? (state.customModels.inventory.files || []).length} files.`;
+    } else if (state.customModels.inventory?.full_listing) {
+      pager.textContent = "Loading all inventory pages…";
+    } else {
+      pager.textContent = "";
+    }
+  }
+}
+
+function openModelSourceManual({ focus = false } = {}) {
+  state.customModels.manualOpen = true;
+  renderModelSourceManual();
+  if (focus && typeof $("#models-source-path")?.focus === "function") {
+    $("#models-source-path").focus();
+  }
+}
+
+function closeModelSourceManual() {
+  state.customModels.manualOpen = false;
+  state.customModels.sourceError = "";
+  state.customModels.sourcePreview = null;
+  const slowWrap = $("#models-source-slow-wrap");
+  if (slowWrap) slowWrap.classList.add("hidden");
+  const slow = $("#models-source-confirm-slow");
+  if (slow) slow.checked = false;
+  renderCustomModels();
+}
+
+function modelSourceManualPayload() {
+  const payload = {
+    path: $("#models-source-path")?.value || "",
+    confirm_slow_mount: Boolean($("#models-source-confirm-slow")?.checked),
+  };
+  const category = $("#models-source-category")?.value || "";
+  if (category) payload.category = category;
+  return payload;
+}
+
+function handleModelSourceError(error) {
+  const code = error?.code || apiErrorDetail(error?.data).code;
+  const message = error?.message || "Could not validate the model folder.";
+  state.customModels.sourceError = message;
+  state.customModels.sourcePreview = null;
+  if (code === "SLOW_MOUNT_CONFIRM_REQUIRED") {
+    const slowWrap = $("#models-source-slow-wrap");
+    if (slowWrap) slowWrap.classList.remove("hidden");
+  }
+  renderCustomModels();
+}
+
+async function previewModelSource() {
+  if (state.customModels.sourceBusy) return null;
+  state.customModels.sourceBusy = true;
+  state.customModels.sourceError = "";
+  renderCustomModels();
+  try {
+    const preview = await api("/api/models/sources/preview", {
+      method: "POST",
+      json: modelSourceManualPayload(),
+    });
+    state.customModels.sourcePreview = preview;
+    const slowWrap = $("#models-source-slow-wrap");
+    if (slowWrap && (preview.warnings || []).some((item) => item.code === "slow_mount")) {
+      slowWrap.classList.remove("hidden");
+    }
+    return preview;
+  } catch (error) {
+    handleModelSourceError(error);
+    return null;
+  } finally {
+    state.customModels.sourceBusy = false;
+    renderCustomModels();
+  }
+}
+
+async function saveModelSource() {
+  if (state.customModels.sourceBusy) return null;
+  state.customModels.sourceBusy = true;
+  state.customModels.sourceError = "";
+  renderCustomModels();
+  try {
+    const result = await api("/api/models/sources", {
+      method: "POST",
+      json: modelSourceManualPayload(),
+    });
+    state.customModels.manualOpen = false;
+    state.customModels.sourcePreview = null;
+    state.customModels.sourceError = "";
+    state.customModels.status = "Model folder added as read-only; scanning files…";
+    if (Array.isArray(result?.sources)) {
+      state.customModels.sources = result.sources;
+    }
+    const pathInput = $("#models-source-path");
+    if (pathInput) pathInput.value = "";
+    toast("Model folder added (read-only).", "ok");
+    await loadModelInventory();
+    return result;
+  } catch (error) {
+    handleModelSourceError(error);
+    return null;
+  } finally {
+    state.customModels.sourceBusy = false;
+    renderCustomModels();
+  }
+}
+
+async function detectModelSources() {
+  if (state.customModels.detectLoading) return null;
+  state.customModels.detectLoading = true;
+  state.customModels.detectCandidates = [];
+  state.customModels.detectReason = "";
+  state.customModels.detectDetail = "";
+  renderCustomModels();
+  try {
+    const result = await api("/api/models/detect", { method: "POST", json: {} });
+    const candidates = Array.isArray(result?.candidates) ? result.candidates : [];
+    state.customModels.detectCandidates = candidates.map((item) => ({
+      ...item,
+      selected: Boolean(item.usable),
+    }));
+    state.customModels.detectReason = result?.reason || "";
+    state.customModels.detectDetail = result?.detail || "";
+    state.customModels.detectChecked = Array.isArray(result?.checked_paths)
+      ? result.checked_paths
+      : [];
+    const usable = candidates.some((item) => item.usable);
+    if (!usable) {
+      openModelSourceManual({ focus: true });
+    }
+    return result;
+  } catch (error) {
+    state.customModels.detectReason = "detect_failed";
+    state.customModels.detectDetail = error?.message || "";
+    openModelSourceManual({ focus: true });
+    return null;
+  } finally {
+    state.customModels.detectLoading = false;
+    renderCustomModels();
+  }
+}
+
+async function addDetectedModelSources() {
+  if (state.customModels.sourceBusy) return;
+  const selected = (state.customModels.detectCandidates || []).filter(
+    (item) => item.usable && item.selected !== false,
+  );
+  if (!selected.length) {
+    toast("Select at least one detected model folder.", "warn");
+    return;
+  }
+  state.customModels.sourceBusy = true;
+  state.customModels.status = "Adding detected model folders…";
+  renderCustomModels();
+  const failures = [];
+  let added = 0;
+  try {
+    for (const candidate of selected) {
+      try {
+        const result = await api("/api/models/sources", {
+          method: "POST",
+          json: {
+            path: candidate.path,
+            categories: candidate.categories,
+            origin: "detected",
+          },
+        });
+        added += 1;
+        if (Array.isArray(result?.sources)) {
+          state.customModels.sources = result.sources;
+        }
+      } catch (error) {
+        failures.push(`${candidate.path}: ${error?.message || "failed"}`);
+      }
+    }
+    if (added) {
+      state.customModels.detectCandidates = [];
+      state.customModels.status = added === 1
+        ? "Detected model folder added as read-only; scanning files…"
+        : `${added} detected model folders added as read-only; scanning files…`;
+      await loadModelInventory();
+    }
+    if (failures.length) {
+      state.customModels.detectReason = "add_failed";
+      state.customModels.detectDetail = failures.join("; ");
+      state.customModels.status = failures.join("; ");
+    }
+    toast(
+      added
+        ? `Added ${added} model folder${added === 1 ? "" : "s"}.`
+        : failures[0] || "No model folders were added.",
+      added ? "ok" : "error",
+    );
+  } finally {
+    state.customModels.sourceBusy = false;
+    renderCustomModels();
+  }
+}
+
+async function openModelSource(source) {
+  try {
+    const result = await api("/api/models/open", {
+      method: "POST",
+      json: { source_id: source?.id },
+    });
+    toast(`Opened model folder: ${result?.path || source?.path || "source"}`, "ok");
+    return result;
+  } catch (error) {
+    toast(error?.message || "Could not open the model folder.", "error");
+    return null;
+  }
+}
+
+async function rescanModelSource(sourceId) {
+  if (state.customModels.sourceBusy) return null;
+  state.customModels.sourceBusy = true;
+  state.customModels.status = "Starting model folder scan…";
+  renderCustomModels();
+  try {
+    const result = await api(
+      `/api/models/sources/${encodeURIComponent(sourceId)}/rescan`,
+      { method: "POST" },
+    );
+    if (Array.isArray(result?.sources)) {
+      state.customModels.sources = result.sources;
+    }
+    await loadModelInventory();
+    return result;
+  } catch (error) {
+    state.customModels.status = error?.message || "Could not rescan the model folder.";
+    toast(state.customModels.status, "error");
+    return null;
+  } finally {
+    state.customModels.sourceBusy = false;
+    renderCustomModels();
+  }
+}
+
+async function removeModelSource(sourceId) {
+  if (state.customModels.sourceBusy) return null;
+  state.customModels.sourceBusy = true;
+  state.customModels.status = "Removing model folder source…";
+  renderCustomModels();
+  try {
+    await api(`/api/models/sources/${encodeURIComponent(sourceId)}`, {
+      method: "DELETE",
+    });
+    state.customModels.sources = (state.customModels.sources || []).filter(
+      (item) => item.id !== sourceId,
+    );
+    state.customModels.status = "Model folder source removed; rescanning inventory…";
+    await loadModelInventory();
+    return true;
+  } catch (error) {
+    state.customModels.status = error?.message || "Could not remove the model folder.";
+    toast(state.customModels.status, "error");
+    return null;
+  } finally {
+    state.customModels.sourceBusy = false;
+    renderCustomModels();
+  }
+}
+
+async function cancelModelScan() {
+  const scan = state.customModels.inventory?.scan || null;
+  if (!scan?.scan_id) return null;
+  try {
+    const result = await api(
+      `/api/models/scans/${encodeURIComponent(scan.scan_id)}/cancel`,
+      { method: "POST" },
+    );
+    state.customModels.scanRunning = false;
+    if (state.customModels.inventory) {
+      state.customModels.inventory = {
+        ...state.customModels.inventory,
+        scan: result,
+      };
+    }
+    state.customModels.status = "Model scan cancelled.";
+    renderCustomModels();
+    return result;
+  } catch (error) {
+    toast(error?.message || "Could not cancel the model scan.", "error");
+    return null;
+  }
+}
+
+function renderCustomModels() {
+  const card = $("#custom-models-card");
+  if (!card) return;
+  const inventory = state.customModels.inventory;
+  const loading = state.customModels.loading;
+  const root = inventory?.models_root || {};
+  const rootPath = root.path || "";
+  const rootEl = $("#custom-models-root");
+  if (rootEl) {
+    rootEl.textContent = rootPath || (loading ? "Loading…" : "Not reported");
+  }
+  const rootState = $("#custom-models-root-state");
+  if (rootState) {
+    rootState.className = "custom-models-badge";
+    if (inventory) {
+      const labels = [];
+      if (root.exists === false) {
+        labels.push("missing");
+        rootState.classList.add("warn");
+      } else if (root.exists === true) {
+        labels.push("exists");
+      }
+      if (root.exists !== false) {
+        if (root.writable === false) {
+          labels.push("not writable");
+          rootState.classList.add("warn");
+        } else if (root.writable === true) {
+          labels.push("writable");
+        }
+      }
+      rootState.textContent = labels.join(" · ") || "state unknown";
+    } else {
+      rootState.textContent = "";
+    }
+  }
+  const meta = [];
+  if (root.source) meta.push(`source: ${root.source}`);
+  if (inventory?.generated_at) meta.push(`scanned ${inventory.generated_at}`);
+  if (inventory?.limits?.truncated) meta.push("inventory truncated");
+  const metaEl = $("#custom-models-root-meta");
+  if (metaEl) metaEl.textContent = meta.join(" · ");
+  const errorBox = $("#custom-models-error");
+  if (errorBox) {
+    errorBox.textContent = state.customModels.error || "";
+    errorBox.classList.toggle("hidden", !state.customModels.error);
+  }
+  const statusEl = $("#custom-models-status");
+  if (statusEl) {
+    statusEl.textContent = state.customModels.status
+      || (loading ? "Refreshing model inventory…" : "");
+  }
+  renderModelSources();
+  renderModelDetectCandidates();
+  renderModelSourceManual();
+  renderModelScanStatus();
+  renderCustomModelsFolders(inventory);
+  renderCustomModelsWarnings(inventory);
+  renderCustomModelsMissing(inventory);
+  renderCustomModelsInventoryFiles(inventory);
+  renderCustomModelsNearMisses(inventory);
+  renderCustomModelsOperations(inventory);
+}
+
+const CUSTOM_MODELS_INVENTORY_URL = "/api/models/inventory";
+
+function scheduleModelScanPolling() {
+  if (state.customModels.scanPolling) return;
+  state.customModels.scanPolling = true;
+  const timer = setTimeout(() => {
+    state.customModels.scanPolling = false;
+    if (state.customModels.scanRunning) loadModelInventory();
+  }, 300);
+  if (timer && typeof timer.unref === "function") timer.unref();
+}
+
+async function loadModelInventory({ rescan = false } = {}) {
+  const version = ++state.customModels.version;
+  state.customModels.loading = true;
+  state.customModels.error = "";
+  renderCustomModels();
+  try {
+    let cursor = null;
+    let firstRequest = true;
+    let collected = [];
+    for (let pageIndex = 0; pageIndex < 10000; pageIndex += 1) {
+      let url = `${CUSTOM_MODELS_INVENTORY_URL}?full=1`;
+      if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
+      if (rescan && firstRequest) url += "&rescan=1";
+      firstRequest = false;
+      const page = await api(url);
+      if (version !== state.customModels.version) return null;
+      if (Array.isArray(page?.sources)) {
+        state.customModels.sources = page.sources;
+      }
+      if (page?.scan?.state === "running") {
+        state.customModels.inventory = page;
+        state.customModels.scanRunning = true;
+        state.customModels.loading = false;
+        state.customModels.status = "Scanning model folders…";
+        renderCustomModels();
+        scheduleModelScanPolling();
+        return page;
+      }
+      if (page?.scan && ["cancelled", "failed"].includes(page.scan.state)) {
+        state.customModels.scanRunning = false;
+        state.customModels.loading = false;
+        state.customModels.inventory = page;
+        state.customModels.status = page.scan.state === "failed"
+          ? `Model scan failed: ${page.scan.error || "unknown error"}`
+          : "Model scan cancelled.";
+        renderCustomModels();
+        return page;
+      }
+      state.customModels.scanRunning = false;
+      const pageFiles = Array.isArray(page?.files) ? page.files : [];
+      if (page?.full_listing) collected = collected.concat(pageFiles);
+      const next = page?.pagination?.next_cursor;
+      if (next) {
+        cursor = next;
+        continue;
+      }
+      if (page?.full_listing) page.files = collected;
+      state.customModels.inventory = page;
+      state.customModels.loading = false;
+      state.customModels.status = "";
+      state.customModels.lastLoadedAt = Date.now();
+      renderCustomModels();
+      return page;
+    }
+    throw new Error("The model inventory returned too many pages.");
+  } catch (error) {
+    if (version !== state.customModels.version) return null;
+    state.customModels.loading = false;
+    state.customModels.error = error.message || "Could not load the model inventory.";
+    renderCustomModels();
+    return null;
+  }
+}
+
+function refreshCustomModels({ profiles = true, rescan = false } = {}) {
+  const tasks = [loadModelInventory({ rescan })];
+  if (profiles) tasks.push(refreshModelProfiles());
+  return Promise.all(tasks);
+}
+
+async function openModelsFolder(folder = null) {
+  const payload = folder ? { folder } : {};
+  try {
+    const result = await api("/api/models/open", {
+      method: "POST",
+      json: payload,
+    });
+    const requested = result?.requested_path;
+    const opened = result?.path || customModelsRootPath() || "models folder";
+    const note = requested && requested !== result?.path
+      ? ` (${requested} was not available, so the models root opened)`
+      : "";
+    toast(`Opened models folder: ${opened}${note}`, "ok");
+    return result;
+  } catch (error) {
+    if (apiErrorCode(error, "MODELS_ROOT_MISSING")) {
+      toast(error.message || "The models folder does not exist.", "error");
+      loadModelInventory();
+    } else {
+      toast(error.message || "Could not open the models folder.", "error");
+    }
+    return null;
+  }
+}
+
+async function reloadModelProfiles() {
+  if (state.customModels.reloading) return null;
+  state.customModels.reloading = true;
+  state.customModels.status = "Reloading profiles…";
+  const button = $("#btn-custom-models-reload");
+  if (button) button.disabled = true;
+  renderCustomModels();
+  try {
+    const result = await api("/api/profiles/reload", { method: "POST" });
+    await Promise.all([
+      refreshModelProfiles(),
+      loadModelInventory(),
+      refreshModelCatalogState(),
+    ]);
+    renderModelSetup();
+    const count = Array.isArray(result?.profiles) ? result.profiles.length : null;
+    state.customModels.status = count !== null
+      ? `Reloaded ${count} profile${count === 1 ? "" : "s"} and refreshed inventory.`
+      : "Profiles reloaded and inventory refreshed.";
+    toast(
+      count !== null ? `Profiles reloaded (${count}).` : "Profiles reloaded.",
+      "ok",
+    );
+    return result;
+  } catch (error) {
+    state.customModels.status = "";
+    toast(
+      "Could not reload profiles: " + (error.message || "unknown error"),
+      "error",
+    );
+    return null;
+  } finally {
+    state.customModels.reloading = false;
+    if (button) button.disabled = false;
+    renderCustomModels();
+  }
+}
+
+async function openModelGuide() {
+  await openDocs("guide", "docs/guides/custom-models.md");
+}
+
+function buildAskKiraContext({
+  profileId = "",
+  operationId = "",
+  missingModels = [],
+  modelsRoot = "",
+  operationError = "",
+  warnings = [],
+  question = "",
+} = {}) {
+  const lines = [];
+  lines.push(
+    question
+      ? String(question).trim()
+      : "Help me with model availability in Kiyora.",
+  );
+  if (profileId) lines.push(`Profile: ${profileId}`);
+  if (operationId) lines.push(`Operation: ${operationId}`);
+  const missingList = Array.isArray(missingModels)
+    ? missingModels.filter(Boolean)
+    : missingModels ? [missingModels] : [];
+  if (missingList.length) lines.push(`Missing models: ${missingList.join(", ")}`);
+  const root = modelsRoot || customModelsRootPath();
+  if (root) lines.push(`Models root: ${root}`);
+  if (operationError) lines.push(`Operation error: ${operationError}`);
+  const warningList = Array.isArray(warnings)
+    ? warnings.filter(Boolean)
+    : warnings ? [warnings] : [];
+  if (warningList.length) lines.push(`Warnings: ${warningList.join("; ")}`);
+  return lines.join("\n");
+}
+
+function askKiraWithContext(context = {}) {
+  const text = buildAskKiraContext(context);
+  askKira(text);
+  return text;
+}
+
+function askKira(text) {
+  const prompt = String(text ?? "").trim();
+  if (!prompt) return "";
+  if ($("#settings-modal") && !$("#settings-modal").classList.contains("hidden")) {
+    closeSettings();
+  }
+  if ($("#docs-modal") && !$("#docs-modal").classList.contains("hidden")) {
+    closeDocs();
+  }
+  if (
+    $("#workflow-import-modal")
+    && !$("#workflow-import-modal").classList.contains("hidden")
+  ) {
+    workflowImportReturnToSettings = false;
+    closeWorkflowImport();
+  }
+  openChat({ ask: prompt });
+  return prompt;
+}
+
+function renderMissingModelWarning(
+  warningsEl,
+  profile,
+  missingModels,
+  otherWarnings = [],
+) {
+  const intro = customModelsEl("p", "missing-models-intro");
+  const strong = customModelsEl("strong", "", "Missing models");
+  const name = profile.name && profile.name !== profile.id
+    ? `${profile.name} (${profile.id})`
+    : profile.name || profile.id || "this profile";
+  intro.append(
+    strong,
+    document.createTextNode(
+      ` for ${name} — ${missingModels.length === 1 ? "1 file" : `${missingModels.length} files`} required:`,
+    ),
+  );
+  const list = customModelsEl("ul", "missing-model-list");
+  for (const path of missingModels) {
+    const item = document.createElement("li");
+    item.appendChild(customModelsEl("code", "custom-models-missing-file", path));
+    list.appendChild(item);
+  }
+  const children = [intro, list];
+  if (otherWarnings.length) {
+    children.push(customModelsEl("p", "tiny", otherWarnings.join(" ")));
+  }
+  const actions = customModelsEl("div", "row wrap missing-model-actions");
+  actions.append(
+    customModelsButton(
+      "Copy required filenames",
+      () => copyCustomModelsText(missingModels.join("\n"), "Required filenames copied."),
+    ),
+    customModelsButton("Open models folder", () => openModelsFolder()),
+    customModelsButton("Reload profiles", () => reloadModelProfiles()),
+    customModelsButton("Ask Kira", () => askKiraWithContext({
+      profileId: profile.id || "",
+      missingModels,
+      modelsRoot: customModelsRootPath(),
+      question: `Why is the profile "${profile.id || profile.name || "selected"}" unavailable, and where should these required model files go?`,
+    })),
+  );
+  children.push(actions);
+  warningsEl.replaceChildren(...children);
+  warningsEl.classList.remove("hidden");
 }
 
 function formatBytes(value) {
@@ -931,6 +3275,32 @@ function adoptJobMode(job) {
     .catch((error) => console.warn("mode switch failed", error));
 }
 
+function apiErrorDetail(data) {
+  if (typeof data === "string") return { message: data, code: "" };
+  const detail = data && data.detail;
+  if (typeof detail === "string") return { message: detail, code: "" };
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const message = typeof detail.message === "string" ? detail.message : "";
+    const code = typeof detail.code === "string" ? detail.code : "";
+    return { message: message || JSON.stringify(detail), code };
+  }
+  if (
+    data
+    && typeof data === "object"
+    && typeof data.message === "string"
+  ) {
+    return {
+      message: data.message,
+      code: typeof data.code === "string" ? data.code : "",
+    };
+  }
+  return { message: JSON.stringify(detail || data), code: "" };
+}
+
+function apiErrorCode(error, code) {
+  return error?.code === code || (error?.message || "").includes(code);
+}
+
 async function api(path, opts = {}) {
   const headers = new Headers(opts.headers || {});
   if (state.token) headers.set("X-API-Token", state.token);
@@ -945,14 +3315,10 @@ async function api(path, opts = {}) {
   if (type.includes("application/json")) data = await response.json();
   else data = await response.text();
   if (!response.ok) {
-    const detail = data && data.detail;
-    const message = typeof data === "string"
-      ? data
-      : typeof detail === "string"
-        ? detail
-        : JSON.stringify(detail || data);
+    const { message, code } = apiErrorDetail(data);
     const error = new Error(message);
     error.status = response.status;
+    error.code = code;
     error.data = data;
     throw error;
   }
@@ -1177,6 +3543,12 @@ function appendProfileOptions(select, profiles, { withTier = true, hideT2V = tru
   }
 }
 
+function profileDraftSignature(profile) {
+  if (!profile) return "";
+  const { available, missing_models, ...rest } = profile;
+  return JSON.stringify(rest);
+}
+
 async function loadProfiles() {
   // Fetch both scopes so the unified profile picker can show local models
   // first and the paid sections beneath them.
@@ -1193,9 +3565,11 @@ async function loadProfiles() {
     if (!merged.has(profile.id)) merged.set(profile.id, profile);
   }
   state.allProfiles = Array.from(merged.values());
-  state.profiles = state.allProfiles;
+  const previousProfiles = state.profiles || [];
   const select = $("#profile");
   const previous = (select.value || localStorage.getItem(PROFILE_STORAGE) || "").trim();
+  const previousProfile = previousProfiles.find((profile) => profile.id === previous) || null;
+  state.profiles = state.allProfiles;
   const explicitMode = Boolean(state.explicitMode);
   select.innerHTML = "";
   $("#btn-generate").disabled = false;
@@ -1230,12 +3604,25 @@ async function loadProfiles() {
   }
   select.value = preferred ? preferred.id : state.profiles[0].id;
   localStorage.setItem(PROFILE_STORAGE, select.value);
-  updateProfileMode(selectedProfile(), { persist: true });
+  const selected = selectedProfile();
+  const draftUnchanged = Boolean(
+    previousProfile
+    && previousProfile.id === selected?.id
+    && profileDraftSignature(previousProfile) === profileDraftSignature(selected)
+  );
+  updateProfileMode(selected, { persist: true });
   if (state.activeRecipeId && activeRecipe()?.profile !== select.value) {
     state.activeRecipeId = null;
     renderRecipes();
   }
-  renderProfileFields();
+  if (draftUnchanged) {
+    renderProfileHint(selected);
+    renderProfileWarnings(selected);
+    if (selected?.supports_loras) loadLoras();
+    updateComposerHint();
+  } else {
+    renderProfileFields();
+  }
   populateTelegramProfiles();
 }
 
@@ -1257,6 +3644,34 @@ function renderProfileHint(profile) {
   hint.title = profile.description || "";
 }
 
+function renderProfileWarnings(profile) {
+  const warningsEl = $("#profile-warnings");
+  const missingModels = !profile.available && Array.isArray(profile.missing_models)
+    ? profile.missing_models.filter(Boolean)
+    : [];
+  const warnings = [];
+  if (!profile.available && !missingModels.length) warnings.push("Missing models: ");
+  if (profile.requires_input && !state.uploads.length) {
+    warnings.push(
+      Number(profile.max_inputs) > 1
+        ? `This profile needs 1–${profile.max_inputs} image references.`
+        : "This profile needs an image input.",
+    );
+  } else if (!profile.requires_input && state.uploads.length) {
+    warnings.push(
+      "The attached reference stays staged but is not sent with this profile. " +
+      "Choose a profile that accepts a reference, or remove it.",
+    );
+  }
+  if (!warningsEl) return;
+  if (missingModels.length) {
+    renderMissingModelWarning(warningsEl, profile, missingModels, warnings);
+  } else {
+    warningsEl.textContent = warnings.join(" ");
+    warningsEl.classList.toggle("hidden", !warnings.length);
+  }
+}
+
 function renderProfileFields() {
   const profile = selectedProfile();
   const container = $("#advanced-fields");
@@ -1266,8 +3681,16 @@ function renderProfileFields() {
   const weightWraps = [];
   if (!profile) {
     $("#profile-hint").replaceChildren();
+    const warnings = $("#profile-warnings");
+    if (warnings) {
+      warnings.textContent = "";
+      warnings.classList.add("hidden");
+    }
     const notes = $("#profile-notes");
-    notes.textContent = "";
+    for (const id of ["#profile-description", "#profile-tip"]) {
+      const el = $(id);
+      if (el) el.textContent = "";
+    }
     notes.classList.add("hidden");
     $("#presets-row").innerHTML = "";
     $("#lora-field").classList.add("hidden");
@@ -1277,23 +3700,15 @@ function renderProfileFields() {
   }
 
   renderProfileHint(profile);
+  renderProfileWarnings(profile);
   const notes = $("#profile-notes");
-  const messages = [];
-  if (!profile.available) messages.push("Missing models: " + (profile.missing_models || []).join(", "));
-  if (profile.notes) messages.push(profile.notes);
-  if (profile.requires_input && !state.uploads.length) {
-    messages.push(
-      Number(profile.max_inputs) > 1
-        ? `This profile needs 1–${profile.max_inputs} image references.`
-        : "This profile needs an image input.",
-    );
-  }
-  if (messages.length) {
-    notes.textContent = messages.join(" ");
-    notes.classList.remove("hidden");
-  } else {
-    notes.classList.add("hidden");
-  }
+  const description = (profile.description || "").trim();
+  const helper = (profile.notes || "").trim();
+  const descriptionEl = $("#profile-description");
+  const tipEl = $("#profile-tip");
+  if (descriptionEl) descriptionEl.textContent = description;
+  if (tipEl) tipEl.textContent = helper;
+  notes.classList.toggle("hidden", !description && !helper);
 
   for (const field of profile.fields || []) {
     state.fields.push(field);
@@ -1353,7 +3768,7 @@ function renderProfileFields() {
   const needsInput = Boolean(profile.requires_input);
   const maxInputs = Number(profile.max_inputs || 0);
   $("#btn-use-input").textContent = maxInputs > 1 ? "Add as reference" : "Use as input";
-  $("#dropzone").classList.toggle("hidden", !needsInput);
+  syncReferenceSurface(profile);
   const inputKind = profile.requires_input;
   const fileInput = $("#file-input");
   fileInput.multiple = maxInputs > 1;
@@ -1847,10 +4262,20 @@ function moveUpload(index, delta) {
   renderPreview();
 }
 
+function syncReferenceSurface(profile = selectedProfile()) {
+  const dropzone = $("#dropzone");
+  const needsInput = Boolean(profile?.requires_input);
+  if (dropzone) {
+    dropzone.classList.toggle("hidden", !needsInput && !state.uploads.length);
+  }
+  if (profile) renderProfileWarnings(profile);
+}
+
 function renderPreview() {
   const preview = $("#input-preview");
   const inner = $("#drop-inner");
   if (!preview || !inner) return;
+  syncReferenceSurface();
   preview.innerHTML = "";
   const uploads = state.uploads;
   if (!uploads.length) {
@@ -2001,35 +4426,8 @@ async function uploadFiles(fileList) {
   }
   state.uploads = state.uploads.slice(0, max);
   renderPreview();
-  const last = state.uploads[state.uploads.length - 1];
-  if (last) maybeAutoProfile(last.kind);
   if (state.uploads.length) {
     toast(`${state.uploads.length} reference${state.uploads.length === 1 ? "" : "s"} attached`, "ok");
-  }
-}
-
-function preferredEditProfile(kind) {
-  const preferredId = kind === "video" ? "wan_i2v" : "flux3_edit";
-  return state.profiles.find((p) => p.id === preferredId && p.available)
-    || state.profiles.find((p) => p.available && !p.utility
-      && p.kind === kind && p.requires_input === kind && Number(p.max_inputs) >= 1)
-    || null;
-}
-
-function maybeAutoProfile(kind) {
-  const current = selectedProfile();
-  if (current && current.requires_input) return;
-  const preferred = preferredEditProfile(kind);
-  if (preferred) {
-    $("#profile").value = preferred.id;
-    localStorage.setItem(PROFILE_STORAGE, preferred.id);
-    const changed = updateProfileMode(selectedProfile());
-    if (state.activeRecipeId && activeRecipe()?.profile !== preferred.id) {
-      state.activeRecipeId = null;
-      renderRecipes();
-    }
-    renderProfileFields();
-    if (changed) refreshScopeData();
   }
 }
 
@@ -2041,13 +4439,6 @@ function profileAcceptsReference(profile, kind) {
     && profile.requires_input === kind
     && Number(profile.max_inputs) >= 1
   );
-}
-
-function galleryReferenceProfile(kind) {
-  const preferredId = kind === "video" ? "vace_edit" : "flux3_edit";
-  return state.profiles.find(
-    (profile) => profile.id === preferredId && profileAcceptsReference(profile, kind),
-  ) || state.profiles.find((profile) => profileAcceptsReference(profile, kind)) || null;
 }
 
 function consumeGalleryReference() {
@@ -2073,14 +4464,17 @@ function consumeGalleryReference() {
     toast("The gallery reference is missing or unsupported. Nothing was attached.", "error");
     return;
   }
-  let profile = selectedProfile();
+  const profile = selectedProfile();
+  const name = upload.original_name || kind;
   if (!profileAcceptsReference(profile, kind)) {
-    profile = galleryReferenceProfile(kind);
-  }
-  if (!profile) {
+    // Keep the selected profile and stage the reference so a compatible
+    // profile can pick it up when the user chooses one.
+    state.uploads = [upload];
+    renderPreview();
     toast(
-      `No available ${kind} profile accepts this reference. Nothing was attached.`,
-      "error",
+      `${name} attached as Ref 1. Choose a profile that accepts this ` +
+        `${kind} reference to use it.`,
+      "ok",
     );
     return;
   }
@@ -2094,25 +4488,10 @@ function consumeGalleryReference() {
     );
     return;
   }
-  $("#profile").value = profile.id;
-  try {
-    localStorage.setItem(PROFILE_STORAGE, profile.id);
-  } catch (error) {
-    /* A restricted preview may block storage; selection still applies. */
-  }
-  const changed = typeof updateProfileMode === "function"
-    ? updateProfileMode(selectedProfile())
-    : false;
-  if (state.activeRecipeId && activeRecipe()?.profile !== profile.id) {
-    state.activeRecipeId = null;
-    renderRecipes();
-  }
   state.uploads = [...base, upload].slice(0, max);
-  renderProfileFields();
   renderPreview();
-  if (changed && typeof refreshScopeData === "function") refreshScopeData();
   toast(
-    `${upload.original_name || kind} attached as Ref ${state.uploads.length}. ` +
+    `${name} attached as Ref ${state.uploads.length}. ` +
       "Review the prompt, then Generate.",
     "ok",
   );
@@ -2354,6 +4733,10 @@ function renderJobDetails(job) {
 function renderJob(job) {
   const previousId = state.currentJob && state.currentJob.id;
   state.currentJob = job;
+  if (previousId !== job.id) {
+    resultResetView();
+    clearResultNav(job.id);
+  }
   if (job.id === state.latestJobId) {
     state.latestJob = job;
     state.latestStatus = job.status;
@@ -2570,6 +4953,9 @@ function renderJob(job) {
     media.classList.add("hidden");
     actions.classList.remove("hidden");
   }
+  const hasMedia = Boolean(media.querySelector?.("img, video"));
+  $("#result-zoom")?.classList.toggle("hidden", !hasMedia);
+  resultApplyView();
 
   if (job.status === "failed" && job.error) {
     errorBox.classList.remove("hidden");
@@ -2655,33 +5041,295 @@ function renderJob(job) {
     }
   }
   updateResultNav();
+  if (previousId !== job.id) ensureResultNav(job.id);
   renderLatestStatus();
   renderKiyoraStatus();
+}
+
+// A `stale` nav only feeds the count and arrow state until the reply arrives;
+// its neighbours may have been deleted, so ensureResultNav never returns it.
+function clearResultNav(nextId = null) {
+  const nav = state.resultNav;
+  let step = 0;
+  if (nextId && nav?.loaded && !nav.stale) {
+    if (nav.newer?.id === nextId) step = -1;
+    else if (nav.older?.id === nextId) step = 1;
+  }
+  state.resultNavToken = (Number(state.resultNavToken) || 0) + 1;
+  state.resultNav = step
+    ? { jobId: nextId, newer: null, older: null, position: nav.position + step, total: nav.total, loaded: true, stale: true }
+    : { jobId: null, newer: null, older: null, position: 0, total: 0, loaded: false };
+  state.resultNavRequest = null;
+}
+
+function currentResultNav(jobId = state.currentJob?.id) {
+  const nav = state.resultNav;
+  if (!jobId || !nav || nav.jobId !== jobId || !nav.loaded) return null;
+  return nav;
+}
+
+function ensureResultNav(jobId = state.currentJob?.id, { force = false } = {}) {
+  if (!jobId) return Promise.resolve(null);
+  if (!force) {
+    const loaded = currentResultNav(jobId);
+    if (loaded && !loaded.stale) return Promise.resolve(loaded);
+    if (state.resultNavRequest?.jobId === jobId) {
+      return state.resultNavRequest.promise;
+    }
+  }
+  if (state.resultNav?.jobId !== jobId) {
+    state.resultNav = { jobId, newer: null, older: null, position: 0, total: 0, loaded: false };
+  } else if (force) {
+    state.resultNav = { ...state.resultNav, stale: true };
+  }
+  const token = (Number(state.resultNavToken) || 0) + 1;
+  state.resultNavToken = token;
+  let request;
+  const promise = api(scopedPath(`/api/jobs/${encodeURIComponent(jobId)}/neighbors`, "all"))
+    .then((data) => {
+      if (token !== state.resultNavToken || state.currentJob?.id !== jobId) return null;
+      const nav = {
+        jobId,
+        newer: data?.newer || null,
+        older: data?.older || null,
+        position: Math.max(0, Number(data?.position) || 0),
+        total: Math.max(0, Number(data?.total) || 0),
+        loaded: true,
+      };
+      state.resultNav = nav;
+      updateResultNav();
+      return nav;
+    })
+    .catch((error) => {
+      if (token === state.resultNavToken && state.currentJob?.id === jobId) {
+        if (!/404|not found/i.test(String(error?.message || ""))) {
+          console.warn("result navigation failed", error);
+        }
+      }
+      return null;
+    })
+    .finally(() => {
+      if (state.resultNavRequest === request) state.resultNavRequest = null;
+    });
+  request = { jobId, promise };
+  state.resultNavRequest = request;
+  updateResultNav();
+  return promise;
+}
+
+function refreshResultNav() {
+  const jobId = state.currentJob?.id;
+  if (jobId) return ensureResultNav(jobId, { force: true });
+  updateResultNav();
+  return Promise.resolve(null);
+}
+
+function keepResultNavFocus(prev, next, prevDisabled, nextDisabled) {
+  const active = document.activeElement;
+  if (!active) return;
+  if (active === prev && prevDisabled) {
+    if (!nextDisabled) next.focus?.();
+    else document.querySelector?.(".stagecol.result")?.focus?.();
+  } else if (active === next && nextDisabled) {
+    if (!prevDisabled) prev.focus?.();
+    else document.querySelector?.(".stagecol.result")?.focus?.();
+  }
 }
 
 function updateResultNav() {
   const prev = $("#btn-result-prev");
   const next = $("#btn-result-next");
   if (!prev || !next) return;
+  const job = state.currentJob;
+  const nav = currentResultNav(job?.id);
   const jobs = state.historyJobs || [];
-  const index = state.currentJob
-    ? jobs.findIndex((job) => job.id === state.currentJob.id)
-    : -1;
-  const known = index >= 0;
-  // History is newest first: older is +1, newer is -1.
-  prev.disabled = !known || index >= jobs.length - 1;
-  next.disabled = !known || index <= 0;
-  prev.title = prev.disabled ? "No older result in this view" : "Previous result (older)";
-  next.title = next.disabled ? "No newer result in this view" : "Next result (newer)";
+  const fallbackIndex = job ? jobs.findIndex((entry) => entry.id === job.id) : -1;
+  const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
+    ? Number(state.historyPageSize)
+    : HISTORY_PAGE_SIZE;
+  let position = 0;
+  let total = 0;
+  let prevDisabled = true;
+  let nextDisabled = true;
+  if (nav) {
+    position = nav.position;
+    total = nav.total;
+    prevDisabled = position <= 1;
+    nextDisabled = position >= total;
+  } else if (job && fallbackIndex >= 0) {
+    const page = Math.max(0, Number(state.historyPage) || 0);
+    total = Number(state.historyTotal) || 0;
+    position = page * size + fallbackIndex + 1;
+    const newerPage = page > 0 && fallbackIndex === 0;
+    const olderPage = (page + 1) * size < total && fallbackIndex === jobs.length - 1;
+    prevDisabled = !(fallbackIndex > 0 || newerPage);
+    nextDisabled = !(fallbackIndex < jobs.length - 1 || olderPage);
+  } else {
+    total = job ? (Number(state.historyTotal) || 0) : 0;
+    prevDisabled = !job;
+    nextDisabled = !job;
+  }
   const count = $("#result-count");
   if (count) {
-    const size = HISTORY_PAGE_SIZES.includes(Number(state.historyPageSize))
-      ? Number(state.historyPageSize)
-      : HISTORY_PAGE_SIZE;
-    const position = known ? state.historyPage * size + index + 1 : 0;
-    count.textContent = `${String(position).padStart(2, "0")} / ${state.historyTotal}`;
+    let shown = "0";
+    if (total) shown = position ? String(position).padStart(2, "0") : "–";
+    count.textContent = `${shown} / ${total}`;
   }
+  keepResultNavFocus(prev, next, prevDisabled, nextDisabled);
+  prev.disabled = prevDisabled;
+  next.disabled = nextDisabled;
+  prev.title = prevDisabled ? "No newer result in this view" : "Newer result (towards latest)";
+  next.title = nextDisabled ? "No older result in this view" : "Older result (towards past)";
+  prev.setAttribute?.("aria-label", prev.title);
+  next.setAttribute?.("aria-label", next.title);
   markHistorySelection();
+}
+
+function resultViewState() {
+  if (!state.resultView || typeof state.resultView !== "object") {
+    state.resultView = { zoom: RESULT_BASE_ZOOM, panX: 0, panY: 0 };
+  }
+  const view = state.resultView;
+  const zoom = Number(view.zoom);
+  if (!Number.isFinite(zoom) || zoom <= 0) {
+    view.zoom = RESULT_BASE_ZOOM;
+  } else {
+    view.zoom = Math.max(RESULT_MIN_ZOOM, Math.min(RESULT_MAX_ZOOM, zoom));
+  }
+  view.panX = Number(view.panX) || 0;
+  view.panY = Number(view.panY) || 0;
+  return view;
+}
+
+function resultClampPan() {
+  const view = resultViewState();
+  const surface = $("#result-media");
+  if (!surface) return;
+  if (view.zoom <= RESULT_BASE_ZOOM) {
+    view.panX = 0;
+    view.panY = 0;
+    return;
+  }
+  const media = surface.querySelector?.("img, video");
+  const width = Number(media?.clientWidth || surface.clientWidth || 0);
+  const height = Number(media?.clientHeight || surface.clientHeight || 0);
+  const maxX = Math.max(0, (width * (view.zoom - 1)) / 2);
+  const maxY = Math.max(0, (height * (view.zoom - 1)) / 2);
+  view.panX = Math.max(-maxX, Math.min(maxX, view.panX));
+  view.panY = Math.max(-maxY, Math.min(maxY, view.panY));
+}
+
+function resultApplyView() {
+  const surface = $("#result-media");
+  if (!surface) return;
+  const view = resultViewState();
+  resultClampPan();
+  surface.style?.setProperty?.("--result-zoom", String(view.zoom));
+  surface.style?.setProperty?.("--result-pan-x", view.panX + "px");
+  surface.style?.setProperty?.("--result-pan-y", view.panY + "px");
+  const stage = $("#monitor");
+  if (stage) {
+    stage.classList.toggle("is-zoomed", view.zoom > RESULT_BASE_ZOOM);
+    if (view.zoom <= RESULT_BASE_ZOOM) stage.classList.remove("is-panning");
+  }
+  const zoomOut = $("#btn-result-zoom-out");
+  const zoomIn = $("#btn-result-zoom-in");
+  const reset = $("#btn-result-zoom-reset");
+  if (zoomOut) zoomOut.disabled = view.zoom <= RESULT_MIN_ZOOM;
+  if (zoomIn) zoomIn.disabled = view.zoom >= RESULT_MAX_ZOOM;
+  if (reset) {
+    reset.disabled =
+      Math.abs(view.zoom - RESULT_BASE_ZOOM) < 0.001 &&
+      view.panX === 0 &&
+      view.panY === 0;
+    reset.textContent = Math.round(view.zoom * 100) + "%";
+  }
+}
+
+function resultSetZoom(value) {
+  const view = resultViewState();
+  const next = Math.max(
+    RESULT_MIN_ZOOM,
+    Math.min(RESULT_MAX_ZOOM, Number(value) || RESULT_MIN_ZOOM),
+  );
+  view.zoom = next;
+  if (next <= RESULT_BASE_ZOOM) {
+    view.panX = 0;
+    view.panY = 0;
+  }
+  resultApplyView();
+}
+
+function resultStepZoom(direction) {
+  const current = resultViewState().zoom;
+  const next = direction > 0
+    ? RESULT_ZOOM_LEVELS.find((level) => level > current + 0.001) ?? RESULT_MAX_ZOOM
+    : [...RESULT_ZOOM_LEVELS].reverse().find((level) => level < current - 0.001) ?? RESULT_MIN_ZOOM;
+  resultSetZoom(next);
+}
+
+function resultResetView() {
+  const view = resultViewState();
+  view.zoom = RESULT_BASE_ZOOM;
+  view.panX = 0;
+  view.panY = 0;
+  resultApplyView();
+}
+
+function bindResultView() {
+  const stage = $("#monitor");
+  const surface = $("#result-media");
+  if (!stage || !surface) return;
+  let dragging = null;
+  const start = (event) => {
+    if (event.button != null && event.button !== 0) return;
+    const view = resultViewState();
+    if (view.zoom <= RESULT_BASE_ZOOM) return;
+    if (event.target?.closest?.("button, a, input, select, textarea")) return;
+    const onVideo = event.target?.tagName === "VIDEO" || event.target?.matches?.("video");
+    if (onVideo) {
+      const rect = event.target.getBoundingClientRect?.();
+      if (rect && rect.height > 0) {
+        const controlsHeight = Math.min(56, rect.height * 0.3);
+        if (event.clientY >= rect.bottom - controlsHeight) return;
+      }
+    }
+    dragging = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+    };
+    stage.setPointerCapture?.(event.pointerId);
+    stage.classList.add("is-panning");
+    event.preventDefault?.();
+  };
+  const move = (event) => {
+    if (!dragging) return;
+    const dx = event.clientX - dragging.x;
+    const dy = event.clientY - dragging.y;
+    dragging.x = event.clientX;
+    dragging.y = event.clientY;
+    const view = resultViewState();
+    view.panX += dx;
+    view.panY += dy;
+    resultApplyView();
+  };
+  const end = () => {
+    if (!dragging) return;
+    stage.classList.remove("is-panning");
+    dragging = null;
+  };
+  stage.addEventListener("pointerdown", start);
+  stage.addEventListener("pointermove", move);
+  stage.addEventListener("pointerup", end);
+  stage.addEventListener("pointercancel", end);
+  $("#btn-result-zoom-out")?.addEventListener("click", () => resultStepZoom(-1));
+  $("#btn-result-zoom-reset")?.addEventListener("click", resultResetView);
+  $("#btn-result-zoom-in")?.addEventListener("click", () => resultStepZoom(1));
+  window.addEventListener("resize", () => {
+    if (!$("#result-media")?.classList.contains("hidden")) resultApplyView();
+  });
+  resultApplyView();
 }
 
 function renderTransportMeta(job) {
@@ -2736,14 +5384,50 @@ function openHistoryJob(job, { scroll = false } = {}) {
   }
 }
 
-function navigateResult(chrono) {
-  // chrono: -1 older, +1 newer.
+async function navigateResult(direction) {
+  // direction: +1 toward latest/newer, -1 toward past/older.
+  const jobId = state.currentJob?.id;
+  if (!jobId) return false;
+  const nav = await ensureResultNav(jobId);
+  if (!nav || state.currentJob?.id !== jobId) return false;
+  const target = direction > 0 ? nav.newer : nav.older;
+  if (!target) return false;
+  openHistoryJob(target);
+  return true;
+}
+
+function handleResultKeydown(event) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const target = event.target;
+  if (target?.closest?.("input, select, textarea, [contenteditable='true'], video")) return;
+  const direction = event.key === "ArrowLeft" ? 1 : -1;
+  event.preventDefault();
+  navigateResult(direction);
+}
+
+function handleHistoryKeydown(event) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  const target = event.target;
+  if (target?.closest?.("input, select, textarea, [contenteditable='true']")) return;
   const jobs = state.historyJobs || [];
+  if (!jobs.length) return;
   const index = state.currentJob
     ? jobs.findIndex((job) => job.id === state.currentJob.id)
     : -1;
-  const target = index >= 0 ? jobs[index - chrono] : null;
-  if (target) openHistoryJob(target);
+  const next = event.key === "ArrowDown"
+    ? (index < 0 ? 0 : Math.min(jobs.length - 1, index + 1))
+    : (index < 0 ? jobs.length - 1 : Math.max(0, index - 1));
+  if (next === index) return;
+  event.preventDefault();
+  const job = jobs[next];
+  openHistoryJob(job);
+  if (target?.closest?.("#history-list")) {
+    const row = $$("#history-list .history-item")
+      .find((entry) => entry.dataset.jobId === job.id);
+    row?.querySelector(".history-open")?.focus();
+  }
 }
 
 function setCreateTab(name, { focus = false } = {}) {
@@ -2807,7 +5491,7 @@ async function loadHistory(page = state.historyPage) {
       p.textContent = "No jobs yet.";
       list.appendChild(p);
       renderHistoryPager();
-      updateResultNav();
+      refreshResultNav();
       return;
     }
     for (const job of data.jobs) {
@@ -2880,12 +5564,24 @@ async function loadHistory(page = state.historyPage) {
         });
         actions.appendChild(compare);
       }
+      if (job.outputs?.length) {
+        const first = job.outputs[0];
+        const download = document.createElement("a");
+        download.className = "history-action";
+        download.href = withToken(first.url + "?download=1");
+        download.download = first.download_name || first.path?.split("/").pop() || "";
+        download.appendChild(uiIcon("download"));
+        download.title = "Download result";
+        download.setAttribute("aria-label", download.title);
+        download.addEventListener("click", (event) => event.stopPropagation());
+        actions.appendChild(download);
+      }
       const action = document.createElement("button");
       action.type = "button";
-      action.className = "history-action" + (job.status === "queued" ? "" : " danger");
-      action.appendChild(uiIcon(job.status === "queued" ? "close" : job.status === "running" ? "stop" : "trash"));
+      action.className = "history-action danger";
+      action.appendChild(uiIcon(job.status === "running" ? "stop" : "trash"));
       action.title = job.status === "queued"
-        ? "Remove this job from the queue"
+        ? "Delete this queued job"
         : job.status === "running"
           ? "Stop this job"
           : "Delete this result and its output files";
@@ -2903,7 +5599,7 @@ async function loadHistory(page = state.historyPage) {
     }
     renderHistoryPager();
     renderHistorySelection();
-    updateResultNav();
+    refreshResultNav();
   } catch (error) {
     console.warn("history failed", error);
   }
@@ -2919,6 +5615,7 @@ function renderHistoryPager() {
   const first = state.historyTotal ? state.historyPage * size + 1 : 0;
   const last = Math.min(state.historyTotal, (state.historyPage + 1) * size);
   label.textContent = `${first}–${last} of ${state.historyTotal}`;
+  $("#btn-history-first").disabled = state.historyPage <= 0;
   $("#btn-history-prev").disabled = state.historyPage <= 0;
   $("#btn-history-next").disabled = state.historyPage >= pages - 1;
 }
@@ -3038,6 +5735,9 @@ async function deleteHistorySelection() {
   const skipped = running.length ? ` ${running.length} running job(s) will be skipped.` : "";
   if (!confirm(`Delete ${doomed.length} result(s) and their output files?${skipped}`)) return;
   const currentId = state.currentJob?.id;
+  const currentNav = currentId && doomed.some((job) => job.id === currentId)
+    ? await ensureResultNav(currentId, { force: true })
+    : null;
   const failed = [];
   for (const job of doomed) {
     try {
@@ -3054,6 +5754,15 @@ async function deleteHistorySelection() {
   );
   await Promise.all([loadHistory(), loadMetrics()]);
   if (currentId && !doomed.some((job) => job.id === currentId && !failed.includes(job.id))) return;
+  const deletedIds = new Set(
+    doomed.filter((job) => !failed.includes(job.id)).map((job) => job.id),
+  );
+  const neighbor = [currentNav?.newer, currentNav?.older]
+    .find((entry) => entry && !deletedIds.has(entry.id));
+  if (neighbor) {
+    openHistoryJob(neighbor);
+    return;
+  }
   const next = (state.historyJobs || [])[0] || null;
   if (next) openHistoryJob(next);
   else resetResult();
@@ -3178,10 +5887,9 @@ function resourceSampleAge(sampledAt) {
   return Math.max(0, Math.round(Date.now() / 1000 - sampled));
 }
 
-function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
-  const grid = $("#metrics-resources");
-  if (!grid) return;
-  grid.innerHTML = "";
+function renderResourceGrid(gpu, ram, sampledAt, { unavailable = false, gpuAbsent = false } = {}) {
+  const grids = $$("[data-resource-grid]");
+  if (!grids.length) return;
   const age = resourceSampleAge(sampledAt);
   const stale = age !== null
     && (unavailable || age * 1000 > RESOURCE_STALE_MS);
@@ -3189,93 +5897,133 @@ function renderResourceGrid(gpu, ram, sampledAt, unavailable = false) {
     ? `stale · sampled ${age}s ago`
     : "stale";
   const rows = [];
+  // One sentence per meter, used for both the warning tip and the accessible label.
+  const liveRow = (label, util, head, summary, hot) => {
+    const text = `${label}: ${[stale && staleMessage, hot, summary].filter(Boolean).join(" · ")}`;
+    rows.push({
+      label,
+      util: util === null ? null : Math.max(0, Math.min(100, util)),
+      head,
+      text,
+      warning: stale || hot ? text : null,
+      hot: Boolean(hot),
+      state: stale ? "stale" : "live",
+    });
+  };
+  const unavailableRow = (label, detail) => {
+    const text = `${label}: Unavailable · ${detail}`;
+    rows.push({ label, util: null, head: "", text, warning: text, state: "unavailable" });
+  };
   const gpuTotal = resourceNumber(gpu?.vram_total_mb);
   const gpuUsed = resourceNumber(gpu?.vram_used_mb);
   const gpuUtil = resourceNumber(gpu?.util_pct);
   if (gpu && gpuTotal !== null && gpuTotal > 0 && gpuUsed !== null) {
-    const meta = `${gpu.name} · VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}` +
-      (gpu.temp_c != null ? ` · ${gpu.temp_c} °C` : "");
-    rows.push({
-      label: "GPU",
-      util: gpuUtil === null ? null : Math.max(0, Math.min(100, gpuUtil)),
-      head: gpuUtil !== null ? `${gpuUtil}%` : "available",
-      meta,
-      warning: stale ? `GPU: ${staleMessage} · ${meta}` : null,
-      warm: (Number(gpu.util_pct) || 0) >= 100 && gpuUtil !== null
-        || (resourceNumber(gpu.temp_c) ?? 0) >= 80,
-      state: stale ? "stale" : "live",
-    });
-  } else {
+    const temp = resourceNumber(gpu.temp_c);
+    liveRow(
+      "GPU",
+      gpuUtil,
+      gpuUtil !== null ? `${gpuUtil}%` : "available",
+      [
+        gpuUtil !== null ? `${gpuUtil}% utilization` : "utilization not reported",
+        gpu.name,
+        temp !== null ? `${temp} °C` : "",
+      ].filter(Boolean).join(" · "),
+      (temp ?? 0) >= 80 ? "running hot" : (gpuUtil ?? 0) >= 100 ? "fully busy" : "",
+    );
+    const vramPct = 100 * gpuUsed / gpuTotal;
+    liveRow(
+      "VRAM",
+      vramPct,
+      `${(gpuUsed / 1024).toFixed(1)} / ${formatGB(gpuTotal)}`,
+      `${formatGB(gpuUsed)} of ${formatGB(gpuTotal)} used`,
+      vramPct >= 90 ? "nearly full" : "",
+    );
+  } else if (gpuAbsent) {
     rows.push({
       label: "GPU",
       util: null,
-      head: "",
-      meta: "No readable GPU/VRAM sample",
-      warning: "GPU: Unavailable · No readable GPU/VRAM sample",
-      warm: false,
-      state: "unavailable",
+      head: "not available",
+      text: "GPU: not available on this machine",
+      state: "absent",
     });
+  } else {
+    unavailableRow("GPU", "No readable GPU sample");
+    unavailableRow("VRAM", "No readable VRAM sample");
   }
   const ramTotal = resourceNumber(ram?.total_mb);
   const ramUsed = resourceNumber(ram?.used_mb);
   const ramPct = resourceNumber(ram?.used_pct);
   if (ram && ramTotal !== null && ramTotal > 0 && ramUsed !== null) {
-    const meta = `${formatGB(ram.used_mb)} / ${formatGB(ram.total_mb)}` +
-      (ram.swap_used_mb ? ` · swap ${formatGB(ram.swap_used_mb)}` : "");
-    rows.push({
-      label: "RAM",
-      util: ramPct === null ? null : Math.max(0, Math.min(100, ramPct)),
-      head: ramPct !== null ? `${ramPct}%` : "available",
-      meta,
-      warning: stale ? `RAM: ${staleMessage} · ${meta}` : null,
-      warm: (ramPct ?? 0) >= 90,
-      state: stale ? "stale" : "live",
-    });
+    liveRow(
+      "RAM",
+      ramPct,
+      ramPct !== null ? `${ramPct}%` : "available",
+      `${formatGB(ramUsed)} of ${formatGB(ramTotal)} used` +
+        (ramPct !== null ? ` (${ramPct}%)` : "") +
+        (ram.swap_used_mb ? ` · swap ${formatGB(ram.swap_used_mb)}` : ""),
+      (ramPct ?? 0) >= 90 ? "nearly full" : "",
+    );
   } else {
-    rows.push({
-      label: "RAM",
-      util: null,
-      head: "",
-      meta: "No readable host RAM sample",
-      warning: "RAM: Unavailable · No readable host RAM sample",
-      warm: false,
-      state: "unavailable",
-    });
+    unavailableRow("RAM", "No readable host RAM sample");
   }
 
-  for (const row of rows) {
-    const wrap = document.createElement("div");
-    wrap.className = `resource ${row.state}`;
-    wrap.setAttribute("aria-label", `${row.label}: ${row.warning || row.head}. ${row.meta}`);
-    if (!row.warning) wrap.title = `${row.label}: ${row.head}. ${row.meta}`;
-    const head = document.createElement("div");
-    head.className = "resource-head";
-    const name = document.createElement("span");
-    name.textContent = row.label;
-    const valueWrap = document.createElement("span");
-    valueWrap.className = "resource-value";
-    if (row.head) {
-      const value = document.createElement("b");
-      value.textContent = row.head;
-      valueWrap.appendChild(value);
+  // Update meters in place in every grid: rebuilding them would drop focus from a warning icon.
+  const labels = rows.map((row) => row.label).join();
+  for (const grid of grids) {
+    if ([...grid.children].map((meter) => meter.dataset.meter).join() !== labels) {
+      grid.replaceChildren(...rows.map((row) => resourceMeter(row.label)));
     }
-    if (row.warning) valueWrap.appendChild(hoverTip("warn", row.warning));
-    head.append(name, valueWrap);
-    const track = document.createElement("div");
-    track.className = "resource-track";
-    const fill = document.createElement("div");
-    fill.className = "resource-fill" + (row.warm ? " warm" : "");
-    if (row.util !== null) fill.style.width = row.util + "%";
-    track.appendChild(fill);
-    const meta = document.createElement("div");
-    meta.className = "resource-meta";
-    meta.textContent = row.meta;
-    wrap.append(head, track, meta);
-    grid.appendChild(wrap);
+    rows.forEach((row, index) => updateResourceMeter(grid.children[index], row));
   }
 }
 
-function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
+function resourceMeter(label) {
+  const wrap = document.createElement("div");
+  wrap.dataset.meter = label;
+  wrap.setAttribute("role", "group");
+  const head = document.createElement("div");
+  head.className = "resource-head";
+  const name = document.createElement("span");
+  name.textContent = label;
+  const valueWrap = document.createElement("span");
+  valueWrap.className = "resource-value";
+  valueWrap.appendChild(document.createElement("b"));
+  head.append(name, valueWrap);
+  const track = document.createElement("div");
+  track.className = "resource-track";
+  const fill = document.createElement("div");
+  fill.className = "resource-fill";
+  track.appendChild(fill);
+  wrap.append(head, track);
+  return wrap;
+}
+
+function updateResourceMeter(wrap, row) {
+  wrap.className = `resource ${row.state}${row.hot ? " hot" : ""}`;
+  // A warning icon already reads the sentence, so the group only names the meter.
+  wrap.setAttribute("aria-label", row.warning ? row.label : row.text);
+  if (row.warning) wrap.removeAttribute("title");
+  else wrap.setAttribute("title", row.text);
+  const valueWrap = wrap.querySelector(".resource-value");
+  const value = valueWrap.children[0];
+  value.textContent = row.head;
+  value.hidden = !row.head;
+  const tip = valueWrap.querySelector(".hover-tip");
+  if (!row.warning) {
+    tip?.remove();
+  } else if (tip) {
+    tip.dataset.tooltip = row.warning;
+    tip.setAttribute("aria-label", row.warning);
+  } else {
+    valueWrap.appendChild(hoverTip("warn", row.warning));
+  }
+  wrap.querySelector(".resource-track").hidden = row.state === "absent";
+  const fill = wrap.querySelector(".resource-fill");
+  fill.className = "resource-fill" + (row.hot ? " warm" : "");
+  fill.style.width = row.util === null ? "" : row.util + "%";
+}
+
+function renderResourceLine(gpu, ram, sampledAt, { unavailable = false, gpuAbsent = false } = {}) {
   const line = $("#progress-resources");
   if (!line) return;
   const bits = [];
@@ -3294,7 +6042,7 @@ function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
     bits.push(`GPU ${gpuUtil === null ? "utilization unavailable" : gpuUtil + "%"}`);
     bits.push(`VRAM ${formatGB(gpu.vram_used_mb)} / ${formatGB(gpu.vram_total_mb)}`);
     if (gpu.temp_c != null) bits.push(`${gpu.temp_c} °C`);
-  } else {
+  } else if (!gpuAbsent) {
     warnings.push("GPU unavailable", "VRAM unavailable");
   }
   if (validRam) {
@@ -3320,8 +6068,9 @@ function renderResourceLine(gpu, ram, sampledAt, unavailable = false) {
 function renderResources(data, { unavailable = false } = {}) {
   state.resources = data;
   const ram = data.ram || {};
-  renderResourceGrid(data.gpu, ram, data.sampled_at, unavailable);
-  renderResourceLine(data.gpu, ram, data.sampled_at, unavailable);
+  const options = { unavailable, gpuAbsent: data.gpu_status === "absent" };
+  renderResourceGrid(data.gpu, ram, data.sampled_at, options);
+  renderResourceLine(data.gpu, ram, data.sampled_at, options);
 }
 
 let lastResourcesAt = 0;
@@ -3347,6 +6096,7 @@ async function refreshResources(force = false) {
 }
 
 async function checkHealth() {
+  let healthy = true;
   try {
     const data = await api("/api/health");
     state.kiyoraOffline = 0;
@@ -3358,6 +6108,7 @@ async function checkHealth() {
     renderService("comfy", state.services.comfy);
     renderService("llm", state.services.llm);
   } catch (error) {
+    healthy = false;
     state.kiyoraOffline = (Number(state.kiyoraOffline) || 0) + 1;
     if (!state.restarting && !state.kiyoraStopping) {
       if (state.kiyoraOffline >= 2) {
@@ -3382,6 +6133,13 @@ async function checkHealth() {
   }
   renderStack();
   renderChatSuggestions();
+  if (
+    !state.setupRepair.waiting
+    && Date.now() - (state.setupRepair.checkedAt || 0) > 30000
+  ) {
+    refreshSetupRepair();
+  }
+  return healthy;
 }
 
 function serviceState(info) {
@@ -4114,6 +6872,24 @@ function assistantCapabilityLabels(capabilities) {
   return labels;
 }
 
+function chatModeCapabilityLabels(workspace) {
+  const values = state.chat.capabilities || {};
+  const labels = [];
+  if (values.chat_stream) labels.push("Chat");
+  if (values.rewrite) labels.push("Enhance");
+  if (values.vision) labels.push("Vision");
+  if (values.repository_tools && state.chat.admin) {
+    labels.push(workspace ? "Edit" : "Inspect");
+  }
+  return labels;
+}
+
+function chatModeSubText() {
+  const workspace = state.chat.admin && state.chat.workspace;
+  const labels = chatModeCapabilityLabels(workspace);
+  return labels.join(" · ") || "Limited";
+}
+
 function assistantSettingsPayload() {
   const provider = $("#assistant-provider").value;
   return {
@@ -4402,9 +7178,16 @@ function deselectRecipe(recipe) {
   if (state.activeRecipeId !== recipe.id) return;
   state.activeRecipeId = null;
   state.expectedRefs = [];
+  const box = $("#prompt");
+  const savedPrompt = String(recipe.prompt || "").trim();
   const suffix = String(recipe.prompt_suffix || "").trim();
-  if (suffix) {
-    const box = $("#prompt");
+  let appliedPrompt = savedPrompt;
+  if (savedPrompt && suffix && !savedPrompt.toLowerCase().includes(suffix.toLowerCase())) {
+    appliedPrompt = `${savedPrompt}, ${suffix}`;
+  }
+  if (savedPrompt && box.value.trim() === appliedPrompt) {
+    box.value = "";
+  } else if (suffix) {
     const current = box.value;
     const index = current.toLowerCase().lastIndexOf(suffix.toLowerCase());
     if (index >= 0) {
@@ -4490,8 +7273,9 @@ async function applyRecipe(recipe, { quiet = false } = {}) {
     state.loraPicks[item.id] = { checked: true, weight: item.weight };
   }
   renderLoraPanel();
+  const box = $("#prompt");
+  if (recipe.prompt) box.value = recipe.prompt;
   if (recipe.prompt_suffix) {
-    const box = $("#prompt");
     if (!box.value.toLowerCase().includes(recipe.prompt_suffix.toLowerCase())) {
       box.value = (box.value.trim() ? box.value.trim() + ", " : "") + recipe.prompt_suffix;
     }
@@ -4518,6 +7302,7 @@ function currentRecipePayload(extra = {}) {
   if (!profile) return null;
   return {
     profile: profile.id,
+    prompt: $("#prompt").value.trim(),
     presets: state.presetPicks,
     params: collectParams(),
     loras: selectedLoras(),
@@ -4540,7 +7325,8 @@ function saveCurrentRecipe() {
     title: "Save current as recipe",
     submitLabel: "Save recipe",
     name: profile.name,
-    note: "Captures the current profile, presets, advanced values, LoRAs, references and negative prompt. The prompt itself is not saved.",
+    prompt: $("#prompt").value.trim(),
+    note: "Captures the current prompt, profile, presets, advanced values, LoRAs, references and negative prompt.",
     onSubmit: async (values) => {
       const payload = currentRecipePayload(values);
       const entry = await api("/api/recipes", { method: "POST", json: payload });
@@ -4574,12 +7360,13 @@ async function saveResultAsRecipe() {
     title: "Save result as recipe",
     submitLabel: "Save recipe",
     name: job.title || "Saved result",
+    prompt: job.prompt || "",
     simple: true,
-    note: "Captures this result's profile, seed, parameters and LoRA weights.",
+    note: "Captures this result's prompt, profile, seed, parameters and LoRA weights.",
     onSubmit: async (values) => {
       await api("/api/recipes/from-job/" + job.id, {
         method: "POST",
-        json: { name: values.name },
+        json: { name: values.name, prompt: values.prompt },
       });
       toast("Recipe saved from result", "ok");
       await loadRecipes();
@@ -4642,6 +7429,7 @@ function openRecipeView(recipe) {
     "Profile",
     profile ? profile.name + (paidOnly ? " (Paid)" : "") : recipe.profile,
   );
+  appendRecipeViewRow(grid, "Prompt", recipe.prompt);
   appendRecipeViewRow(grid, "Lora mode", recipe.lora_mode);
   appendRecipeViewRow(grid, "Prompt suffix", recipe.prompt_suffix);
   appendRecipeViewRow(grid, "Negative prompt", recipe.negative);
@@ -4675,8 +7463,9 @@ function editRecipe(recipe) {
     submitLabel: "Save changes",
     name: recipe.name,
     description: recipe.description || "",
+    prompt: recipe.prompt || "",
     suffix: recipe.prompt_suffix || "",
-    note: "Edits the recipe's labels only. Use Update from current to capture the composer setup.",
+    note: "Edits the recipe's saved fields. Use Update from current to capture the composer setup.",
     onSubmit: async (values) => {
       const payload = { ...recipe, ...values };
       delete payload.created_at;
@@ -4694,6 +7483,7 @@ function duplicateRecipe(recipe) {
     submitLabel: "Create copy",
     name: recipe.name + " copy",
     description: recipe.description || "",
+    prompt: recipe.prompt || "",
     suffix: recipe.prompt_suffix || "",
     note: "Copies every saved setting; the copy gets its own id.",
     onSubmit: async (values) => {
@@ -5077,7 +7867,7 @@ async function reviewWorkflowImport() {
 
 const RECIPE_IMPORT_KEYS = [
   "id", "name", "description", "profile", "presets", "params", "loras",
-  "references", "lora_mode", "negative", "prompt_suffix",
+  "references", "lora_mode", "negative", "prompt", "prompt_suffix",
 ];
 
 function recipeImportExample() {
@@ -5091,6 +7881,7 @@ function recipeImportExample() {
     references: [],
     lora_mode: "off",
     negative: "blurry, watermark, extra fingers",
+    prompt: "A moody portrait by a rain-streaked window, soft afternoon light",
     prompt_suffix: "",
   };
 }
@@ -5141,7 +7932,7 @@ function parseRecipeImport(text, { quiet = false } = {}) {
   if (typeof payload.profile !== "string" || !payload.profile.trim()) {
     return fail("`profile` is required, for example \"sdxl_fast\".");
   }
-  for (const key of ["name", "description", "lora_mode", "negative", "prompt_suffix"]) {
+  for (const key of ["name", "description", "lora_mode", "negative", "prompt", "prompt_suffix"]) {
     if (payload[key] !== undefined && typeof payload[key] !== "string") {
       return fail("`" + key + "` must be a string.");
     }
@@ -5231,6 +8022,7 @@ function openRecipeForm(options) {
   $("#btn-submit-recipe-form").textContent = options.submitLabel || "Save recipe";
   $("#recipe-name").value = options.name || "";
   $("#recipe-description").value = options.description || "";
+  $("#recipe-prompt").value = options.prompt || "";
   $("#recipe-suffix").value = options.suffix || "";
   $("#recipe-form-extra").classList.toggle("hidden", Boolean(options.simple));
   const note = $("#recipe-form-note");
@@ -5264,6 +8056,7 @@ async function submitRecipeForm(event) {
   const values = {
     name,
     description: $("#recipe-description").value.trim(),
+    prompt: $("#recipe-prompt").value.trim(),
     prompt_suffix: $("#recipe-suffix").value.trim(),
   };
   const handler = state.recipeFormSubmit;
@@ -5422,7 +8215,10 @@ function setSettingsTab(name, { focus = false, scrollTo = null } = {}) {
     }
     if (active && focus) tab.focus();
   }
-  if (target === "models") loadModels();
+  if (target === "models") {
+    loadModels();
+    refreshCustomModels({ profiles: true });
+  }
   if (target === "paid") {
     // A direct link to the budget section should open it even in Local scope.
     for (const el of $$(".settings-paid")) el.classList.remove("hidden");
@@ -5469,6 +8265,23 @@ function docsSlug(text) {
     .replace(/\s+/g, "-");
 }
 
+// The page being rendered; relative guide links resolve against its folder.
+let docsBase = "README.md";
+let docsRequest = 0;
+
+function resolveDocsLink(href) {
+  const [file, anchor = ""] = href.split("#");
+  if (!/\.md$/.test(file) || /^[a-z]+:/i.test(file) || file.startsWith("/")) return null;
+  const parts = docsBase.split("/").slice(0, -1);
+  for (const part of file.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  const target = parts.join("/");
+  if (target !== "README.md" && !target.startsWith("docs/")) return null;
+  return { target, anchor };
+}
+
 function renderDocsInline(text) {
   let html = String(text);
   html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
@@ -5478,6 +8291,10 @@ function renderDocsInline(text) {
       return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     }
     if (href.startsWith("#")) return `<a href="${href}">${label}</a>`;
+    const page = resolveDocsLink(href);
+    if (page) {
+      return `<a href="#" data-doc="${page.target}" data-anchor="${page.anchor}">${label}</a>`;
+    }
     return label;
   });
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
@@ -5498,11 +8315,12 @@ function renderDocsMarkdown(text) {
   const out = [];
   const paragraph = [];
   let list = null;
+  let itemText = "";
   let index = 0;
 
   const flushParagraph = () => {
     if (!paragraph.length) return;
-    out.push("<p>" + paragraph.map(renderDocsInline).join(" ") + "</p>");
+    out.push("<p>" + renderDocsInline(paragraph.join(" ")) + "</p>");
     paragraph.length = 0;
   };
   const closeList = () => {
@@ -5511,7 +8329,12 @@ function renderDocsMarkdown(text) {
     list = null;
   };
   const tableCells = (row) =>
-    row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+    row
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/(?<!\\)\|$/, "")
+      .split(/(?<!\\)\|/)
+      .map((cell) => cell.replace(/\\\|/g, "|").trim());
 
   while (index < lines.length) {
     const raw = lines[index];
@@ -5594,7 +8417,15 @@ function renderDocsMarkdown(text) {
         out.push("<" + kind + ">");
         list = kind;
       }
-      out.push("<li>" + renderDocsInline((bullet || numbered)[1]) + "</li>");
+      itemText = (bullet || numbered)[1];
+      out.push("<li>" + renderDocsInline(itemText) + "</li>");
+      index += 1;
+      continue;
+    }
+    if (list && /^\s+\S/.test(raw)) {
+      // An indented line continues the previous list item.
+      itemText += " " + line;
+      out[out.length - 1] = "<li>" + renderDocsInline(itemText) + "</li>";
       index += 1;
       continue;
     }
@@ -5621,11 +8452,40 @@ function renderDocsPaths(paths) {
   }
 }
 
-async function loadDocs() {
-  const data = await api("/api/docs");
+async function loadDocs(doc = "README.md", anchor = "") {
+  const ticket = ++docsRequest;
+  let data;
+  try {
+    data = await api(
+      "/api/docs" + (doc === "README.md" ? "" : "?doc=" + encodeURIComponent(doc))
+    );
+  } catch (error) {
+    if (ticket !== docsRequest) return;
+    throw error;
+  }
+  // A newer selection owns the panel; drop this response.
+  if (ticket !== docsRequest) return;
   const guide = $("#docs-guide");
-  if (guide) guide.innerHTML = renderDocsMarkdown(data.readme || "");
+  if (guide) {
+    docsBase = doc;
+    const back = doc === "README.md"
+      ? ""
+      : '<p><a href="#" data-doc="README.md" data-anchor="">← Handbook</a></p>';
+    guide.innerHTML = back + renderDocsMarkdown(data.readme || "");
+    const body = $("#docs-modal .modal-body");
+    const heading = anchor ? document.getElementById(anchor) : null;
+    if (heading) heading.scrollIntoView();
+    else if (body) body.scrollTop = 0;
+  }
   renderDocsPaths(data.paths);
+}
+
+async function openDocPage(link) {
+  try {
+    await loadDocs(link.dataset.doc, link.dataset.anchor || "");
+  } catch (error) {
+    toast("Could not load that page: " + error.message, "error");
+  }
 }
 
 function setDocsTab(name) {
@@ -5639,13 +8499,13 @@ function setDocsTab(name) {
   if (body) body.scrollTop = 0;
 }
 
-async function openDocs(tab = null) {
+async function openDocs(tab = null, doc = "README.md") {
   setDocsTab(tab === "paths" ? "paths" : "guide");
   $("#settings-modal").classList.add("hidden");
   $("#docs-modal").classList.remove("hidden");
   updateUrl({ panel: "docs", tab: tab === "paths" ? "paths" : "guide" });
   try {
-    await loadDocs();
+    await loadDocs(doc || "README.md");
   } catch (error) {
     toast("Could not load the docs: " + error.message, "error");
   }
@@ -5788,7 +8648,11 @@ async function applyDeepLink() {
   } else if (panel === "docs") {
     await openDocs(tab);
   }
-  if (params.get("chat") === "1") openChat();
+  const ask = params.get("ask");
+  if (params.get("chat") === "1" || ask !== null) {
+    if (ask !== null) openChat({ ask });
+    else openChat();
+  }
 }
 
 function goHome() {
@@ -5804,11 +8668,14 @@ function goHome() {
 
 function resetResult() {
   state.currentJob = null;
+  clearResultNav();
   stopWatching();
   updateUrl({ job: null });
   $("#progress-wrap").classList.add("hidden");
   $("#result-media").innerHTML = "";
   $("#result-media").classList.add("hidden");
+  $("#result-zoom")?.classList.add("hidden");
+  resultResetView();
   $("#result-actions").classList.add("hidden");
   $("#result-error").classList.add("hidden");
   $("#result-error").textContent = "";
@@ -5835,26 +8702,31 @@ function resetResult() {
 
 async function jobAction(job) {
   const targetId = job.id;
+  const wasCurrent = Boolean(state.currentJob && state.currentJob.id === targetId);
+  let replacement = null;
+  const rememberReplacement = async () => {
+    if (!wasCurrent || job.status === "running") return;
+    const nav = await ensureResultNav(targetId, { force: true });
+    replacement = nav ? (nav.newer || nav.older) : null;
+  };
   try {
     if (job.status === "running") {
       if (!confirm("Stop this job?")) return;
       await api("/api/jobs/" + job.id + "/cancel", { method: "POST" });
       toast("Stopped", "ok");
     } else if (job.status === "queued") {
+      await rememberReplacement();
       await api("/api/jobs/" + job.id, { method: "DELETE" });
-      toast("Removed from queue", "ok");
+      toast("Deleted from queue", "ok");
     } else {
       const message = job.outputs && job.outputs.length
         ? "Delete this result and its output files?"
         : "Delete this result?";
       if (!confirm(message)) return;
+      await rememberReplacement();
       await api("/api/jobs/" + job.id, { method: "DELETE" });
       toast("Deleted", "ok");
     }
-    const wasCurrent = Boolean(
-      state.currentJob && state.currentJob.id === targetId
-    );
-    const historyIndex = state.historyJobs.findIndex((item) => item.id === job.id);
     if (wasCurrent && job.status === "running") {
       const updated = await api("/api/jobs/" + job.id);
       if (state.currentJob?.id === targetId) renderJob(updated);
@@ -5865,11 +8737,8 @@ async function jobAction(job) {
       && job.status !== "running"
       && state.currentJob?.id === targetId
     ) {
-      const jobs = state.historyJobs || [];
-      const nextIndex = historyIndex >= 0
-        ? Math.min(historyIndex, jobs.length - 1)
-        : 0;
-      const next = jobs[nextIndex] || null;
+      const fallback = (state.historyJobs || [])[0] || null;
+      const next = replacement || (fallback && fallback.id !== targetId ? fallback : null);
       if (next) openHistoryJob(next);
       else resetResult();
     }
@@ -6213,22 +9082,33 @@ async function upscale(factor) {
   }
 }
 
-async function useAsInput() {  if (!state.currentJob) return;
+async function useAsInput() {
+  if (!state.currentJob) return;
   try {
     const upload = await api("/api/jobs/" + state.currentJob.id + "/use-as-input", { method: "POST" });
-    const max = Number(selectedProfile()?.max_inputs || 0);
-    state.uploads = max > 1
-      ? [...state.uploads, upload].slice(0, max)
-      : [upload];
-    renderPreview();
-    const preferred = preferredEditProfile(upload.kind);
-    if (preferred) {
-      $("#profile").value = preferred.id;
-      localStorage.setItem(PROFILE_STORAGE, preferred.id);
-      const changed = updateProfileMode(selectedProfile());
-      renderProfileFields();
-      if (changed) refreshScopeData();
+    const profile = selectedProfile();
+    const max = Number(profile?.max_inputs || 0);
+    if (!profileAcceptsReference(profile, upload.kind)) {
+      state.uploads = [upload];
+      renderPreview();
+      toast(
+        `Output attached as Ref 1. Choose a profile that accepts this ` +
+          `${upload.kind} reference to use it.`,
+        "ok",
+      );
+      return;
     }
+    const base = max === 1 ? [] : state.uploads;
+    if (base.length >= max) {
+      toast(
+        `The selected profile accepts at most ${max} ${upload.kind} reference` +
+          (max === 1 ? "" : "s") + ". Nothing was attached.",
+        "error",
+      );
+      return;
+    }
+    state.uploads = [...base, upload].slice(0, max);
+    renderPreview();
     toast(max > 1 ? "Output added as a reference" : "Output attached as input", "ok");
   } catch (error) {
     toast("Could not attach: " + error.message, "error");
@@ -6417,7 +9297,7 @@ function chatEmptyMarkup() {
   return `
     <div class="chat-empty" id="chat-empty">
       <p><strong>Ask ${name} about Kiyora.</strong></p>
-      <p class="tiny muted">Bring a prompt, a failed job, or a rough idea. I can see the live UI, diagnose the stack and start services. Admin adds read-only repo access; Workspace adds a throwaway clone for edits.</p>
+      <p class="tiny muted">Bring a prompt, a failed job, or a rough idea. I can see the live UI, diagnose the stack and start services.</p>
     </div>`;
 }
 
@@ -6505,25 +9385,70 @@ function formatContext(tokens) {
   return tokens ? " · " + formatTokens(tokens) : "";
 }
 
+function updateAssistantModelSource(info) {
+  const source = $("#assistant-model-source");
+  if (!source) return;
+  const providerId = info.provider?.id || "";
+  if (providerId !== "opencode") {
+    source.textContent = "";
+    return;
+  }
+  if (info.models_source === "opencode") {
+    source.textContent =
+      `Models come from OpenCode (${(info.models || []).length} available). ` +
+      "Add providers with `opencode auth login` or `/connect`, then refresh.";
+  } else {
+    const detail = info.models_error ? ` (${info.models_error})` : "";
+    source.textContent =
+      "Using built-in fallback models" + detail + ". " +
+      "Add providers with `opencode auth login` or `/connect`, then refresh.";
+  }
+}
+
 function populateChatModels(info) {
   state.chat.models = Array.isArray(info.models) ? info.models : [];
   state.chat.defaults = info.defaults || state.chat.defaults;
   const select = $("#chat-model");
   if (!select) return;
   select.innerHTML = "";
+  const datalist = $("#assistant-model-options");
+  if (datalist) datalist.innerHTML = "";
   for (const item of state.chat.models) {
     const option = document.createElement("option");
     option.value = item.id;
     option.textContent = `${item.name}${item.free ? " · free" : ""}${formatContext(item.context)}`;
+    option.title = item.id;
     select.appendChild(option);
+    if (datalist) {
+      const suggestion = document.createElement("option");
+      suggestion.value = item.id;
+      suggestion.label = `${item.name}${item.free ? " · free" : ""}`;
+      datalist.appendChild(suggestion);
+    }
   }
   const stored = localStorage.getItem(CHAT_MODEL_STORAGE);
   const valid = state.chat.models.some((item) => item.id === stored);
   state.chat.model = valid ? stored : defaultModelForMode();
   if (state.chat.model) select.value = state.chat.model;
   select.disabled = state.chat.models.length < 2 || state.chat.busy;
+  const source = info.models_source === "opencode"
+    ? "Models from OpenCode"
+    : info.provider?.id === "opencode"
+      ? "Built-in fallback models"
+      : "";
+  select.title = source
+    ? `${source} · choose the model powering Kira`
+    : "Model powering Kira";
+  updateAssistantModelSource(info);
   applySelectedModelCapabilities();
   updateChatCapabilities();
+}
+
+function selectedModelCapabilities() {
+  const selected = state.chat.models.find(
+    (item) => item.id === state.chat.model,
+  );
+  return selected?.capabilities || state.chat.capabilities || {};
 }
 
 function applySelectedModelCapabilities() {
@@ -6533,6 +9458,11 @@ function applySelectedModelCapabilities() {
   if (selected?.capabilities) {
     state.chat.capabilities = selected.capabilities;
   }
+}
+
+function selectedModelSupportsAdmin() {
+  if (!state.chat.enabled || !state.chat.adminAllowed) return false;
+  return Boolean(selectedModelCapabilities().repository_tools);
 }
 
 function updateChatCapabilities() {
@@ -6561,16 +9491,32 @@ function updateChatCapabilities() {
 }
 
 function updateChatMode() {
+  const capabilitiesKnown = Boolean(
+    state.chat.statusLoaded && state.chat.models.length,
+  );
+  const canAdmin = capabilitiesKnown && selectedModelSupportsAdmin();
+  if (capabilitiesKnown && !canAdmin) {
+    state.chat.admin = false;
+  }
   const admin = state.chat.admin;
   const workspace = admin && state.chat.workspace;
   $("#chat-mode-badge").textContent = admin
     ? (workspace ? "admin · clone" : "admin · read-only")
     : "guide";
-  $("#chat-admin").checked = admin;
+  const adminToggle = $("#chat-admin");
+  if (adminToggle) {
+    adminToggle.checked = admin;
+    adminToggle.disabled = capabilitiesKnown ? !canAdmin : true;
+    adminToggle.title = !capabilitiesKnown
+      ? "Loading assistant capabilities…"
+      : canAdmin
+        ? ""
+        : "The selected model does not support Admin / Workspace.";
+  }
   const box = $("#chat-workspace");
   if (box) {
     const blocked = !state.chat.sandbox || !state.chat.sandbox.enabled;
-    box.checked = state.chat.workspace;
+    box.checked = workspace;
     box.disabled = !admin || blocked;
     box.title = blocked
       ? "Workspace mode needs bubblewrap, which is unavailable on this machine."
@@ -6592,8 +9538,13 @@ function updateChatMode() {
     ? "Workspace: land this branch with kiyora kira land <session>. The real repo, data and models stay read-only."
     : admin
       ? "Admin · read-only: repo, data and models are readable; writes fail. Guide sees the live UI and stack only."
-      : "Guide: live UI and stack only. Admin adds read-only repo access; Workspace edits a throwaway clone.";
-  localStorage.setItem(CHAT_ADMIN_STORAGE, admin ? "1" : "0");
+      : "Guide: live UI and stack only.";
+  if (state.chat.statusLoaded && state.chat.enabled) {
+    $("#chat-sub").textContent = chatModeSubText();
+  }
+  if (capabilitiesKnown) {
+    localStorage.setItem(CHAT_ADMIN_STORAGE, admin ? "1" : "0");
+  }
   // Until the user picks a model explicitly, follow the mode default.
   if (!localStorage.getItem(CHAT_MODEL_STORAGE) && state.chat.models.length) {
     state.chat.model = defaultModelForMode();
@@ -6797,6 +9748,17 @@ function applyChatStatus(info) {
   state.chat.providerName = info.provider?.name || state.chat.provider;
   state.chat.capabilities = info.capabilities || {};
   state.chat.enabled = Boolean(info.available);
+  const adminPolicy = typeof info.admin_policy_enabled === "boolean"
+    ? info.admin_policy_enabled
+    : typeof info.admin_enabled === "boolean"
+      ? (
+        info.admin_enabled
+        || (info.models || []).some(
+          (item) => item?.capabilities?.repository_tools,
+        )
+      )
+      : true;
+  state.chat.adminAllowed = Boolean(info.available && adminPolicy);
   state.chat.statusLoaded = true;
   state.chat.bootId = info.boot_id || null;
   state.chat.sandbox = info.sandbox || null;
@@ -6809,8 +9771,7 @@ function applyChatStatus(info) {
   }
   applyAssistantIdentity(info.identity);
   populateChatModels(info);
-  $("#chat-admin").disabled = !info.available || !info.admin_enabled;
-  if (!info.admin_enabled) {
+  if (!state.chat.adminAllowed) {
     state.chat.admin = false;
   } else if (localStorage.getItem(CHAT_ADMIN_STORAGE) === null) {
     state.chat.admin = Boolean(info.admin);
@@ -6823,9 +9784,7 @@ function applyChatStatus(info) {
   }
   updateChatMode();
   $("#chat-sub").textContent = info.available
-    ? `${state.chat.providerName} · ${assistantCapabilityLabels(
-        state.chat.capabilities,
-      ).join(", ") || "limited capabilities"}.`
+    ? chatModeSubText()
     : `${state.chat.providerName} unavailable. ${info.provider_configure || "Open Settings to configure it."}`;
   state.chat.jobSuggestions = Array.isArray(info.suggestions)
     ? info.suggestions
@@ -7673,25 +10632,49 @@ function handleChatKeyboard(event) {
   }
 }
 
-function openChat() {
+function setChatInputPrefill(text) {
+  const input = $("#chat-input");
+  if (!input) return;
+  input.value = String(text ?? "");
+  input.focus();
+}
+
+function openChat(options = {}) {
+  const hasAsk = typeof options === "string"
+    || (options && typeof options === "object" && "ask" in options);
+  const ask = typeof options === "string"
+    ? options
+    : hasAsk ? String(options.ask ?? "") : "";
   const drawer = $("#chat-drawer");
-  if (!drawer.classList.contains("hidden")) return;
-  chatReturnFocus = document.activeElement && document.activeElement !== document.body
-    ? document.activeElement
-    : $("#btn-chat");
-  drawer.classList.remove("hidden");
-  $("#chat-scrim").classList.remove("hidden");
-  $("#btn-chat").classList.add("active");
-  $("#btn-chat").setAttribute("aria-expanded", "true");
-  state.chat.unread = false;
-  state.chat.errorNotice = false;
-  updateChatIndicator();
-  syncPhoneTabs();
-  updateUrl({ chat: "1" });
-  $("#chat-input").focus();
-  scrollChat(true);
-  refreshChatContext();
-  loadChatSuggestions();
+  const opened = drawer.classList.contains("hidden");
+  if (!opened && !hasAsk) return;
+  if (opened) {
+    chatReturnFocus = document.activeElement && document.activeElement !== document.body
+      ? document.activeElement
+      : $("#btn-chat");
+    drawer.classList.remove("hidden");
+    $("#chat-scrim").classList.remove("hidden");
+    $("#btn-chat").classList.add("active");
+    $("#btn-chat").setAttribute("aria-expanded", "true");
+    state.chat.unread = false;
+    state.chat.errorNotice = false;
+    updateChatIndicator();
+    syncPhoneTabs();
+  }
+  if (hasAsk && ask) {
+    setChatInputPrefill(ask);
+    updateUrl({ chat: "1", ask });
+  } else {
+    updateUrl({ chat: "1" });
+  }
+  if (opened) {
+    $("#chat-input").focus();
+    scrollChat(true);
+    refreshChatContext();
+    loadChatSuggestions();
+  } else if (hasAsk) {
+    $("#chat-input").focus();
+  }
 }
 
 function closeChat({ restoreFocus = true } = {}) {
@@ -7702,7 +10685,7 @@ function closeChat({ restoreFocus = true } = {}) {
   $("#btn-chat").setAttribute("aria-expanded", "false");
   updateChatIndicator();
   syncPhoneTabs();
-  updateUrl({ chat: null });
+  updateUrl({ chat: null, ask: null });
   const returnTarget = chatReturnFocus && chatReturnFocus.isConnected
     ? chatReturnFocus
     : $("#btn-chat");
@@ -7753,13 +10736,16 @@ function bind() {
   $("#btn-open-folder").addEventListener("click", openResultFolder);
   $("#btn-revise-submit").addEventListener("click", reviseImage);
   $("#btn-describe-prompt").addEventListener("click", describeAsPrompt);
-  $("#btn-result-prev").addEventListener("click", () => navigateResult(-1));
-  $("#btn-result-next").addEventListener("click", () => navigateResult(1));
+  $("#btn-result-prev").addEventListener("click", () => navigateResult(1));
+  $("#btn-result-next").addEventListener("click", () => navigateResult(-1));
+  $(".stagecol.result")?.addEventListener("keydown", handleResultKeydown);
+  bindResultView();
   $("#btn-compare-parent").addEventListener("click", compareWithParent);
   $("#btn-compare-reference").addEventListener("click", compareWithReference);
   $("#btn-use-input").addEventListener("click", useAsInput);
   $("#btn-upscale-2").addEventListener("click", () => upscale(2));
   $("#btn-refresh").addEventListener("click", loadHistory);
+  $("#create-panel-history").addEventListener("keydown", handleHistoryKeydown);
   // In select mode a row click toggles the row instead of opening it.
   $("#history-list").addEventListener("click", (event) => {
     if (!state.historySelecting || event.target.closest(".history-check")) return;
@@ -7776,6 +10762,7 @@ function bind() {
   $("#btn-history-download").addEventListener("click", downloadHistorySelection);
   $("#btn-history-compare").addEventListener("click", compareHistorySelection);
   $("#btn-history-delete").addEventListener("click", deleteHistorySelection);
+  $("#btn-history-first").addEventListener("click", () => loadHistory(0));
   $("#btn-history-prev").addEventListener("click", () => loadHistory(state.historyPage - 1));
   $("#btn-history-next").addEventListener("click", () => loadHistory(state.historyPage + 1));
   $("#history-page-size").addEventListener("change", (event) => {
@@ -7853,7 +10840,18 @@ function bind() {
   dropzone.addEventListener("drop", (event) => uploadFiles(event.dataTransfer.files));
 
   $("#btn-settings").addEventListener("click", () => openSettings());
+  $("#btn-setup-repair").addEventListener("click", openSetupRepairModal);
+  $("#btn-close-setup-repair").addEventListener("click", closeSetupRepairModal);
+  $("#btn-cancel-setup-repair").addEventListener("click", closeSetupRepairModal);
+  $("#btn-refresh-setup-repair").addEventListener("click", retrySetupRepairRefresh);
+  $("#btn-run-setup-repair").addEventListener("click", runSetupRepair);
+  $("#setup-repair-modal").addEventListener("click", (event) => {
+    if (event.target === $("#setup-repair-modal")) closeSetupRepairModal();
+  });
   $("#btn-theme").addEventListener("click", toggleTheme);
+  window.addEventListener?.("focus", () => {
+    refreshCustomModels({ profiles: true });
+  });
   window.addEventListener("kiyora:themechange", syncThemePreference);
   syncThemePreference();
   for (const tab of $$("[data-settings-tab]")) {
@@ -7890,6 +10888,12 @@ function bind() {
       updateUrl({ panel: "docs", tab: tab.dataset.docsTab });
     });
   }
+  $("#docs-guide").addEventListener("click", (event) => {
+    const link = event.target.closest("a[data-doc]");
+    if (!link) return;
+    event.preventDefault();
+    openDocPage(link);
+  });
   $("#docs-modal").addEventListener("click", (event) => {
     if (event.target === $("#docs-modal")) closeDocs();
   });
@@ -7933,6 +10937,40 @@ function bind() {
   $("#btn-cancel-settings").addEventListener("click", closeSettings);
   $("#btn-save-settings").addEventListener("click", saveSettings);
   $("#btn-refresh-models").addEventListener("click", loadModels);
+  $("#btn-custom-models-refresh").addEventListener(
+    "click",
+    () => refreshCustomModels({ profiles: true, rescan: true }),
+  );
+  $("#btn-models-detect").addEventListener("click", detectModelSources);
+  $("#btn-models-source-manual").addEventListener(
+    "click",
+    () => openModelSourceManual({ focus: true }),
+  );
+  $("#btn-models-source-save").addEventListener("click", saveModelSource);
+  $("#btn-models-source-preview").addEventListener("click", previewModelSource);
+  $("#btn-models-source-cancel").addEventListener("click", closeModelSourceManual);
+  $("#btn-models-scan-cancel").addEventListener("click", cancelModelScan);
+  $("#btn-custom-models-copy").addEventListener("click", () => {
+    const root = customModelsRootPath();
+    if (!root) {
+      toast("The models root is not available yet.", "warn");
+      return;
+    }
+    copyCustomModelsText(root, "Models path copied.");
+  });
+  $("#btn-custom-models-open").addEventListener(
+    "click",
+    () => openModelsFolder(),
+  );
+  $("#btn-custom-models-reload").addEventListener(
+    "click",
+    reloadModelProfiles,
+  );
+  $("#btn-custom-models-guide").addEventListener("click", openModelGuide);
+  $("#btn-custom-models-import").addEventListener(
+    "click",
+    openWorkflowImport,
+  );
   $("#btn-review-model-setup").addEventListener("click", reviewModelSetup);
   $("#btn-confirm-model-setup").addEventListener("click", confirmModelSetup);
   $("#btn-import-workflow").addEventListener("click", openWorkflowImport);
@@ -7966,7 +11004,7 @@ function bind() {
     $(selector).addEventListener("change", workflowImportInputsChanged);
   }
   $("#model-over-spec").addEventListener("change", () => {
-    state.modelManager.preview = null;
+    invalidateModelPreview();
     updateModelConfirm();
   });
   $("#btn-test-assistant").addEventListener("click", testAssistantProvider);
@@ -8090,6 +11128,8 @@ function bind() {
       refreshChatContext();
     } catch (error) {
       console.warn("chat mode save failed", error);
+      state.chat.admin = false;
+      updateChatMode();
     }
   });
   $("#chat-workspace").addEventListener("change", () => {
@@ -8139,7 +11179,13 @@ async function init() {
     await loadRecipes();
     await loadBackends();
     await loadSettings();
-    await Promise.all([loadHistory(0), loadMetrics(), checkHealth(), loadChatStatus()]);
+    await Promise.all([
+      loadHistory(0),
+      loadMetrics(),
+      checkHealth(),
+      loadChatStatus(),
+      refreshSetupRepair({ force: true }),
+    ]);
     renderRecipes();
     await applyDeepLink();
     syncViewSwitch();

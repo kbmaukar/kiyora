@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import config, hardware, rating_policy
+from . import config, hardware, rating_policy, setup_guidance
 from .comfy_runtime import (
     MACOS_MPS_RUNTIME_ID,
     ComfyRuntimeError,
@@ -115,7 +115,7 @@ class HttpModelTransfer:
                 expected_size = int(content_length)
         def safe_chunks():
             try:
-                yield from response.iter_bytes()
+                yield from response.iter_bytes(64 * 1024)
             except httpx.HTTPError as exc:
                 raise ModelDownloadError(
                     "TRANSFER_INTERRUPTED",
@@ -797,6 +797,25 @@ class ModelSetupCoordinator:
             clean["fallback_variant_ids"] = []
         return clean
 
+    def _variant_artifact_presence(self, variant: Variant) -> tuple[int, int]:
+        total = len(variant.artifacts)
+        present = 0
+        for artifact in variant.artifacts:
+            parts = Path(artifact.destination).parts
+            if len(parts) < 2:
+                continue
+            try:
+                resolved = self.resolver.resolve(parts[0])
+            except (ModelDownloadError, ValueError):
+                continue
+            if resolved.path.joinpath(*parts[1:]).is_file():
+                present += 1
+        return present, total
+
+    def _variant_installed(self, variant: Variant) -> bool:
+        present, total = self._variant_artifact_presence(variant)
+        return total > 0 and present == total
+
     def _hardware_for_variant(
         self,
         variant: Variant,
@@ -831,7 +850,12 @@ class ModelSetupCoordinator:
                 item.get("disk") or {}
             ).get("destination_free_bytes") or 0,
         )
-        return {**base, "disk": selected["disk"]}
+        return {
+            **base,
+            "disk": selected["disk"],
+            "models_root": selected.get("models_root")
+            or base.get("models_root"),
+        }
 
     async def plan(self) -> dict[str, Any]:
         inputs = await self.inputs()
@@ -852,6 +876,7 @@ class ModelSetupCoordinator:
                 ),
                 fallback_allowed=True,
             )
+            present, total = self._variant_artifact_presence(variant)
             variants.append({
                 "bundle_id": bundle_id,
                 "variant_id": variant.id,
@@ -865,6 +890,9 @@ class ModelSetupCoordinator:
                 "disk_bytes": variant.disk_bytes_total,
                 "requires_override": fit["verdict"] == "exceeds_specs",
                 "selectable": fit["verdict"] != "unsupported",
+                "models_root": variant_hardware.get("models_root"),
+                "installed": total > 0 and present == total,
+                "partially_installed": 0 < present < total,
                 "fit": fit,
             })
         defaults = [
@@ -962,6 +990,11 @@ class ModelSetupCoordinator:
                 "preflight": inputs.runtime_preflight,
                 "reasons": runtime_reasons,
             }
+        runtime_payload["reasons"] = [
+            setup_guidance.with_remediation(reason)
+            for reason in runtime_payload.get("reasons") or []
+            if isinstance(reason, dict)
+        ]
         body: dict[str, Any] = {
             "hardware": inputs.hardware,
             "runtime": {
@@ -993,6 +1026,11 @@ class ModelSetupCoordinator:
         }
         llm = self._llm_payload(inputs)
         if llm is not None:
+            llm["reasons"] = [
+                setup_guidance.with_remediation(reason)
+                for reason in llm.get("reasons") or []
+                if isinstance(reason, dict)
+            ]
             body["llm"] = llm
         return body
 
@@ -1142,6 +1180,7 @@ class ModelSetupCoordinator:
         facts: dict[str, Any],
         override_exceeds_specs: bool,
         allow_provisionable: bool = False,
+        allow_fallback: bool = True,
     ) -> tuple[str, Variant, dict[str, Any]]:
         found = self.catalog.variant(variant_id)
         if found is None:
@@ -1202,6 +1241,13 @@ class ModelSetupCoordinator:
                 raise SetupModelError(
                     "FALLBACK_NOT_FOUND",
                     "The declared fallback model is unavailable.",
+                    status_code=409,
+                )
+            if not allow_fallback:
+                raise SetupModelError(
+                    "SETUP_REVIEW_REQUIRED",
+                    f"This model resolves to {selected[1].name} on this machine. "
+                    "Review setup and confirm the resolved selection.",
                     status_code=409,
                 )
             _, variant = selected
@@ -1543,6 +1589,47 @@ class ModelSetupCoordinator:
         }
         public["token"] = token
         return public
+
+    async def confirm_llm_setup(
+        self,
+        *,
+        expected_action: str | None = None,
+    ) -> dict[str, Any]:
+        """Start only the managed Local Qwen setup when ComfyUI is blocked."""
+        plan = await self.plan()
+        llm = plan.get("llm")
+        if llm is None:
+            raise SetupModelError(
+                "LLM_RUNTIME_UNAVAILABLE",
+                "The local Qwen runtime is not available on this host.",
+                status_code=409,
+            )
+        if llm.get("ready") is True:
+            return {**llm, "operation": None}
+        action = llm.get("action")
+        if expected_action is not None and action != expected_action:
+            raise SetupModelError(
+                "SETUP_PREVIEW_CHANGED",
+                "The Local Qwen setup state changed after preview; review the "
+                "repair plan again.",
+                status_code=409,
+            )
+        if action not in {"provision_managed", "start_managed"}:
+            reason = next(
+                iter(llm.get("reasons") or []),
+                {"message": "The local Qwen runtime cannot be set up right now."},
+            )
+            message = (
+                reason.get("message")
+                if isinstance(reason, dict)
+                else str(reason)
+            )
+            raise SetupModelError(
+                "LLM_SETUP_BLOCKED",
+                str(message or "The local Qwen runtime cannot be set up right now."),
+                status_code=409,
+            )
+        return self._confirm_llm(llm) or {**llm, "operation": None}
 
     def _confirm_llm(
         self,
@@ -1995,6 +2082,7 @@ class ModelSetupCoordinator:
                 variant_id,
                 facts=inputs.hardware,
                 override_exceeds_specs=override_exceeds_specs,
+                allow_fallback=False,
             )
         else:
             try:
@@ -2008,6 +2096,25 @@ class ModelSetupCoordinator:
                     "The selected model folder is not safely available for setup.",
                     status_code=409,
                 ) from exc
+        if action == "repair":
+            repair_facts = self._hardware_for_variant(
+                selected_variant,
+                inputs.hardware,
+            )
+            repair_fit = self._sanitize_fit(
+                self._fit_for_use(
+                    repair_facts,
+                    selected_variant,
+                    allow_provisionable=False,
+                ),
+                fallback_allowed=True,
+            )
+            if repair_fit["verdict"] == "unsupported":
+                raise SetupModelError(
+                    "MODEL_UNSUPPORTED",
+                    "This model is unsupported on this machine and cannot be repaired.",
+                    status_code=409,
+                )
         if selected_bundle != bundle_id:
             raise SetupModelError(
                 "VARIANT_NOT_IN_BUNDLE",
@@ -2245,6 +2352,9 @@ class ModelSetupCoordinator:
             )
         except ModelDownloadError as exc:
             raise SetupModelError(exc.code, str(exc), status_code=404) from exc
+
+    def recent_operations(self, limit: int = 10) -> list[dict[str, Any]]:
+        return self.downloads.recent_operations(limit=limit)
 
     async def wait(self, operation_id: str) -> dict[str, Any]:
         task = self._operation_tasks.get(operation_id)

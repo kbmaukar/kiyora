@@ -174,6 +174,26 @@ def test_real_catalog_fallback_order_is_preserved_at_five_gib():
     ]
 
 
+@pytest.mark.parametrize(
+    ("total_mib", "variant_id", "verdict"),
+    [
+        (8188, "starter-image-sdxl-4step", "recommended"),
+        # Video 5B needs 8192 MiB minimum, so an 8 GB card must not need an override.
+        (8188, "starter-video-wan22-ti2v-5b", "runs_slower"),
+        (7680, "starter-image-sdxl-4step", "runs_slower"),
+    ],
+)
+def test_vram_thresholds_allow_the_driver_reporting_gap(total_mib, variant_id, verdict):
+    _, facts, _ = _fixture_case("catalog-sdxl-to-ssd1b-5gib")
+    facts["runtime"]["cuda"]["vram_total_mib"] = total_mib
+    facts["ram_total_mib"] = facts["ram_available_mib"] = 65536
+    facts["disk"]["destination_free_bytes"] = facts["disk"]["staging_free_bytes"] = 10**12
+
+    result = hardware.evaluate_fit(facts, variant_id, catalog=load_catalog(CATALOG_PATH))
+
+    assert result["verdict"] == verdict
+
+
 def test_available_memory_does_not_replace_total_capacity():
     _, facts, catalog = _fixture_case("recommended")
     facts["runtime"]["cuda"]["vram_free_mib"] = 1024
@@ -641,6 +661,41 @@ def test_missing_plus_unknown_backends_stays_uncertain():
     assert [reason["code"] for reason in result["reasons"]] == ["runtime_unknown"]
 
 
+@pytest.mark.parametrize(
+    ("ram_total_mib", "fits"), [(98304, True), (24576, False), (None, None)]
+)
+def test_cpu_offload_plan_reports_ram_need_when_vram_is_too_small(ram_total_mib, fits):
+    _, facts, _ = _fixture_case("recommended")
+    catalog = load_catalog(CATALOG_PATH)
+    facts["runtime"]["cuda"]["vram_total_mib"] = 8192
+    facts["ram_total_mib"] = ram_total_mib
+    facts["disk"]["destination_free_bytes"] = 10**12
+    facts["disk"]["staging_free_bytes"] = 10**12
+    wan = catalog.variant("starter-video-wan22-t2v-14b")[1]
+    wan = replace(wan, fallback_variant_ids=())
+
+    result = hardware.evaluate_fit(facts, wan, catalog=catalog)
+
+    plan = result["cpu_offload"]
+    assert result["verdict"] == "exceeds_specs"
+    assert plan["fits"] is fits
+    expected = -(-wan.disk_bytes_total // 2**20) * hardware.CPU_WEIGHT_RAM_FACTOR
+    assert plan["estimated_ram_mib"] == expected + hardware.CPU_RAM_HEADROOM_MIB
+
+
+def test_cpu_offload_plan_is_absent_when_gpu_fits_or_fallback_is_selected():
+    _, facts, _ = _fixture_case("recommended")
+    catalog = load_catalog(CATALOG_PATH)
+    assert hardware.evaluate_fit(
+        facts, "starter-image-sdxl-4step", catalog=catalog
+    )["cpu_offload"] is None
+
+    _, facts, catalog = _fixture_case("catalog-sdxl-to-ssd1b-5gib")
+    result = hardware.evaluate_fit(facts, "starter-image-sdxl-4step", catalog=catalog)
+    assert result["selected_variant_id"] == "starter-image-ssd-1b"
+    assert result["cpu_offload"] is None
+
+
 def test_sysmon_disk_snapshot_and_existing_snapshot_shape(tmp_path, monkeypatch):
     path = tmp_path / "disk"
     path.mkdir()
@@ -651,5 +706,5 @@ def test_sysmon_disk_snapshot_and_existing_snapshot_shape(tmp_path, monkeypatch)
     monkeypatch.setattr(sysmon, "gpu_snapshot", lambda: None)
     monkeypatch.setattr(sysmon, "memory_snapshot", lambda: {"total_mb": 1})
     snapshot = sysmon.snapshot(ttl=0)
-    assert set(snapshot) == {"gpu", "ram", "cpu", "sampled_at"}
+    assert set(snapshot) == {"gpu", "gpu_status", "ram", "cpu", "sampled_at"}
     assert "hardware" not in snapshot

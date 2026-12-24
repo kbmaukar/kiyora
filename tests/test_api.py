@@ -421,8 +421,9 @@ def test_result_panel_has_previous_and_next_navigation(temp_db_for_api):
         html = client.get("/").text
     assert 'id="btn-result-prev"' in html
     assert 'id="btn-result-next"' in html
-    assert 'aria-label="Previous result"' in html
-    assert 'aria-label="Next result"' in html
+    assert 'aria-label="Newer result (towards latest)"' in html
+    assert 'aria-label="Older result (towards past)"' in html
+    assert 'class="stagecol result" aria-label="Result" tabindex="0"' in html
 
 
 def test_panes_use_decoupled_columns(temp_db_for_api):
@@ -493,6 +494,7 @@ def test_result_and_metrics_controls_are_compact(temp_db_for_api):
     assert 'id="metrics-detail"' not in html
     assert '<span class="hint">live</span>' not in html
     assert 'id="metrics-resources"' in html
+    assert 'id="metrics-panel-resources"' in html
     assert 'id="btn-free-memory"' in html
     assert 'class="badge status-chip" id="job-status"' in html
     assert 'id="settings-resources"' not in html
@@ -519,6 +521,112 @@ def test_jobs_api_paginates_with_total(temp_db_for_api):
     assert page["limit"] == 2
     assert page["offset"] == 1
     assert len(page["jobs"]) == 2
+
+
+def test_job_neighbors_walk_all_results_beyond_a_history_page(temp_db_for_api):
+    from app.main import app
+
+    for index in range(25):
+        temp_db_for_api.create_job({
+            "id": f"navjob{index:02d}",
+            "profile": "sdxl_fast",
+            "prompt": f"nav {index}",
+            "status": "succeeded",
+            "created_at": f"2026-01-01T00:00:{index:02d}+00:00",
+        })
+    with TestClient(app) as client:
+        page = client.get("/api/jobs?limit=20&offset=0").json()
+        assert [job["id"] for job in page["jobs"]] == [
+            f"navjob{index:02d}" for index in range(24, 4, -1)
+        ]
+        mid = client.get("/api/jobs/navjob05/neighbors?mode=all").json()
+        newest = client.get("/api/jobs/navjob24/neighbors?mode=all").json()
+        oldest = client.get("/api/jobs/navjob00/neighbors?mode=all").json()
+        missing = client.get("/api/jobs/no-such-job/neighbors?mode=all")
+        bad_mode = client.get("/api/jobs/navjob05/neighbors?mode=bogus")
+
+    assert mid["position"] == 20
+    assert mid["total"] == 25
+    assert mid["newer"]["id"] == "navjob06"
+    assert mid["older"]["id"] == "navjob04"
+    assert newest["position"] == 1
+    assert newest["newer"] is None
+    assert newest["older"]["id"] == "navjob23"
+    assert oldest["position"] == 25
+    assert oldest["newer"]["id"] == "navjob01"
+    assert oldest["older"] is None
+    assert missing.status_code == 404
+    assert bad_mode.status_code == 400
+
+
+def test_job_neighbors_respects_mode_scope(temp_db_for_api):
+    from app.main import app
+
+    temp_db_for_api.create_job({
+        "id": "nav-local",
+        "profile": "sdxl_fast",
+        "prompt": "local",
+        "status": "succeeded",
+        "created_at": "2026-01-01T00:00:01+00:00",
+    })
+    temp_db_for_api.create_job({
+        "id": "nav-paid",
+        "profile": "sdxl_fast",
+        "prompt": "paid",
+        "status": "succeeded",
+        "mode": "paid",
+        "created_at": "2026-01-01T00:00:02+00:00",
+    })
+    with TestClient(app) as client:
+        local = client.get("/api/jobs/nav-local/neighbors").json()
+        all_jobs = client.get("/api/jobs/nav-local/neighbors?mode=all").json()
+        out_of_scope = client.get("/api/jobs/nav-paid/neighbors?mode=local")
+
+    assert local == {"newer": None, "older": None, "position": 1, "total": 1}
+    assert all_jobs["total"] == 2
+    assert all_jobs["position"] == 2
+    assert all_jobs["newer"]["id"] == "nav-paid"
+    assert all_jobs["older"] is None
+    assert out_of_scope.status_code == 404
+
+
+def test_job_neighbors_skip_results_hidden_by_policy(temp_db_for_api):
+    from app.main import app
+
+    temp_db_for_api.create_job({
+        "id": "nav-visible-new",
+        "profile": "sdxl_fast",
+        "prompt": "new",
+        "status": "succeeded",
+        "created_at": "2026-01-01T00:00:03+00:00",
+    })
+    temp_db_for_api.create_job({
+        "id": "nav-hidden",
+        "profile": "sdxl_fast",
+        "prompt": "hidden",
+        "status": "succeeded",
+        "policy_rating": "nsfw",
+        "policy_origin": "overlay",
+        "created_at": "2026-01-01T00:00:02+00:00",
+    })
+    temp_db_for_api.create_job({
+        "id": "nav-visible-old",
+        "profile": "sdxl_fast",
+        "prompt": "old",
+        "status": "succeeded",
+        "created_at": "2026-01-01T00:00:01+00:00",
+    })
+    with TestClient(app) as client:
+        newest = client.get(
+            "/api/jobs/nav-visible-new/neighbors?mode=all"
+        ).json()
+        hidden = client.get("/api/jobs/nav-hidden/neighbors?mode=all")
+
+    assert newest["position"] == 1
+    assert newest["total"] == 2
+    assert newest["newer"] is None
+    assert newest["older"]["id"] == "nav-visible-old"
+    assert hidden.status_code == 404
 
 
 def test_metrics_page_renders_detailed_metrics(temp_db_for_api):
@@ -787,6 +895,7 @@ def test_recipe_import_uses_the_post_body_schema(temp_db_for_api, tmp_path, monk
         "name": "Imported portrait",
         "description": "from a shared file",
         "profile": "sdxl_fast",
+        "prompt": "A portrait in late window light",
         "presets": {"quality": "standard", "aspect": "2:3"},
         "params": {"width": 832, "height": 1216},
         "loras": [{"id": "sdxl-realism", "weight": 0.85}],
@@ -800,6 +909,7 @@ def test_recipe_import_uses_the_post_body_schema(temp_db_for_api, tmp_path, monk
         assert response.status_code == 200
         entry = response.json()
         assert entry["name"] == payload["name"]
+        assert entry["prompt"] == payload["prompt"]
         assert entry["loras"] == payload["loras"]
         listed = client.get("/api/recipes").json()["recipes"]
         assert [item["id"] for item in listed] == [entry["id"]]
@@ -860,10 +970,33 @@ def test_update_recipe_from_job_by_id(temp_db_for_api, tmp_path, monkeypatch):
     entry = updated.json()
     assert entry["id"] == existing["id"]
     assert entry["description"] == "Keep me"
+    assert entry["prompt"] == "a portrait"
     assert entry["prompt_suffix"] == "soft light"
     assert entry["presets"] == {"aspect": "2:3"}
     assert entry["negative"] == "blurry"
     assert missing.status_code == 404
+
+
+def test_recipe_from_job_accepts_supplied_prompt(temp_db_for_api, tmp_path, monkeypatch):
+    from app import config, db
+    from app.main import app
+
+    monkeypatch.setattr(config, "RECIPES_FILE", tmp_path / "recipes.json")
+    db.create_job({
+        "id": "k" * 32,
+        "profile": "sdxl_fast",
+        "prompt": "a prompt from the job",
+        "params": {},
+        "status": "succeeded",
+        "created_at": db.now_iso(),
+    })
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/recipes/from-job/{'k' * 32}",
+            json={"name": "Edited prompt recipe", "prompt": "an edited prompt"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["prompt"] == "an edited prompt"
 
 
 def test_enhance_and_result_controls_are_present(temp_db_for_api):
@@ -931,7 +1064,7 @@ def test_gpu_resource_meter_warns_when_fully_utilized(temp_db_for_api):
     from app import config
 
     js = (config.BASE_DIR / "static/app.js").read_text()
-    assert "warm: (Number(gpu.util_pct) || 0) >= 100" in js
+    assert '(gpuUtil ?? 0) >= 100 ? "fully busy"' in js
 
 
 def test_profile_labels_follow_the_model_convention(temp_db_for_api):
@@ -983,6 +1116,25 @@ def test_docs_route_serves_readme_and_paths(temp_db_for_api):
     assert "comfy_url" in data["paths"]
 
 
+def test_docs_route_serves_only_shipped_markdown_pages(temp_db_for_api):
+    from app.main import app
+
+    with TestClient(app) as client:
+        guide = client.get("/api/docs", params={"doc": "docs/guides/operations.md"})
+        assert guide.status_code == 200
+        assert guide.json()["doc"] == "docs/guides/operations.md"
+        assert guide.json()["readme"].startswith("# Operations")
+        for refused in (
+            "docs/../AGENTS.md",
+            "AGENTS.md",
+            "docs/guides/missing.md",
+            "docs/guides/operations.txt",
+            "/etc/passwd",
+            "docs\\guides\\operations.md",
+        ):
+            assert client.get("/api/docs", params={"doc": refused}).status_code == 404, refused
+
+
 def test_outputs_gallery_lists_files_and_threads_the_token(temp_db_for_api, monkeypatch):
     from app import config
     from app.main import app
@@ -1027,6 +1179,14 @@ def test_outputs_gallery_lists_files_and_threads_the_token(temp_db_for_api, monk
     assert "/media/outputs/gallery1/frame.png?view=1&amp;token=secret" in token_page.text
     assert "/media/outputs/gallery1/frame.png?download=1&amp;token=secret" in token_page.text
     assert 'href="/?job=gallery1&amp;token=secret"' in token_page.text
+
+
+def test_folder_opener_uses_macos_open(monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main.sys, "platform", "darwin")
+    monkeypatch.setattr(main.shutil, "which", lambda _name: None)
+    assert main._folder_opener("/tmp/models") == ["/usr/bin/open", "/tmp/models"]
 
 
 def test_output_folder_open_uses_the_folder_opener(temp_db_for_api, monkeypatch):

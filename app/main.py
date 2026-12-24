@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import weakref
@@ -18,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -55,9 +56,12 @@ from . import (
     editor_inpaint,
     exports,
     media,
+    model_inventory,
+    model_sources,
     naming,
     notifiers,
     output_capabilities,
+    overlay_plugins,
     paid,
     postprocess,
     rating_policy,
@@ -118,6 +122,7 @@ from .schemas import (
     StudioProjectUpdate,
     WorkflowImportRequest,
 )
+from .setup_repair import SetupRepairError, SetupRepairService
 from .workflow_import import (
     WorkflowImportError,
     import_workflow,
@@ -143,6 +148,11 @@ model_setup = ModelSetupCoordinator(
     llm_ready=lambda: _refresh_assistant_runtime_binding(
         preserve_binding=False,
     ),
+)
+setup_repair = SetupRepairService(
+    model_setup=model_setup,
+    stack_manager=stack_manager,
+    registry=registry,
 )
 chat_manager = chat.ChatManager()
 loras = lora_engine
@@ -407,6 +417,8 @@ def _remember_assistant_tested_model(configured: dict, model: dict) -> None:
         "compact_at": compact,
         "tested_at": db.now_iso(),
     }
+    if isinstance(model.get("free"), bool):
+        record["free"] = model["free"]
     updated = [
         item for item in entries
         if isinstance(item, dict) and str(item.get("id") or "") != model_id
@@ -440,6 +452,7 @@ def _assistant_record_model(
         context_limit=context,
         compact_at=compact,
         capabilities=capabilities,
+        free=record.get("free") if isinstance(record.get("free"), bool) else None,
     )
 
 
@@ -462,19 +475,24 @@ def _provider_catalog(
     configured: dict | None = None,
 ) -> list[dict]:
     provider_models = list(provider.models)
-    tested = _assistant_tested_models(configured) if configured is not None else []
+    is_opencode = provider.provider_id == "opencode"
+    tested = (
+        []
+        if is_opencode
+        else (_assistant_tested_models(configured) if configured is not None else [])
+    )
     tested_ids = {
         str(item.get("id") or "").strip()
         for item in tested
         if str(item.get("id") or "").strip()
     }
-    if pinned_model:
+    if pinned_model and not is_opencode:
         allowed = {pinned_model, *tested_ids}
         models = [model for model in provider_models if model.id in allowed]
     else:
         models = provider_models
     known = {model.id for model in models}
-    if provider.provider_id != DEFAULT_PROVIDER_ID:
+    if provider.provider_id != DEFAULT_PROVIDER_ID and not is_opencode:
         for record in tested:
             model_id = str(record.get("id") or "").strip()
             if not model_id or model_id in known:
@@ -509,8 +527,8 @@ def _assistant_defaults(
     }
     if selected and selected in available_ids:
         return {"guide": selected, "admin": selected}
-    pinned = configured.get("model")
-    if pinned:
+    pinned = str(configured.get("model") or "").strip()
+    if pinned and pinned in available_ids:
         return {"guide": pinned, "admin": pinned}
     if configured.get("provider_id", configured.get("provider")) == "opencode":
         return {
@@ -791,8 +809,8 @@ def _openai_provider(selection: ProviderSelection) -> OpenAICompatibleProvider:
     )
 
 
-def _opencode_provider(_selection: ProviderSelection):
-    return chat_manager.as_provider()
+async def _opencode_provider(_selection: ProviderSelection):
+    return await chat_manager.load_provider()
 
 
 assistant_provider_resolver = ProviderResolver({
@@ -821,8 +839,10 @@ def _assistant_selection(
     selected_model = model or stored_default or configured_model
     if effective_provider == DEFAULT_PROVIDER_ID and not selected_model:
         selected_model = "qwen3"
-    elif effective_provider == "opencode" and not selected_model:
-        selected_model = chat.default_model(admin)
+    elif effective_provider == "opencode":
+        known_ids = {item["id"] for item in chat.list_models()}
+        if not selected_model or (model is None and selected_model not in known_ids):
+            selected_model = chat.default_model(admin)
     return ProviderSelection(
         use=use,
         provider=provider,
@@ -834,6 +854,19 @@ def _assistant_selection(
         endpoint=configured["endpoint"] or None,
         api_key_env=configured["api_key_env"],
     )
+
+
+async def _assistant_selection_async(
+    use: str,
+    **kwargs,
+) -> ProviderSelection:
+    configured = kwargs.get("configured")
+    if configured is None:
+        configured = _assistant_provider_config()
+        kwargs["configured"] = configured
+    if configured.get("provider_id") == "opencode":
+        await chat.refresh_models()
+    return _assistant_selection(use, **kwargs)
 
 
 async def _resolve_assistant(
@@ -898,7 +931,9 @@ async def _assistant_probe(use: str) -> dict:
             raise AssistantProviderUnavailable(
                 "selected assistant provider is unavailable"
             )
-        selection = _assistant_selection(use, configured=configured_snapshot)
+        selection = await _assistant_selection_async(
+            use, configured=configured_snapshot
+        )
         resolved = await _resolve_assistant(selection)
     except AssistantProviderError as exc:
         _, detail = _assistant_safe_failure(exc)
@@ -957,20 +992,26 @@ async def _assistant_probe(use: str) -> dict:
                 "capabilities": effective_capabilities.as_dict(),
             }
             models = [model]
-        for record in _assistant_tested_models(configured_snapshot or configured):
-            rid = str(record.get("id") or "").strip()
-            if not rid or any(item.get("id") == rid for item in models):
-                continue
-            try:
-                entry = _assistant_record_model(
-                    configured["provider_id"],
-                    record,
-                    effective_capabilities,
-                ).as_dict()
-            except (ValueError, TypeError):
-                continue
-            models.append(entry)
+        if configured["provider_id"] != "opencode":
+            for record in _assistant_tested_models(configured_snapshot or configured):
+                rid = str(record.get("id") or "").strip()
+                if not rid or any(item.get("id") == rid for item in models):
+                    continue
+                try:
+                    entry = _assistant_record_model(
+                        configured["provider_id"],
+                        record,
+                        effective_capabilities,
+                    ).as_dict()
+                except (ValueError, TypeError):
+                    continue
+                models.append(entry)
         defaults = _assistant_defaults(configured, models)
+        configure = (
+            "Run `opencode auth login` or /connect in OpenCode, then refresh."
+            if configured["provider"] == "opencode"
+            else "Open Settings → Assistant to configure the endpoint."
+        )
         return {
             "available": False,
             "error": detail,
@@ -984,7 +1025,9 @@ async def _assistant_probe(use: str) -> dict:
             "defaults": defaults,
             "scope": scope,
             "credential": _assistant_credential_public(configured_snapshot),
-            "configure": "Open Settings → Assistant to configure the endpoint.",
+            "models_source": chat.model_catalog_source(),
+            "models_error": chat.model_catalog_error(),
+            "configure": configure,
         }
     provider = resolved.provider
     public = resolved.public_info()
@@ -1011,6 +1054,8 @@ async def _assistant_probe(use: str) -> dict:
         "selection": public["selection"],
         "scope": scope,
         "credential": _assistant_credential_public(configured_snapshot),
+        "models_source": chat.model_catalog_source(),
+        "models_error": chat.model_catalog_error(),
         "configure": "Open Settings → Assistant to change the provider.",
     }
 
@@ -1278,7 +1323,7 @@ async def lifespan(app: FastAPI):
     )
     if backfilled:
         log.info("job_modes_backfilled count=%s", backfilled)
-    _write_chat_catalog()
+    await asyncio.to_thread(_write_chat_catalog)
     await _refresh_assistant_runtime_binding(preserve_binding=False)
     await manager.start()
     telegram_task = None
@@ -1648,7 +1693,22 @@ async def _ensure_runtime_ready(profile) -> None:
 
 async def _make_runtime_job(data: JobCreate) -> dict:
     await _ensure_runtime_ready(registry.profiles.get(data.profile))
-    return _make_job(data)
+    if not model_sources.has_extra_sources():
+        return _make_job(data)
+    profile = registry.get(data.profile, check_models=False)
+    backend = _resolve_job_backend(profile, data.backend)
+    if profile.utility:
+        backend = next(
+            (item for item in backends.backends.values() if item.is_local),
+            backend,
+        )
+    evidence = (
+        await model_sources.get_renderer_evidence(backend)
+        if backend.check_models
+        else None
+    )
+    with model_sources.renderer_context(evidence):
+        return _make_job(data)
 
 
 def _registered_output_path(relative_path: str) -> Path | None:
@@ -2515,6 +2575,7 @@ async def chat_status():
         },
         "boot_id": BOOT_ID,
         "admin_enabled": admin_enabled,
+        "admin_policy_enabled": config.CHAT_ADMIN_ENABLED,
         "admin": admin,
         "workspace": workspace and admin,
         "mode": "admin" if admin else "guide",
@@ -2541,6 +2602,8 @@ async def chat_models():
         "capabilities": provider["capabilities"],
         "available": provider["available"],
         "error": provider["error"],
+        "models_source": chat.model_catalog_source(),
+        "models_error": chat.model_catalog_error(),
     }
 
 
@@ -2548,7 +2611,7 @@ async def chat_models():
 async def chat_context(session_id: str | None = None, model: str | None = None):
     try:
         resolved = await _resolve_assistant(
-            _assistant_selection("chat", model=model)
+            await _assistant_selection_async("chat", model=model)
         )
     except AssistantProviderError as exc:
         status, detail = _assistant_safe_failure(exc)
@@ -2576,7 +2639,7 @@ async def chat_compact(data: ChatCompactRequest):
     """Summarise older context now; the next prompt runs against the summary."""
     try:
         resolved = await _resolve_assistant(
-            _assistant_selection("chat", model=data.model)
+            await _assistant_selection_async("chat", model=data.model)
         )
     except AssistantProviderError as exc:
         status, detail = _assistant_safe_failure(exc)
@@ -2756,6 +2819,12 @@ async def chat_provider_probe(payload: dict | None = None):
     use = str((payload or {}).get("use") or "chat").strip().lower()
     if use not in {"chat", "enhance"}:
         raise HTTPException(422, "use must be 'chat' or 'enhance'")
+    try:
+        configured = _assistant_provider_config()
+    except AssistantProviderUnavailable:
+        configured = None
+    if configured is not None and configured.get("provider_id") == "opencode":
+        await chat.refresh_models(force=True)
     result = await _assistant_probe(use)
     if result.get("available"):
         try:
@@ -2782,16 +2851,18 @@ async def chat_model(payload: dict | None = None):
         configured.get("provider_id") or DEFAULT_PROVIDER_ID
     )
     known: set[str] = set()
-    if configured.get("model"):
-        known.add(str(configured["model"]).strip())
-    if provider_id == DEFAULT_PROVIDER_ID:
-        known.add(str(configured.get("model") or "qwen3").strip())
-    elif provider_id == "opencode":
+    if provider_id == "opencode":
+        await chat.refresh_models()
         known.update(str(item["id"]) for item in chat.list_models())
-    known.update(
-        str(item.get("id") or "").strip()
-        for item in _assistant_tested_models(configured)
-    )
+    else:
+        if configured.get("model"):
+            known.add(str(configured["model"]).strip())
+        if provider_id == DEFAULT_PROVIDER_ID:
+            known.add(str(configured.get("model") or "qwen3").strip())
+        known.update(
+            str(item.get("id") or "").strip()
+            for item in _assistant_tested_models(configured)
+        )
     if model not in known:
         raise HTTPException(
             409,
@@ -2828,11 +2899,195 @@ def _studio_project_brief(project: dict) -> dict:
     return brief
 
 
-def _write_chat_catalog() -> Path:
-    """Write the live profile/LoRA/recipe/studio catalogue for Kira."""
-    payload = {
+def _inventory_profiles() -> list:
+    """Public profiles in registry order for the read-only model inventory."""
+    try:
+        return [
+            registry.profiles[item["id"]]
+            for item in registry.public_list()
+            if item.get("id") in registry.profiles
+        ]
+    except Exception as exc:
+        log.warning(
+            "models_inventory_profiles_failed error=%s",
+            exc.__class__.__name__,
+        )
+        return []
+
+
+def _recent_model_operations() -> list[dict]:
+    try:
+        return model_setup.recent_operations(limit=model_inventory.MAX_OPERATIONS)
+    except Exception as exc:
+        log.warning(
+            "models_inventory_operations_failed error=%s",
+            exc.__class__.__name__,
+        )
+        return []
+
+
+async def _detect_model_runtime():
+    detection = None
+    try:
+        managed = await model_setup._managed_process_owned()
+        detection = await asyncio.wait_for(
+            model_setup.runtime_manager.detect(managed_process_owned=managed),
+            timeout=2.0,
+        )
+    except Exception as exc:
+        log.warning(
+            "models_inventory_detection_failed error=%s",
+            exc.__class__.__name__,
+        )
+    return detection
+
+
+def _local_renderer_backend() -> Backend:
+    try:
+        default = backends.resolve(None)
+    except KeyError:
+        default = next(iter(backends.backends.values()))
+    if default.is_local:
+        return default
+    local = next(
+        (item for item in backends.backends.values() if item.enabled and item.is_local),
+        None,
+    )
+    return local or default
+
+
+def _requested_backend(backend_id: str | None) -> Backend:
+    try:
+        return backends.resolve(backend_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc.args[0])) from exc
+
+
+async def _renderer_evidence(backend: Backend, *, fresh: bool = False):
+    if not model_sources.has_extra_sources():
+        return None
+    return await model_sources.get_renderer_evidence(backend, fresh=fresh)
+
+
+def _renderer_evidence_sync():
+    if not model_sources.has_extra_sources():
+        return None
+    current = model_sources.current_renderer_evidence()
+    if current is not None:
+        return current
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            return asyncio.run(_renderer_evidence(_local_renderer_backend()))
+        except Exception as exc:
+            log.warning(
+                "chat_renderer_evidence_failed error=%s",
+                exc.__class__.__name__,
+            )
+    return None
+
+
+def _source_public_list(
+    *,
+    evidence,
+    detection,
+) -> list[dict[str, Any]]:
+    write_roots = _inventory_authorized_roots(detection)
+    return [
+        model_sources.public_source(
+            source,
+            write_roots=write_roots,
+            evidence=evidence,
+        )
+        for source in model_sources.list_sources()
+    ]
+
+
+def _scannable_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        source for source in sources if source.get("status") == "ready" and source.get("categories")
+    ]
+
+
+def _profile_missing_map(profiles: list, evidence) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for profile in profiles:
+        profile_id = getattr(profile, "id", None) or (
+            profile.get("id") if isinstance(profile, dict) else None
+        )
+        if not profile_id:
+            continue
+        if isinstance(profile, dict):
+            requires = profile.get("requires_models") or ()
+        else:
+            requires = getattr(profile, "requires_models", ()) or ()
+        result[str(profile_id)] = model_sources.missing_for_requirements(
+            [str(item) for item in requires],
+            evidence=evidence,
+        )
+    return result
+
+
+def _flat_missing_requirements(missing: dict[str, list[str]]) -> list[str]:
+    result: list[str] = []
+    for paths in missing.values():
+        for path in paths:
+            if path not in result:
+                result.append(path)
+    return result
+
+
+def _chat_extra_sources(evidence) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    for source in model_sources.list_sources():
+        public = model_sources.public_source(source, evidence=evidence)
+        if public.get("status") != "ready":
+            continue
+        sources.append(
+            {
+                "id": source.id,
+                "path": str(source.path),
+                "origin": source.origin,
+                "status": "ready",
+                "categories": source.category_map(),
+            }
+        )
+    return sources
+
+
+def _chat_models_block(max_files: int, *, evidence=None) -> dict:
+    """Build the bounded models block for Kira's chat snapshots."""
+    if evidence is None:
+        evidence = _renderer_evidence_sync()
+    try:
+        with model_sources.renderer_context(evidence):
+            profiles = _inventory_profiles()
+            inventory = model_inventory.build_inventory(
+                profiles=profiles,
+                models_root=config.MODELS_DIR,
+                extra_sources=_chat_extra_sources(evidence),
+                profile_missing=_profile_missing_map(profiles, evidence),
+                operations=_recent_model_operations(),
+                max_files=max_files,
+            )
+            return model_inventory.chat_models_snapshot(inventory, max_files=max_files)
+    except Exception as exc:
+        log.warning(
+            "chat_models_snapshot_failed error=%s",
+            exc.__class__.__name__,
+        )
+        return model_inventory.empty_chat_models_snapshot(config.MODELS_DIR)
+
+
+def _chat_catalog_payload(evidence) -> dict[str, Any]:
+    return {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "profiles": registry.public_list(),
+        "models": _chat_models_block(
+            model_inventory.CHAT_CATALOG_MAX_FILES,
+            evidence=evidence,
+        ),
         "loras": lora_registry.public_list(),
         "recipes": _allowed_recipes(),
         "studio_templates": [
@@ -2863,12 +3118,34 @@ def _write_chat_catalog() -> Path:
             for project in db.list_projects(limit=40)
             if _studio_project_allowed(project)
         ][:12],
-
     }
+
+
+def _write_chat_catalog(evidence=None) -> Path:
+    """Write the live profile/LoRA/recipe/studio catalogue for Kira."""
+    if evidence is None:
+        evidence = _renderer_evidence_sync()
+    with model_sources.renderer_context(evidence):
+        payload = _chat_catalog_payload(evidence)
     path = config.CHAT_DIR / "catalog.json"
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
-    temp.replace(path)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=".catalog.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+        temp_path.replace(path)
+    except Exception:
+        if temp_path is not None:
+            with suppress(OSError):
+                temp_path.unlink()
+        raise
     return path
 
 
@@ -3153,18 +3430,20 @@ def _assistant_browser_state(ui: dict | None) -> dict:
 
 
 async def _live_ui_state(ui: dict | None, admin: bool) -> dict:
-    _write_chat_catalog()
+    evidence = await _renderer_evidence(_local_renderer_backend())
+    await asyncio.to_thread(_write_chat_catalog, evidence)
     stack_state = await stack_manager.all_status()
-    profiles = [
-        {
-            "id": profile["id"],
-            "name": profile.get("name"),
-            "kind": profile.get("kind"),
-            "available": profile.get("available"),
-            "missing_models": profile.get("missing_models") or [],
-        }
-        for profile in registry.public_list()
-    ]
+    with model_sources.renderer_context(evidence):
+        profiles = [
+            {
+                "id": profile["id"],
+                "name": profile.get("name"),
+                "kind": profile.get("kind"),
+                "available": profile.get("available"),
+                "missing_models": profile.get("missing_models") or [],
+            }
+            for profile in registry.public_list()
+        ]
     recent = []
     for job in (
         item
@@ -3192,6 +3471,11 @@ async def _live_ui_state(ui: dict | None, admin: bool) -> dict:
         "services": stack_state["services"],
         "stack": {"on": stack_state["on"], "ready": stack_state["ready"]},
         "profiles": profiles,
+        "models": await asyncio.to_thread(
+            _chat_models_block,
+            model_inventory.CHAT_UI_MAX_FILES,
+            evidence=evidence,
+        ),
         "recent_jobs": recent,
         "counts": counts,
         "settings": {
@@ -3245,7 +3529,7 @@ async def chat_message(data: ChatRequest):
             data.workspace if data.workspace is not None else workspace_setting
         ))
         configured = _assistant_provider_config()
-        selection = _assistant_selection(
+        selection = await _assistant_selection_async(
             "chat",
             model=data.model,
             admin=admin,
@@ -3580,7 +3864,7 @@ async def probe_backend(backend_id: str):
 
 
 @app.get("/api/profiles")
-async def profiles(mode: str | None = None):
+async def profiles(mode: str | None = None, backend: str | None = None):
     refresh = getattr(model_setup, "refresh_profile_gate", None)
     if refresh is not None:
         try:
@@ -3591,7 +3875,14 @@ async def profiles(mode: str | None = None):
                 code=exc.code,
                 message=exc.message[:300],
             )
-    return {"profiles": _profiles_public(mode)}
+    resolved_backend = _requested_backend(backend)
+    evidence = await _renderer_evidence(resolved_backend)
+    with model_sources.renderer_context(evidence):
+        items = _profiles_public(mode)
+    payload: dict[str, Any] = {"profiles": items}
+    if evidence is not None:
+        payload["renderer"] = evidence.as_dict()
+    return payload
 
 
 def _profiles_public(mode: str | None = None) -> list[dict]:
@@ -3629,6 +3920,8 @@ def _profiles_public(mode: str | None = None) -> list[dict]:
 async def reload_profiles(mode: str | None = None):
     registry.reload()
     lora_registry.load()
+    model_sources.invalidate_evidence_cache()
+    model_inventory.invalidate_inventory_scans()
     refresh = getattr(model_setup, "refresh_profile_gate", None)
     if refresh is not None:
         try:
@@ -3639,8 +3932,14 @@ async def reload_profiles(mode: str | None = None):
                 code=exc.code,
                 message=exc.message[:300],
             )
-    _write_chat_catalog()
-    return {"profiles": _profiles_public(mode)}
+    await asyncio.to_thread(_write_chat_catalog)
+    evidence = await _renderer_evidence(_local_renderer_backend())
+    with model_sources.renderer_context(evidence):
+        items = _profiles_public(mode)
+    payload: dict[str, Any] = {"profiles": items}
+    if evidence is not None:
+        payload["renderer"] = evidence.as_dict()
+    return payload
 
 
 @app.get("/api/loras")
@@ -3667,7 +3966,13 @@ async def _preflight_editor_job(data: JobCreate) -> None:
         if not backend.is_local:
             raise WorkflowError("Profile sdxl_inpaint is local-only")
         if backend.check_models:
-            missing = profile.missing_models()
+            evidence = (
+                await model_sources.get_renderer_evidence(backend)
+                if model_sources.has_extra_sources()
+                else None
+            )
+            with model_sources.renderer_context(evidence):
+                missing = profile.missing_models()
             if missing:
                 raise WorkflowError(
                     f"Profile {profile.id} is missing model files: "
@@ -4076,6 +4381,53 @@ async def archive_jobs(payload: dict):
 async def get_job(job_id: str):
     job = _require_job(job_id)
     return _job_snapshot(job)
+
+
+def _job_neighbors_sync(job_id: str, scope: str | None) -> dict[str, Any]:
+    policy = rating_policy.current()
+    job = db.get_job(job_id)
+    if not job or not _job_allowed(job, policy=policy):
+        raise HTTPException(404, "Job not found")
+
+    newer_entry: dict[str, Any] | None = None
+    older_entry: dict[str, Any] | None = None
+    position = 0
+    total = 0
+    found = False
+    for entry in db.list_job_policy_rows(mode=scope):
+        if not _job_allowed(entry, policy=policy):
+            continue
+        total += 1
+        if not found:
+            if entry["id"] == job_id:
+                found = True
+                position = total
+            else:
+                newer_entry = entry
+        elif older_entry is None:
+            older_entry = entry
+    if not found:
+        raise HTTPException(404, "Job not found in this scope")
+
+    def neighbor(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+        if entry is None:
+            return None
+        adjacent = db.get_job(entry["id"])
+        return _job_snapshot(adjacent) if adjacent is not None else None
+
+    return {
+        "newer": neighbor(newer_entry),
+        "older": neighbor(older_entry),
+        "position": position,
+        "total": total,
+    }
+
+
+@app.get("/api/jobs/{job_id}/neighbors")
+async def job_neighbors(job_id: str, mode: str | None = None):
+    """Adjacent jobs in the full scoped history, independent of history pagination."""
+    scope = _mode_scope(mode)
+    return await asyncio.to_thread(_job_neighbors_sync, job_id, scope)
 
 
 @app.get("/api/jobs/{job_id}/events")
@@ -4558,6 +4910,58 @@ async def setup_preview(data: ModelSetupRequest):
         raise _setup_model_error(exc) from exc
 
 
+@app.get("/api/setup/repair")
+async def setup_repair_plan():
+    try:
+        return await setup_repair.plan()
+    except (SetupModelError, SetupRepairError) as exc:
+        raise HTTPException(
+            exc.status_code,
+            {"code": exc.code, "message": exc.message},
+        ) from exc
+
+
+@app.post("/api/setup/repair")
+async def setup_repair_execute(payload: dict):
+    if payload.get("confirmed") is not True:
+        raise HTTPException(
+            409,
+            {
+                "code": "CONFIRMATION_REQUIRED",
+                "message": (
+                    "Review and confirm the setup or repair plan before "
+                    "running it."
+                ),
+            },
+        )
+    try:
+        result = await setup_repair.execute(
+            confirmed=payload.get("confirmed"),
+            plan_token=str(payload.get("plan_token") or "") or None,
+        )
+    except SetupRepairError as exc:
+        raise HTTPException(
+            exc.status_code,
+            {"code": exc.code, "message": exc.message},
+        ) from exc
+    except SetupModelError as exc:
+        raise _setup_model_error(exc) from exc
+    action_ids = [item.get("id") for item in result.get("results") or []]
+    if any(action_id in {"run_setup", "llm_setup", "start_llm"} for action_id in action_ids):
+        _invalidate_assistant_runtime_binding()
+        await _refresh_assistant_runtime_binding(preserve_binding=False)
+    event(
+        "setup_repair",
+        ok=result.get("ok"),
+        actions=action_ids,
+        operations=sum(
+            len(item.get("operations") or [])
+            for item in result.get("results") or []
+        ),
+    )
+    return result
+
+
 @app.get("/api/setup/llm/operations/{operation_id}")
 async def get_setup_llm_operation(operation_id: str):
     try:
@@ -4580,6 +4984,530 @@ async def model_catalog_status(operation_id: str | None = None):
         return await model_setup.catalog_public(operation_id=operation_id)
     except SetupModelError as exc:
         raise _setup_model_error(exc) from exc
+
+
+def _inventory_authorized_roots(detection: Any) -> list[Path]:
+    """Local roots whose reported folders may be probed read-only."""
+    roots: list[Path] = [config.MODELS_DIR]
+    if detection is None:
+        return roots
+    descriptor = None
+    descriptor_fn = getattr(detection, "descriptor", None)
+    if callable(descriptor_fn):
+        try:
+            descriptor = descriptor_fn(model_setup.runtime_manager)
+        except Exception:
+            descriptor = None
+    if descriptor is not None:
+        models_root = getattr(descriptor, "models_root", None)
+        if models_root is not None:
+            roots.append(Path(models_root))
+        roots.extend(
+            Path(item) for item in (getattr(descriptor, "authorized_roots", ()) or ())
+        )
+        if (
+            getattr(descriptor, "kind", "") == "managed"
+            and getattr(descriptor, "filesystem_authority", "") == "verified_local"
+        ):
+            # Managed ComfyUI runs with --base-directory at the data dir, so it
+            # also reports its models tree and output model folders there.
+            data_dir = getattr(model_setup.runtime_manager, "data_dir", None)
+            if data_dir is not None:
+                roots.append(Path(data_dir) / "models")
+                roots.extend(
+                    Path(data_dir) / "output" / name
+                    for name in (
+                        "checkpoints",
+                        "clip",
+                        "diffusion_models",
+                        "loras",
+                        "vae",
+                    )
+                )
+    else:
+        manager = model_setup.runtime_manager
+        roots.extend(
+            Path(item) for item in (getattr(manager, "authorized_adopted_roots", ()) or ())
+        )
+        if getattr(detection, "kind", "") == "managed":
+            managed_root = getattr(manager, "models_root", None)
+            if managed_root is not None:
+                roots.append(Path(managed_root))
+    return roots
+
+
+async def _build_base_model_inventory(
+    *,
+    profiles: list,
+    detection: Any,
+    evidence: Any,
+    sources_public: list[dict[str, Any]],
+) -> dict[str, Any]:
+    reported = (
+        detection.model_folders
+        if detection is not None and getattr(detection, "reachable", False)
+        else {}
+    )
+    authority = (
+        getattr(detection, "filesystem_authority", "unknown")
+        if detection is not None
+        else "unknown"
+    )
+    profile_missing = _profile_missing_map(profiles, evidence)
+    inventory = await asyncio.to_thread(
+        model_inventory.build_inventory,
+        profiles=profiles,
+        models_root=config.MODELS_DIR,
+        reported_folders=reported,
+        reported_authority=authority,
+        authorized_roots=_inventory_authorized_roots(detection),
+        extra_sources=_scannable_sources(sources_public),
+        profile_missing=profile_missing,
+        operations=_recent_model_operations(),
+    )
+    inventory["sources"] = sources_public
+    if evidence is not None:
+        inventory["renderer"] = evidence.as_dict()
+    return inventory
+
+
+def _start_model_inventory_scan(
+    *,
+    profiles: list,
+    sources_public: list[dict[str, Any]],
+    evidence: Any,
+) -> dict[str, Any]:
+    missing = _profile_missing_map(profiles, evidence)
+    return model_inventory.start_inventory_scan(
+        models_root=config.MODELS_DIR,
+        extra_sources=_scannable_sources(sources_public),
+        profiles=profiles,
+        evidence=evidence,
+        missing_requirements=_flat_missing_requirements(missing),
+    )
+
+
+def _full_inventory_warnings(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        warning
+        for warning in warnings
+        if warning.get("code") != "inventory_truncated"
+    ]
+
+
+def _merge_full_inventory_folders(
+    base_folders: list[dict[str, Any]],
+    scan_folders: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    by_path: dict[str, dict[str, Any]] = {}
+    for folder in scan_folders:
+        if isinstance(folder, dict):
+            key = os.path.normpath(str(folder.get("path") or ""))
+            by_path[key] = folder
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for folder in base_folders:
+        if not isinstance(folder, dict):
+            merged.append(folder)
+            continue
+        key = os.path.normpath(str(folder.get("path") or ""))
+        scanned = by_path.get(key)
+        if scanned is None:
+            merged.append(dict(folder))
+        else:
+            combined = {**folder, **scanned}
+            sources = [
+                *(folder.get("sources") or []),
+                *(scanned.get("sources") or []),
+            ]
+            if sources:
+                combined["sources"] = list(dict.fromkeys(sources))
+            merged.append(combined)
+        seen.add(key)
+    for folder in scan_folders:
+        if not isinstance(folder, dict):
+            continue
+        key = os.path.normpath(str(folder.get("path") or ""))
+        if key in seen:
+            continue
+        merged.append(dict(folder))
+        seen.add(key)
+    return merged
+
+
+def _source_error_http(exc: model_sources.SourceError) -> HTTPException:
+    return HTTPException(
+        exc.status_code,
+        {"code": exc.code, "message": exc.message},
+    )
+
+
+def _payload_dict(payload: Any, *, field: str = "request") -> dict[str, Any]:
+    if payload is None:
+        return {}
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            400,
+            {
+                "code": "INVALID_REQUEST",
+                "message": f"The {field} body must be an object.",
+            },
+        )
+    return payload
+
+
+@app.get("/api/models/sources")
+async def list_model_sources(backend: str | None = None):
+    detection = await _detect_model_runtime()
+    backend_obj = _requested_backend(backend) if backend else _local_renderer_backend()
+    evidence = await _renderer_evidence(backend_obj, fresh=False)
+    sources_public = _source_public_list(evidence=evidence, detection=detection)
+    latest = model_inventory.latest_inventory_scan()
+    return {
+        "models_root": {
+            "path": str(config.MODELS_DIR),
+            "exists": model_inventory.safe_is_dir(config.MODELS_DIR),
+            "writable": (
+                model_inventory.safe_writable(config.MODELS_DIR)
+                if model_inventory.safe_is_dir(config.MODELS_DIR)
+                else False
+            ),
+        },
+        "sources": sources_public,
+        "renderer": evidence.as_dict() if evidence is not None else None,
+        "scan": latest.public() if latest is not None else None,
+    }
+
+
+@app.post("/api/models/detect")
+async def detect_model_sources(payload: dict | None = None):
+    body = _payload_dict(payload)
+    backend_id = body.get("backend")
+    if backend_id is not None and not isinstance(backend_id, str):
+        raise HTTPException(
+            400, {"code": "INVALID_BACKEND", "message": "backend must be a string."}
+        )
+    backend_obj = _requested_backend(backend_id) if backend_id else _local_renderer_backend()
+    evidence = await model_sources.fetch_renderer_evidence(backend_obj)
+    detection = await _detect_model_runtime()
+    result = model_sources.detect_candidates(
+        evidence,
+        write_roots=_inventory_authorized_roots(detection),
+    )
+    result["renderer"] = evidence.as_dict()
+    return result
+
+
+@app.post("/api/models/sources/preview")
+async def preview_model_source(payload: dict | None = None):
+    body = _payload_dict(payload)
+    detection = await _detect_model_runtime()
+    try:
+        return model_sources.preview_source(
+            body.get("path") or "",
+            categories=body.get("categories"),
+            category=body.get("category"),
+            write_roots=_inventory_authorized_roots(detection),
+            confirm_slow_mount=bool(body.get("confirm_slow_mount")),
+        )
+    except model_sources.SourceError as exc:
+        raise _source_error_http(exc) from exc
+
+
+@app.post("/api/models/sources")
+async def add_model_source(payload: dict | None = None):
+    body = _payload_dict(payload)
+    detection = await _detect_model_runtime()
+    try:
+        source = await asyncio.to_thread(
+            model_sources.add_source,
+            body.get("path") or "",
+            categories=body.get("categories"),
+            category=body.get("category"),
+            write_roots=_inventory_authorized_roots(detection),
+            confirm_slow_mount=bool(body.get("confirm_slow_mount")),
+            origin=str(body.get("origin") or "manual"),
+        )
+    except model_sources.SourceError as exc:
+        raise _source_error_http(exc) from exc
+    model_inventory.invalidate_inventory_scans()
+    evidence = await _renderer_evidence(_local_renderer_backend(), fresh=True)
+    sources_public = _source_public_list(evidence=evidence, detection=detection)
+    public = next(
+        (item for item in sources_public if item["id"] == source.id),
+        model_sources.public_source(
+            source,
+            write_roots=_inventory_authorized_roots(detection),
+            evidence=evidence,
+        ),
+    )
+    profiles = _inventory_profiles()
+    scan = _start_model_inventory_scan(
+        profiles=profiles,
+        sources_public=sources_public,
+        evidence=evidence,
+    )
+    event(
+        "model_source_added",
+        source_id=source.id,
+        path=str(source.path),
+        read_only=True,
+    )
+    return {"source": public, "scan": scan, "sources": sources_public}
+
+
+@app.delete("/api/models/sources/{source_id}")
+async def delete_model_source(source_id: str):
+    try:
+        await asyncio.to_thread(model_sources.remove_source, source_id)
+    except model_sources.SourceError as exc:
+        raise _source_error_http(exc) from exc
+    model_inventory.invalidate_inventory_scans()
+    event("model_source_removed", source_id=source_id)
+    return {"removed": True, "id": source_id}
+
+
+@app.post("/api/models/sources/{source_id}/rescan")
+async def rescan_model_source(source_id: str):
+    if not any(source.id == source_id for source in model_sources.list_sources()):
+        raise HTTPException(
+            404,
+            {"code": "SOURCE_NOT_FOUND", "message": "Model folder source not found."},
+        )
+    model_inventory.invalidate_inventory_scans()
+    detection = await _detect_model_runtime()
+    backend_obj = _local_renderer_backend()
+    evidence = await _renderer_evidence(backend_obj, fresh=True)
+    sources_public = _source_public_list(evidence=evidence, detection=detection)
+    profiles = _inventory_profiles()
+    scan = _start_model_inventory_scan(
+        profiles=profiles,
+        sources_public=sources_public,
+        evidence=evidence,
+    )
+    return {"scan": scan, "sources": sources_public}
+
+
+@app.get("/api/models/scans/{scan_id}")
+async def get_model_scan(scan_id: str):
+    scan = model_inventory.get_inventory_scan(scan_id)
+    if scan is None:
+        raise HTTPException(
+            404,
+            {"code": "SCAN_NOT_FOUND", "message": "Model inventory scan not found."},
+        )
+    return scan
+
+
+@app.post("/api/models/scans/{scan_id}/cancel")
+async def cancel_model_scan(scan_id: str):
+    scan = model_inventory.cancel_inventory_scan(scan_id)
+    if scan is None:
+        raise HTTPException(
+            404,
+            {"code": "SCAN_NOT_FOUND", "message": "Model inventory scan not found."},
+        )
+    return scan
+
+
+@app.get("/api/models/inventory")
+async def models_inventory(
+    full: bool = False,
+    cursor: str | None = None,
+    backend: str | None = None,
+    rescan: bool = False,
+):
+    """Read-only inventory of configured, reported and approved extra model folders."""
+    detection = await _detect_model_runtime()
+    profiles = _inventory_profiles()
+    backend_obj = _requested_backend(backend) if backend else _local_renderer_backend()
+    evidence = await _renderer_evidence(
+        backend_obj,
+        fresh=bool(full and rescan),
+    )
+    sources_public = _source_public_list(evidence=evidence, detection=detection)
+
+    if not full:
+        inventory = await _build_base_model_inventory(
+            profiles=profiles,
+            detection=detection,
+            evidence=evidence,
+            sources_public=sources_public,
+        )
+        latest = model_inventory.latest_inventory_scan()
+        if latest is not None:
+            inventory["scan"] = latest.public()
+        return inventory
+
+    if rescan:
+        model_inventory.invalidate_inventory_scans()
+    latest = model_inventory.latest_inventory_scan()
+    if latest is None or latest.state == "failed":
+        _start_model_inventory_scan(
+            profiles=profiles,
+            sources_public=sources_public,
+            evidence=evidence,
+        )
+        latest = model_inventory.latest_inventory_scan()
+    public_scan = model_inventory.get_inventory_scan(latest.id) if latest is not None else None
+    if public_scan is None or public_scan["state"] != "complete":
+        base = await _build_base_model_inventory(
+            profiles=profiles,
+            detection=detection,
+            evidence=evidence,
+            sources_public=sources_public,
+        )
+        base["files"] = []
+        base["warnings"] = _full_inventory_warnings(base.get("warnings") or [])
+        base["full_listing"] = True
+        base["scan"] = public_scan
+        base["pagination"] = {
+            "next_cursor": None,
+            "complete": False,
+            "offset": 0,
+            "page_size": model_inventory.FULL_SCAN_PAGE_SIZE,
+            "total_files": 0,
+            "full_listing": True,
+        }
+        return base
+    try:
+        page = model_inventory.page_inventory_scan(
+            latest.id,
+            cursor=cursor,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            400,
+            {"code": "INVALID_CURSOR", "message": str(exc)},
+        ) from exc
+    if page is None:
+        raise HTTPException(
+            409,
+            {"code": "SCAN_INCOMPLETE", "message": "The model scan is not complete."},
+        )
+    base = await _build_base_model_inventory(
+        profiles=profiles,
+        detection=detection,
+        evidence=evidence,
+        sources_public=sources_public,
+    )
+    base["files"] = page["files"]
+    base["folders"] = _merge_full_inventory_folders(
+        base.get("folders") or [],
+        page["folders"],
+    )
+    base["warnings"] = model_inventory._dedupe_warnings(
+        [
+            *_full_inventory_warnings(base.get("warnings") or []),
+            *(page["warnings"] or []),
+        ]
+    )
+    base["near_misses"] = page["near_misses"]
+    base["sources"] = sources_public
+    base["full_listing"] = True
+    base["scan"] = page["scan"]
+    base["pagination"] = {
+        "next_cursor": page["next_cursor"],
+        "complete": page["complete"],
+        "offset": page["offset"],
+        "page_size": page["page_size"],
+        "total_files": page["total_files"],
+        "full_listing": True,
+    }
+    base["limits"] = {
+        **(base.get("limits") or {}),
+        "truncated": False,
+        "complete": page["complete"],
+        "total_files": page["total_files"],
+    }
+    return base
+
+
+@app.post("/api/models/open")
+async def open_models_folder(payload: dict | None = None):
+    """Open the configured models root, a known folder or an approved source."""
+    if payload is not None and not isinstance(payload, dict):
+        raise HTTPException(
+            400,
+            {"code": "INVALID_FOLDER", "message": "The request body must be an object."},
+        )
+    source_id = payload.get("source_id") if isinstance(payload, dict) else None
+    if source_id:
+        source = next(
+            (item for item in model_sources.list_sources() if item.id == str(source_id)),
+            None,
+        )
+        if source is None:
+            raise HTTPException(
+                404,
+                {"code": "SOURCE_NOT_FOUND", "message": "Model folder source not found."},
+            )
+        raw_category = payload.get("category") if isinstance(payload, dict) else None
+        requested_path = source.categories.get(str(raw_category)) if raw_category else source.path
+        if requested_path is None:
+            raise HTTPException(
+                400,
+                {"code": "INVALID_CATEGORY", "message": "Unknown source category."},
+            )
+        if not model_inventory.safe_is_dir(requested_path):
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "code": "SOURCE_PATH_MISSING",
+                    "message": "The model source folder does not exist.",
+                    "path": str(requested_path),
+                },
+            )
+        _spawn_folder(requested_path)
+        event(
+            "models_folder_opened",
+            path=str(requested_path),
+            source_id=source.id,
+            read_only=True,
+        )
+        return {
+            "opened": True,
+            "path": str(requested_path),
+            "requested_path": str(requested_path),
+            "source_id": source.id,
+            "read_only": True,
+        }
+    raw = payload.get("folder") if isinstance(payload, dict) else None
+    try:
+        folder = model_inventory.validate_folder_name(raw)
+    except ValueError as exc:
+        raise HTTPException(
+            400,
+            {"code": "INVALID_FOLDER", "message": str(exc)},
+        ) from exc
+    root = config.MODELS_DIR
+    if not model_inventory.safe_is_dir(root):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "MODELS_ROOT_MISSING",
+                "message": "The configured models folder does not exist.",
+                "path": str(root),
+            },
+        )
+    requested_path = root / folder if folder else None
+    path = (
+        requested_path
+        if requested_path is not None and model_inventory.safe_is_dir(requested_path)
+        else root
+    )
+    _spawn_folder(path)
+    event(
+        "models_folder_opened",
+        path=str(path),
+        requested_path=str(requested_path) if requested_path else None,
+        folder=folder,
+    )
+    return {
+        "opened": True,
+        "path": str(path),
+        "requested_path": str(requested_path) if requested_path else None,
+    }
 
 
 @app.post("/api/models/operations")
@@ -4679,7 +5607,7 @@ async def update_settings(data: SettingsUpdate):
         registry.reload()
         lora_registry.load()
         backends.load()
-        _write_chat_catalog()
+        await asyncio.to_thread(_write_chat_catalog)
     if assistant_keys.intersection(updates):
         _invalidate_assistant_runtime_binding()
         await _refresh_assistant_runtime_binding(preserve_binding=False)
@@ -4687,17 +5615,42 @@ async def update_settings(data: SettingsUpdate):
     return settings_public()
 
 
-@app.get("/api/docs")
-async def docs():
-    """README text plus runtime paths for the Docs panel."""
-    readme_path = config.ASSETS_DIR / "README.md"
+def _doc_file(name: str | None) -> Path | None:
+    """Resolve a handbook page: the README or a Markdown file under docs/."""
+    if not name or name == "README.md":
+        return config.ASSETS_DIR / "README.md"
+    parts = PurePosixPath(name).parts
+    if (
+        len(parts) < 2
+        or parts[0] != "docs"
+        or ".." in parts
+        or "\\" in name
+        or not name.endswith(".md")
+    ):
+        return None
+    root = (config.ASSETS_DIR / "docs").resolve()
+    path = (config.ASSETS_DIR / PurePosixPath(*parts)).resolve()
     try:
-        readme = readme_path.read_text(encoding="utf-8")
+        path.relative_to(root)
+    except ValueError:
+        return None
+    return path
+
+
+@app.get("/api/docs")
+async def docs(doc: str | None = None):
+    """The README (or another shipped guide) plus runtime paths for the Docs panel."""
+    path = _doc_file(doc)
+    if path is None or (doc and not path.is_file()):
+        raise HTTPException(404, "Unknown document")
+    try:
+        text = path.read_text(encoding="utf-8")
     except OSError:
-        readme = "# Kiyora\n\nThe README is not available in this checkout."
+        text = "# Kiyora\n\nThe README is not available in this checkout."
     return {
-        "readme": readme,
-        "source": str(readme_path),
+        "doc": doc or "README.md",
+        "readme": text,
+        "source": str(path),
         "paths": paths_public(),
     }
 
@@ -4952,6 +5905,8 @@ def _folder_opener(path: str) -> list[str] | None:
         windows = _windows_path(path)
         if windows:
             return [explorer, windows]
+    if sys.platform == "darwin":
+        return [shutil.which("open") or "/usr/bin/open", path]
     candidates: list[list[str]] = [["xdg-open"], ["gio", "open"]]
     for name in ("nautilus", "thunar", "dolphin", "nemo"):
         candidates.append([name])
@@ -5096,8 +6051,11 @@ async def recipe_from_job(job_id: str, payload: dict | None = None):
     if recipe_id and not any(item.get("id") == recipe_id for item in recipes.load()):
         raise HTTPException(404, "Recipe not found")
     name = str(data.get("name") or "").strip() or None
+    prompt = data.get("prompt")
+    if prompt is not None and not isinstance(prompt, str):
+        raise HTTPException(400, "prompt must be a string")
     try:
-        return recipes.from_job(job, name, recipe_id=recipe_id)
+        return recipes.from_job(job, name, recipe_id=recipe_id, prompt=prompt)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -5227,6 +6185,14 @@ def _studio_profile_id(project: dict, requested: str | None, produce: bool) -> s
     if continuation == "edit" and current.max_inputs() == 0:
         return _T2I_TO_EDIT.get(current.id, profile_id)
     return profile_id
+
+
+def _studio_phase_profile_default(project: dict) -> str:
+    """The profile an item follows without a stored override in this project phase."""
+    settings = project.get("settings") or {}
+    anchor = project.get("anchor") or {}
+    producing = bool(anchor.get("upload_id")) or settings.get("workflow") == "edit"
+    return _studio_profile_id(project, None, produce=producing)
 
 
 def _studio_item_state(item: dict, jobs: list[dict]) -> str:
@@ -5439,8 +6405,21 @@ async def _studio_job(
     requested_profile = payload.get("profile")
     if requested_profile is not None and not isinstance(requested_profile, str):
         raise HTTPException(400, "profile must be a string")
+    if (requested_profile is None or not requested_profile.strip()) and item.get("profile"):
+        requested_profile = str(item["profile"])
     profile_id = _studio_profile_id(project, requested_profile, produce=produce)
-    profile = registry.get(profile_id)
+    if model_sources.has_extra_sources():
+        preliminary = registry.get(profile_id, check_models=False)
+        backend = _resolve_job_backend(preliminary, None)
+        evidence = (
+            await model_sources.get_renderer_evidence(backend)
+            if backend.check_models
+            else None
+        )
+        with model_sources.renderer_context(evidence):
+            profile = registry.get(profile_id)
+    else:
+        profile = registry.get(profile_id)
     _studio_check_profile(project, profile)
     merged_item = {
         **item,
@@ -5497,6 +6476,8 @@ async def _studio_job(
         parent_id=item.get("chosen_job_id"),
         project_id=project["id"],
         item_id=item["id"],
+        recipe_id=item.get("recipe_id"),
+        recipe_name=item.get("recipe_name"),
         source="studio-draft" if not produce else "studio",
     ))
     db.update_project_item(item["id"], status="queued")
@@ -5581,6 +6562,14 @@ def _remove_export_file(relative: str) -> bool:
 @app.delete("/api/studio/projects/{project_id}")
 async def studio_delete_project(project_id: str, keep_jobs: bool = True):
     project = _require_studio_project(project_id)
+    if keep_jobs and bool((project.get("settings") or {}).get("batch_paused")):
+        # The pause flag lives on the project; without cancelling its held takes
+        # first, clearing project_id would make them runnable after deletion.
+        held = db.cancel_queued_project_jobs(project_id)
+        for job_id in held:
+            paid.release(job_id)
+        if held:
+            event("studio_held_jobs_cancelled", project=project_id, jobs=len(held))
     if not keep_jobs:
         if db.has_active_project_jobs(project_id):
             raise HTTPException(409, "Stop this project's jobs before deleting them")
@@ -5790,7 +6779,19 @@ async def _studio_preflight(project_id: str, payload: dict, *, produce: bool = T
     requested = payload.get("profile")
     if requested is not None and not isinstance(requested, str):
         raise HTTPException(400, "profile must be a string")
-    profile = registry.get(_studio_profile_id(project, requested, produce=produce))
+    profile_id = _studio_profile_id(project, requested, produce=produce)
+    if model_sources.has_extra_sources():
+        preliminary = registry.get(profile_id, check_models=False)
+        backend = _resolve_job_backend(preliminary, None)
+        evidence = (
+            await model_sources.get_renderer_evidence(backend)
+            if backend.check_models
+            else None
+        )
+        with model_sources.renderer_context(evidence):
+            profile = registry.get(profile_id)
+    else:
+        profile = registry.get(profile_id)
     _studio_check_profile(project, profile)
     _require_agent_scope(profile)
     await _ensure_runtime_ready(profile)
@@ -5901,11 +6902,12 @@ async def _studio_run_items(
     profile = payload.get("profile")
     if profile is not None and not isinstance(profile, str):
         raise HTTPException(400, "profile must be a string")
+    explicit_profile = profile.strip() if isinstance(profile, str) else ""
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
     project = db.get_project(project_id) or {}
-    # Resolve the effective profile once. Every take of this operation runs on it, and a
-    # failure reports it, so a later resume cannot pick up a changed project default.
-    effective = _studio_profile_id(project, profile, produce=True)
+    # Resolve the effective profile once. Every take without its own stored profile runs
+    # on it, and a failure reports it, so a later resume cannot pick up a changed default.
+    effective = _studio_profile_id(project, explicit_profile or None, produce=True)
     jobs: list[dict] = []
     for item in items:
         if only_pending:
@@ -5913,13 +6915,20 @@ async def _studio_run_items(
             if not fresh or not _studio_item_pending(fresh):
                 continue
             item = fresh
+        item_profile = (
+            str(item.get("profile") or "").strip()
+            or explicit_profile
+            or effective
+        )
         try:
             jobs.append(await _studio_job(
-                project, item, {"profile": effective, "params": params}, produce=True,
+                project, item, {"profile": item_profile, "params": params}, produce=True,
             ))
         except Exception as exc:
             status, message = _job_failure(exc)
-            raise _BatchPartial(status, message, jobs, len(items), effective) from exc
+            raise _BatchPartial(
+                status, message, jobs, len(items), explicit_profile or effective,
+            ) from exc
     return jobs
 
 
@@ -5934,7 +6943,23 @@ async def studio_batch_edit(project_id: str, payload: dict):
     if len(prompt) > 8000:
         raise HTTPException(400, "Prompt is too long (max 8000 characters).")
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+    requested = payload.get("profile")
+    if requested is not None and not isinstance(requested, str):
+        raise HTTPException(400, "profile must be a string")
+    explicit = requested.strip() if isinstance(requested, str) else ""
+    profile_id = _studio_profile_id(project, explicit or None, produce=True)
+    try:
+        profile = registry.get(profile_id, check_models=False)
+    except WorkflowError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _studio_check_profile(project, profile)
     target = studio.output_media(project)
+    if profile.max_inputs() < 1 or profile.input_kind() != target:
+        raise HTTPException(
+            400,
+            f"Batch Edit needs a {target} edit profile; {profile.name} cannot edit "
+            f"{target} references.",
+        )
     specs: list[dict] = []
     seen: set[str] = set()
     for value in raw:
@@ -5958,6 +6983,7 @@ async def studio_batch_edit(project_id: str, payload: dict):
             "prompt": prompt,
             "params": params,
             "reference_ids": [upload_id],
+            "profile": profile.id,
         })
     async with _project_lock(project_id):
         if payload.get("generate"):
@@ -5967,6 +6993,23 @@ async def studio_batch_edit(project_id: str, payload: dict):
         except studio.StudioError as exc:
             raise HTTPException(400, str(exc)) from exc
         return await _studio_batch_response(project_id, items, payload, "studio_batch_edit")
+
+
+@app.post("/api/studio/projects/{project_id}/batch-pause")
+async def studio_batch_pause(project_id: str, payload: dict):
+    """Hold or release queued Batch Edit takes; the active take keeps running."""
+    _require_studio_project(project_id)
+    paused = payload.get("paused")
+    if not isinstance(paused, bool):
+        raise HTTPException(400, "paused must be true or false")
+    try:
+        studio.set_batch_paused(project_id, paused)
+    except studio.StudioError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not paused:
+        manager.wake()
+    event("studio_batch_paused", project=project_id, paused=paused)
+    return _studio_detail(project_id)
 
 
 @app.post("/api/studio/projects/{project_id}/run-pending")
@@ -5992,7 +7035,20 @@ async def studio_run_pending(project_id: str, payload: dict | None = None):
             event("studio_run_pending_partial", project=project_id, jobs=len(partial.jobs))
             return _studio_partial_response(project_id, items, partial, payload)
     event("studio_run_pending", project=project_id, jobs=len(jobs))
-    return {"jobs": jobs, "project": _studio_detail(project_id)}
+    profiles = [str(job.get("profile") or "") for job in jobs]
+    requested = str(payload.get("profile") or "").strip() or None
+    response: dict[str, Any] = {
+        "jobs": jobs,
+        "profiles": profiles,
+        "requested_profile": requested,
+        "project": _studio_detail(project_id),
+    }
+    if requested and any(profile != requested for profile in profiles):
+        response["profile_notice"] = (
+            "An item's stored profile takes precedence over the request profile; "
+            f"requested {requested}, queued {', '.join(sorted(set(profiles)))}."
+        )
+    return response
 
 
 @app.post("/api/studio/projects/{project_id}/import")
@@ -6072,6 +7128,50 @@ async def studio_add_items(project_id: str, payload: dict):
     return _studio_detail(project_id)
 
 
+@app.post("/api/studio/projects/{project_id}/items/{item_id}/recipe")
+async def studio_apply_recipe(project_id: str, item_id: str, payload: dict):
+    """Apply a saved recipe's profile and look to one Studio item."""
+    project = _require_studio_project(project_id)
+    item = _studio_require_item(project_id, item_id)
+    recipe_id = str((payload or {}).get("recipe_id") or "").strip()
+    if not recipe_id:
+        raise HTTPException(400, "recipe_id is required")
+    recipe = next(
+        (entry for entry in recipes.load() if entry.get("id") == recipe_id),
+        None,
+    )
+    if recipe is None:
+        raise HTTPException(404, "Recipe not found")
+    if not _recipe_allowed(recipe):
+        raise HTTPException(403, "Recipe is unavailable under the active rating policy")
+    profile_id = str(recipe.get("profile") or "").strip()
+    try:
+        profile = registry.get(profile_id, check_models=False)
+    except WorkflowError as exc:
+        raise HTTPException(400, f"Recipe profile is unavailable: {profile_id}") from exc
+    _studio_check_profile(project, profile)
+    params = studio.recipe_look_params(item, recipe)
+    fields: dict[str, Any] = {
+        "params": params,
+        "profile": profile.id,
+        "recipe_id": recipe["id"],
+        "recipe_name": str(recipe.get("name") or "")[:80],
+    }
+    recipe_prompt = str(recipe.get("prompt") or "").strip()
+    if recipe_prompt:
+        fields["prompt"] = recipe_prompt
+    updated = db.update_project_item(item_id, **fields)
+    db.touch_project(project_id)
+    event(
+        "studio_recipe_applied",
+        project=project_id,
+        item=item_id,
+        recipe=recipe["id"],
+        profile=profile.id,
+    )
+    return _studio_item_view(updated)
+
+
 @app.post("/api/studio/projects/{project_id}/items/{item_id}/generate")
 async def studio_generate_item(project_id: str, item_id: str, payload: dict | None = None):
     project = _require_studio_project(project_id)
@@ -6136,12 +7236,45 @@ async def studio_revise_item(project_id: str, item_id: str, payload: dict):
 
 @app.post("/api/studio/projects/{project_id}/items/{item_id}")
 async def studio_update_item(project_id: str, item_id: str, payload: dict):
-    _require_studio_project(project_id)
-    _studio_require_item(project_id, item_id)
-    allowed = {"label", "prompt", "params", "reference_ids", "asset_ids", "position"}
+    project = _require_studio_project(project_id)
+    item = _studio_require_item(project_id, item_id)
+    allowed = {
+        "label", "prompt", "params", "reference_ids", "asset_ids", "position", "profile",
+    }
     fields = {key: payload[key] for key in allowed if key in payload}
     if not fields:
         raise HTTPException(400, "Nothing to update")
+    if "profile" in fields:
+        value = fields["profile"]
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(400, "profile must be a string")
+        fields["profile"] = (value or "").strip()[:100]
+        if fields["profile"]:
+            try:
+                profile = registry.get(fields["profile"], check_models=False)
+            except WorkflowError as exc:
+                raise HTTPException(400, f"Unknown profile: {fields['profile']}") from exc
+            _studio_check_profile(project, profile)
+        workflow = str((project.get("settings") or {}).get("workflow") or "")
+        recipe_id = item.get("recipe_id")
+        if (
+            fields["profile"] != str(item.get("profile") or "")
+            and recipe_id
+        ):
+            # Changing the setup breaks the recipe association; Update recipe
+            # must not overwrite the recipe from a different look.
+            fields["recipe_id"] = None
+            fields["recipe_name"] = None
+            recipe_id = None
+        if (
+            fields["profile"]
+            and not recipe_id
+            and workflow != "edit"
+            and fields["profile"] == _studio_phase_profile_default(project)
+        ):
+            # A profile equal to the current phase default is not an override;
+            # storing it would freeze a draft default across Lock.
+            fields["profile"] = ""
     if "params" in fields and not isinstance(fields["params"], dict):
         raise HTTPException(400, "params must be an object")
     if "params" in fields:
@@ -6453,7 +7586,7 @@ async def prompt_enhance(data: PromptEnhance):
     turn = _register_assistant_turn(request_id)
     resolved: ResolvedAssistantProvider | None = None
     try:
-        selection = _assistant_selection("enhance")
+        selection = await _assistant_selection_async("enhance")
         async with _assistant_gpu_lease(selection, request_id, turn):
             resolved = await _resolve_assistant(selection)
             turn.provider = resolved.provider
@@ -6550,3 +7683,6 @@ async def media_thumbnail(job_id: str):
         except Exception as exc:
             raise HTTPException(500, f"Thumbnail failed: {exc}") from exc
     return FileResponse(out, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+overlay_plugins.mount(app)

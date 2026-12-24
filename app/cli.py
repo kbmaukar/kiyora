@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import importlib.util
 import json
@@ -13,13 +14,12 @@ import subprocess
 import sys
 import time
 import uuid
-import webbrowser
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from . import config, processes, stack
+from . import config, processes, setup_guidance, stack
 
 PID_FILE = config.STATE_DIR / "kiyora-ui.pid"
 META_FILE = config.STATE_DIR / "kiyora-ui.json"
@@ -52,6 +52,21 @@ def _pid_is_kiyora_ui(pid: int) -> bool:
         and isinstance(expected, dict)
         and metadata.get("pid") == pid
         and _same_identity(identity, expected)
+    )
+
+
+def _pid_reused(pid: int) -> bool:
+    """True when the recorded UI PID now belongs to an unrelated process."""
+    metadata = _metadata()
+    expected = metadata.get("identity")
+    if metadata.get("pid") != pid or not isinstance(expected, dict):
+        return False
+    start_id = _process_start_id(pid)
+    return (
+        start_id is not None
+        and bool(expected.get("start_id"))
+        and start_id != expected["start_id"]
+        and _process_argv(pid) != expected.get("argv")
     )
 
 
@@ -216,11 +231,358 @@ def _resolved_child_env(host: str, port: int, boot_id: str) -> dict[str, str]:
     return env
 
 
+def _in_wsl() -> bool:
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    with contextlib.suppress(OSError):
+        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8").lower()
+    return False
+
+
+def _is_remote_session() -> bool:
+    return any(
+        os.environ.get(key)
+        for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
+    )
+
+
+def _windows_command_tokens(line: str) -> list[str]:
+    """Tokenize a native Windows command line, including embedded quotes."""
+    tokens: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    token_started = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if char == "\\":
+            end = index
+            while end < len(line) and line[end] == "\\":
+                end += 1
+            count = end - index
+            if end < len(line) and line[end] == '"':
+                current.append("\\" * (count // 2))
+                token_started = True
+                if count % 2:
+                    current.append('"')
+                    index = end + 1
+                else:
+                    index = end
+                continue
+            current.append("\\" * count)
+            token_started = True
+            index = end
+            continue
+        if char == '"':
+            in_quotes = not in_quotes
+            token_started = True
+            index += 1
+            continue
+        if char.isspace() and not in_quotes:
+            if token_started:
+                tokens.append("".join(current))
+                current = []
+                token_started = False
+            index += 1
+            continue
+        current.append(char)
+        token_started = True
+        index += 1
+    if token_started:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _browser_override_tokens(entry: str) -> list[str]:
+    if sys.platform == "win32":
+        return _windows_command_tokens(entry)
+    try:
+        return shlex.split(entry)
+    except ValueError:
+        return []
+
+
+def _split_browser_entries(raw: str, separator: str) -> list[str]:
+    """Split BROWSER alternatives only at separators outside quotes."""
+    entries: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if sys.platform == "win32":
+            if char == "\\":
+                end = index
+                while end < len(raw) and raw[end] == "\\":
+                    end += 1
+                count = end - index
+                if end < len(raw) and raw[end] == '"':
+                    current.append(raw[index:end + 1])
+                    if count % 2 == 0:
+                        quote = None if quote == '"' else '"'
+                    index = end + 1
+                    continue
+                current.append(raw[index:end])
+                index = end
+                continue
+            if char == '"':
+                quote = None if quote == '"' else '"'
+                current.append(char)
+                index += 1
+                continue
+            if char == separator and quote is None:
+                entries.append("".join(current))
+                current = []
+                index += 1
+                continue
+            current.append(char)
+            index += 1
+            continue
+        if char == "\\" and quote != "'":
+            current.append(char)
+            if index + 1 < len(raw):
+                current.append(raw[index + 1])
+                index += 2
+            else:
+                index += 1
+            continue
+        if quote is not None:
+            current.append(char)
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            current.append(char)
+            index += 1
+            continue
+        if char == separator:
+            entries.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    entries.append("".join(current))
+    return entries
+
+
+def _browser_override_commands(url: str) -> list[list[str]]:
+    raw = os.environ.get("BROWSER", "").strip()
+    if not raw:
+        return []
+    separator = ";" if sys.platform == "win32" else os.pathsep
+    commands: list[list[str]] = []
+    for entry in _split_browser_entries(raw, separator):
+        entry = entry.strip()
+        if not entry:
+            continue
+        parts = _browser_override_tokens(entry)
+        if not parts:
+            continue
+        has_placeholder = any("%s" in part for part in parts)
+        command = [
+            part.replace("%s", url) if "%s" in part else part
+            for part in parts
+        ]
+        if not has_placeholder:
+            command.append(url)
+        if not any(sep in command[0] for sep in ("/", "\\")):
+            resolved = shutil.which(command[0])
+            if resolved:
+                command[0] = resolved
+        commands.append(command)
+    return commands
+
+
+def _browser_commands(url: str) -> list[list[str]]:
+    """Ordered browser opener candidates for this environment."""
+    remote = _is_remote_session()
+    commands = [] if remote else _browser_override_commands(url)
+    in_wsl = _in_wsl()
+    if not remote:
+        if in_wsl:
+            wslview = shutil.which("wslview")
+            if wslview:
+                commands.append([wslview, url])
+            powershell = shutil.which("powershell.exe")
+            if powershell:
+                commands.append([
+                    powershell,
+                    "-NoProfile",
+                    "-Command",
+                    f"Start-Process '{url}'",
+                ])
+            cmd = shutil.which("cmd.exe")
+            if cmd:
+                commands.append([cmd, "/c", "start", "", url])
+            explorer = shutil.which("explorer.exe")
+            if explorer:
+                commands.append([explorer, url])
+        elif sys.platform == "darwin":
+            commands.append([shutil.which("open") or "/usr/bin/open", url])
+            return commands
+    if sys.platform == "darwin":
+        return commands
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return commands
+    xdg_open = shutil.which("xdg-open")
+    if xdg_open:
+        commands.append([xdg_open, url])
+    # WSL has gio but no desktop portal, so it silently fails or hangs.
+    if not in_wsl:
+        gio = shutil.which("gio")
+        if gio:
+            commands.append([gio, "open", url])
+    return commands
+
+
+def _browser_command(url: str) -> list[str] | None:
+    """Pick the preferred browser opener for this environment, or None."""
+    commands = _browser_commands(url)
+    return commands[0] if commands else None
+
+
+# One monotonic 3.5 s deadline applies to each opener candidate.
+# Accepted: the candidate exits 0 before the deadline (dispatch acknowledged,
+# not proof of render).
+# Failed: spawn error or nonzero exit before the deadline; try the next
+# candidate once. If every candidate definitively fails, worker exits 1.
+# Inconclusive: no status observed before the deadline, including a wait that
+# returns a status first observed at or after the deadline (stalled helper,
+# attached browser, or custom BROWSER command). The worker exits 2 without
+# sending a signal, without launching fallback, and relies on the already-printed
+# URL. A later exit is not revisited.
+BROWSER_ATTEMPT_DEADLINE_S = 3.5
+BROWSER_WORKER_INCONCLUSIVE = 2
+_BROWSER_WORKER_CODE = r"""
+import base64
+import json
+import os
+import subprocess
+import sys
+import time
+
+DEADLINE_S = __DEADLINE_S__
+INCONCLUSIVE_EXIT = __INCONCLUSIVE_EXIT__
+
+
+def _run_attempt(command):
+    deadline = time.monotonic() + DEADLINE_S
+    popen_kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+    try:
+        process = subprocess.Popen(command, **popen_kwargs)
+    except OSError:
+        return "failed"
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return "inconclusive"
+    try:
+        returncode = process.wait(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        return "inconclusive"
+    if time.monotonic() >= deadline:
+        return "inconclusive"
+    return "accepted" if returncode == 0 else "failed"
+
+
+commands = json.loads(base64.urlsafe_b64decode(sys.argv[1]))
+for command in commands:
+    outcome = _run_attempt(command)
+    if outcome == "accepted":
+        raise SystemExit(0)
+    if outcome == "inconclusive":
+        raise SystemExit(INCONCLUSIVE_EXIT)
+if len(sys.argv) > 2 and sys.argv[2] == "startfile":
+    try:
+        os.startfile(sys.argv[3])
+    except (AttributeError, OSError):
+        raise SystemExit(1)
+    raise SystemExit(0)
+raise SystemExit(1)
+""".strip().replace(
+    "__DEADLINE_S__",
+    repr(BROWSER_ATTEMPT_DEADLINE_S),
+).replace(
+    "__INCONCLUSIVE_EXIT__",
+    repr(BROWSER_WORKER_INCONCLUSIVE),
+)
+
+
+def _browser_worker_argv(
+    commands: list[list[str]],
+    *,
+    startfile_url: str | None = None,
+) -> list[str]:
+    payload = base64.urlsafe_b64encode(
+        json.dumps(commands, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    argv = [sys.executable, "-c", _BROWSER_WORKER_CODE, payload]
+    if startfile_url:
+        argv.extend(["startfile", startfile_url])
+    return argv
+
+
+def _spawn_browser_worker(
+    commands: list[list[str]],
+    *,
+    startfile_url: str | None = None,
+) -> bool:
+    argv = _browser_worker_argv(commands, startfile_url=startfile_url)
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0)
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(argv, **kwargs)
+    except OSError:
+        return False
+    return True
+
+
+def _open_browser(url: str) -> bool:
+    if sys.platform == "win32":
+        if _is_remote_session():
+            return False
+        overrides = _browser_override_commands(url)
+        if overrides:
+            return _spawn_browser_worker(overrides, startfile_url=url)
+        try:
+            os.startfile(url)  # type: ignore[attr-defined]
+        except (AttributeError, OSError):
+            return False
+        return True
+    commands = _browser_commands(url)
+    preferred = _browser_command(url)
+    if preferred and (not commands or preferred != commands[0]):
+        commands = [preferred, *[
+            command for command in commands if command != preferred
+        ]]
+    if not commands:
+        return False
+    return _spawn_browser_worker(commands)
+
+
 def _start_ui(*, port: int, host: str, open_browser: bool) -> dict[str, Any]:
     if not 1 <= port <= 65535:
         raise CLIError("port must be between 1 and 65535")
     pid = _read_pid()
-    if _pid_alive(pid):
+    # A crash can leave a PID file behind whose number another process now holds.
+    if _pid_alive(pid) and not _pid_reused(pid):
         metadata = _metadata()
         if not _pid_is_kiyora_ui(pid):
             raise CLIError(f"PID file points to a process that is not Kiyora: {pid}")
@@ -303,7 +665,7 @@ def _start_ui(*, port: int, host: str, open_browser: bool) -> dict[str, Any]:
         raise
     url = _base_url(port, host)
     if open_browser:
-        webbrowser.open(url)
+        _open_browser(url)
     return {"started": True, "already_running": False, "pid": process.pid, "url": url}
 
 
@@ -355,7 +717,7 @@ def _stop_ui(
         or (expected_port is not None and metadata.get("port") != expected_port)
     ):
         raise CLIError("managed Kiyora instance changed before the stop request")
-    if not _pid_alive(pid):
+    if not _pid_alive(pid) or _pid_reused(pid):
         PID_FILE.unlink(missing_ok=True)
         PORT_FILE.unlink(missing_ok=True)
         META_FILE.unlink(missing_ok=True)
@@ -619,6 +981,35 @@ async def _wait_for_model_operations(coordinator, operations: list[dict]) -> lis
     )
 
 
+def _print_setup_blockers(
+    reasons: list[dict[str, Any]],
+    *,
+    stream,
+    header: str = "Blocking issues:",
+) -> None:
+    if not reasons:
+        return
+    print(f"  {header}", file=stream)
+    for reason in reasons:
+        code = reason.get("code") or "blocked"
+        message = reason.get("message") or "Requirement not met."
+        print(f"  - {code}: {message}", file=stream)
+        details = []
+        if reason.get("detected") is not None:
+            details.append(
+                f"detected {setup_guidance.format_value(reason['detected'])}"
+            )
+        if reason.get("required") is not None:
+            details.append(
+                f"required {setup_guidance.format_value(reason['required'])}"
+            )
+        if details:
+            print("    " + "; ".join(details), file=stream)
+        remediation = reason.get("remediation")
+        if remediation:
+            print(f"    fix: {remediation}", file=stream)
+
+
 def _print_setup_plan(
     plan: dict[str, Any],
     *,
@@ -656,6 +1047,12 @@ def _print_setup_plan(
             f"disk: {llm.get('disk_bytes') or 0} bytes",
             file=target,
         )
+        _print_setup_blockers(
+            setup_guidance.blocking_reasons(llm.get("reasons") or [])
+            if llm.get("blocked")
+            else [],
+            stream=target,
+        )
     print(
         "ComfyUI: "
         + (
@@ -675,6 +1072,15 @@ def _print_setup_plan(
         ),
         file=target,
     )
+    _print_setup_blockers(
+        setup_guidance.runtime_blockers(plan),
+        stream=target,
+    )
+    _print_setup_blockers(
+        setup_guidance.variant_blockers(plan),
+        stream=target,
+        header="Selected model blocking issues:",
+    )
     selected = set(
         plan.get("requested_variant_ids") or plan["recommended"]
     )
@@ -688,20 +1094,80 @@ def _print_setup_plan(
     print("Selected: " + ", ".join(selected), file=target)
     if plan.get("override_exceeds_specs"):
         print("Over-spec override: enabled", file=target)
+    elif any(
+        item.get("requires_override")
+        for item in plan["variants"]
+        if item["variant_id"] in selected
+    ):
+        print(
+            "Installing this selection requires --override-exceeds-specs.",
+            file=target,
+        )
+    if plan.get("blocked") and not setup_guidance.plan_blockers(plan):
+        print(
+            "Blocked: no compatible starter model was selected. Pick an "
+            "explicit variant or review the variant fit reasons.",
+            file=target,
+        )
 
 
 def _cmd_setup(args: argparse.Namespace) -> int:
     coordinator = _model_coordinator()
 
-    async def run() -> dict[str, Any]:
-        plan = await coordinator.preview(
-            variant_ids=args.variant or None,
-            override_exceeds_specs=args.override_exceeds_specs,
+    def blocked_error(plan: dict[str, Any]) -> CLIError:
+        blockers = setup_guidance.plan_blockers(plan)
+        if blockers:
+            first = (
+                blockers[0].get("message")
+                or blockers[0].get("code")
+                or "runtime or disk requirements"
+            )
+            extra = (
+                f" (+{len(blockers) - 1} more; see above)"
+                if len(blockers) > 1
+                else ""
+            )
+            return CLIError(f"Setup is blocked: {first}{extra}")
+        return CLIError(
+            "Setup is blocked: no compatible starter model was selected; "
+            "see above or run `kiyora setup --plan`."
         )
+
+    async def run() -> dict[str, Any]:
+        try:
+            plan = await coordinator.preview(
+                variant_ids=args.variant or None,
+                override_exceeds_specs=args.override_exceeds_specs,
+            )
+        except SetupModelError as exc:
+            blocked_codes = {"RENDERER_BLOCKED", "MODEL_BLOCKED"}
+            if args.plan and exc.code == "FIT_OVERRIDE_REQUIRED":
+                # Validate the rest of the selection; this preview is not shown.
+                try:
+                    await coordinator.preview(
+                        variant_ids=args.variant or None,
+                        override_exceeds_specs=True,
+                    )
+                except SetupModelError as checked:
+                    if checked.code not in blocked_codes:
+                        raise
+            elif exc.code not in blocked_codes:
+                raise
+            plan = await coordinator.plan()
+            plan["requested_variant_ids"] = list(
+                args.variant
+                or plan.get("recommended")
+                or []
+            )
+            if args.plan:
+                return {"plan": plan}
+            _print_setup_plan(plan, stream=sys.stderr)
+            raise blocked_error(plan) from exc
         if args.plan:
             return {"plan": plan}
         if plan["blocked"]:
-            raise CLIError("Setup is blocked by runtime or disk requirements")
+            _print_setup_plan(plan, stream=sys.stderr)
+            raise blocked_error(plan)
         if not args.yes and not sys.stdin.isatty():
             raise CLIError(
                 "Setup requires one confirmation; rerun interactively or pass --yes"

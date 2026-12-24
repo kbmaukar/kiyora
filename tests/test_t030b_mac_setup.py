@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from app import config, model_downloads, stack
+from app import cli, config, model_downloads, stack
 from app.comfy_runtime import (
     MACOS_MPS_RUNTIME_SPEC,
     RuntimeDetection,
@@ -1023,6 +1023,9 @@ async def test_external_renderer_is_blocked_even_with_override(tmp_path):
     assert plan["blocked"] is True
     assert plan["runtime"]["state"] == "blocked"
     assert plan["runtime"]["actions"] == []
+    reason = plan["runtime"]["reasons"][0]
+    assert reason["code"] == "mps_external_runtime_unverified"
+    assert "Stop the unverified renderer" in reason["remediation"]
     assert mac["selectable"] is False
     assert mac["fit"]["selected_variant_id"] is None
     assert updates == [(MAC_PROFILE, False)]
@@ -1194,6 +1197,14 @@ async def test_driver_uses_full_readiness_once_across_multiple_batches(
         return runtime.running
 
     coordinator.managed_process = owned
+    advance = coordinator.downloads.advance
+    batches: list[int] = []
+
+    def counted(*args, **kwargs):
+        batches.append(1)
+        return advance(*args, **kwargs)
+
+    monkeypatch.setattr(coordinator.downloads, "advance", counted)
 
     completed = await coordinator._drive(operation_id)
 
@@ -1201,7 +1212,8 @@ async def test_driver_uses_full_readiness_once_across_multiple_batches(
     assert runtime.plan_calls == 1
     assert runtime.status_calls == 1
     assert runtime.detect_calls == 2
-    assert transfer.opens == 2
+    assert len(batches) > 1
+    assert transfer.opens == 1
     assert ownership_threads
     assert all(thread_id != loop_thread for thread_id in ownership_threads)
 
@@ -1789,6 +1801,32 @@ def test_stack_selects_only_native_arm64_macos_runtime(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+async def test_confirm_llm_setup_starts_local_qwen_without_renderer(tmp_path):
+    llm = FakeLlmRuntime(
+        action="provision_managed",
+        installed=False,
+        running=False,
+    )
+    coordinator, _runtime, _transfer, _updates = _coordinator(
+        tmp_path,
+        action=None,
+        installed=False,
+        running=True,
+        external=True,
+        llm_runtime=llm,
+    )
+
+    result = await coordinator.confirm_llm_setup()
+
+    assert result["operation"]["kind"] == "llm_setup"
+    operation_id = result["operation"]["operation_id"]
+    completed = await coordinator.wait_llm_operation(operation_id)
+    assert completed["state"] == "ready"
+    assert llm.installed is True
+    assert llm.running is True
+
+
 def test_cli_setup_plan_names_exact_managed_action():
     from app.cli import _print_setup_plan
 
@@ -1824,6 +1862,33 @@ def test_cli_setup_plan_names_exact_managed_action():
     assert "Local Qwen: managed provision + start" in text
     assert "Local Qwen transfer: 123 bytes; disk: 456 bytes" in text
     assert f"Selected: {MAC_VARIANT}" in text
+
+
+def test_cli_setup_preserves_selected_renderer_blocker_guidance(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    coordinator, _runtime, _transfer, _updates = _coordinator(
+        tmp_path,
+        action=None,
+        installed=False,
+        running=True,
+        external=True,
+    )
+    monkeypatch.setattr(cli, "_model_coordinator", lambda: coordinator)
+
+    assert cli.main(["setup", "--variant", MAC_VARIANT, "--plan"]) == 0
+    planned = capsys.readouterr()
+    assert "mps_external_runtime_unverified" in planned.out
+    assert "Stop the unverified renderer" in planned.out
+    assert f"Selected: {MAC_VARIANT}" in planned.out
+
+    assert cli.main(["setup", "--variant", MAC_VARIANT, "--yes"]) == 1
+    blocked = capsys.readouterr()
+    assert "mps_external_runtime_unverified" in blocked.err
+    assert "Stop the unverified renderer" in blocked.err
+    assert "Setup is blocked:" in blocked.err
 
 
 @pytest.mark.asyncio
@@ -1971,7 +2036,7 @@ def test_cli_reports_reuse_transfer_and_partial_setup(
 
 
 def test_runbook_pins_exact_wheel_renderer_only_acceptance():
-    document = (ROOT / "docs" / "v1-qualification.md").read_text(
+    document = (ROOT / "docs" / "project" / "v1-qualification.md").read_text(
         encoding="utf-8"
     )
 

@@ -80,7 +80,11 @@ class Element {
   removeAttribute(name) {
     delete this[name];
   }
-  remove() {}
+  remove() {
+    if (!this.parent) return;
+    this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
+  }
   focus() {
     document.activeElement = this;
   }
@@ -140,7 +144,13 @@ const document = {
   activeElement: null,
   addEventListener() {},
   querySelector: bySelector,
-  querySelectorAll() {
+  querySelectorAll(selector) {
+    if (selector === "[data-resource-grid]") {
+      return [
+        bySelector("#metrics-resources"),
+        bySelector("#metrics-panel-resources"),
+      ];
+    }
     return [];
   },
   getElementById(id) {
@@ -376,6 +386,9 @@ const fetch = async (url, options = {}) => {
       );
     });
   }
+  if (url.includes("/neighbors")) {
+    return jsonResponse({ newer: null, older: null, position: 0, total: 0 });
+  }
   if (url === "/api/jobs/deep-recovery") {
     return jsonResponse({
       id: "deep-recovery",
@@ -427,6 +440,7 @@ vm.runInContext(
     + fs.readFileSync(studioPath, "utf8")
     + `
 const t018RealRenderJob = renderJob;
+const t018RealUpdateResultNav = updateResultNav;
 renderJobDetails = () => {};
 ensureRevise = () => {};
 updateReviseButton = () => {};
@@ -442,6 +456,7 @@ renderJob = (job) => { globalThis.__watchedJob = job; state.currentJob = job; };
 globalThis.t018UiHarness = {
   state,
   realRenderJob: t018RealRenderJob,
+  realUpdateResultNav: t018RealUpdateResultNav,
   renderResources,
   watchJob,
   openHistoryJob,
@@ -503,6 +518,7 @@ const jobBase = () => ({
 
 async function main() {
   bySelector("#metrics-resources");
+  bySelector("#metrics-panel-resources");
   bySelector("#progress-resources");
   harness.renderResources({
     gpu: null,
@@ -510,9 +526,14 @@ async function main() {
     sampled_at: Date.now() / 1000,
   });
   assert.match(tooltips(bySelector("#metrics-resources")), /Unavailable/);
+  assert.match(tooltips(bySelector("#metrics-panel-resources")), /Unavailable/);
   assert.match(tooltips(bySelector("#progress-resources")), /VRAM unavailable/);
   assert.doesNotMatch(text(bySelector("#metrics-resources")), /Unavailable/);
   assert.doesNotMatch(text(bySelector("#metrics-resources")), /0\.0 GB/);
+  assert.equal(
+    text(bySelector("#metrics-panel-resources")),
+    text(bySelector("#metrics-resources")),
+  );
 
   harness.renderResources({
     gpu: {
@@ -525,13 +546,14 @@ async function main() {
     sampled_at: null,
   });
   assert.match(text(bySelector("#metrics-resources")), /available/);
+  assert.match(text(bySelector("#metrics-panel-resources")), /available/);
   assert.doesNotMatch(text(bySelector("#metrics-resources")), /null%/);
   assert.doesNotMatch(text(bySelector("#progress-resources")), /stale \d+s/);
   assert.match(text(bySelector("#progress-resources")), /VRAM 0\.0 GB/);
   assert.equal(
     bySelector("#metrics-resources").children[0].children[1]
       .children[0].style.width,
-    undefined,
+    "",
   );
 
   harness.renderResources({
@@ -545,8 +567,72 @@ async function main() {
     sampled_at: Date.now() / 1000 - 30,
   });
   assert.match(tooltips(bySelector("#metrics-resources")), /stale · sampled 30s ago/);
+  assert.match(tooltips(bySelector("#metrics-panel-resources")), /stale · sampled 30s ago/);
   assert.match(tooltips(bySelector("#progress-resources")), /stale · sampled 30s ago/);
   assert.doesNotMatch(text(bySelector("#metrics-resources")), /stale/i);
+
+  const meters = () => bySelector("#metrics-resources").children;
+  const tips = (selector) => tooltips(bySelector(selector)).split(" | ").filter(Boolean);
+  harness.renderResources({
+    gpu: {
+      name: "Fixture GPU",
+      util_pct: 40,
+      vram_used_mb: 8110,
+      vram_total_mb: 8192,
+      temp_c: 60,
+    },
+    ram: { used_mb: 4096, total_mb: 16384, used_pct: 25 },
+    sampled_at: Date.now() / 1000,
+  });
+  assert.deepEqual(
+    [...meters()].map((meter) => meter.className),
+    ["resource live", "resource live hot", "resource live"],
+  );
+  assert.match(text(meters()[1]), /VRAM .*7\.9 \/ 8\.0 GB/);
+  assert.deepEqual(
+    tips("#metrics-resources"),
+    ["VRAM: nearly full · 7.9 GB of 8.0 GB used"],
+  );
+  assert.equal(meters()[1]["aria-label"], "VRAM");
+  assert.match(meters()[0]["aria-label"], /^GPU: 40% utilization/);
+
+  const gpuSample = (util_pct, temp_c, vram_used_mb = 8110) => ({
+    gpu: { name: "Fixture GPU", util_pct, vram_used_mb, vram_total_mb: 8192, temp_c },
+    ram: { used_mb: 4096, total_mb: 16384, used_pct: 25 },
+    sampled_at: Date.now() / 1000,
+  });
+  const vramTip = meters()[1].querySelector(".hover-tip");
+  vramTip.focus();
+  harness.renderResources(gpuSample(40, 60, 8150));
+  assert.equal(meters()[1].querySelector(".hover-tip"), vramTip);
+  assert.equal(document.activeElement, vramTip);
+  assert.match(vramTip["aria-label"], /8\.0 GB of 8\.0 GB/);
+  const panelMeters = bySelector("#metrics-panel-resources").children;
+  const panelVramTip = panelMeters[1].querySelector(".hover-tip");
+  panelVramTip.focus();
+  harness.renderResources(gpuSample(40, 70, 8160));
+  assert.equal(
+    bySelector("#metrics-panel-resources").children[1].querySelector(".hover-tip"),
+    panelVramTip,
+  );
+  assert.equal(document.activeElement, panelVramTip);
+  assert.match(panelVramTip["aria-label"], /8\.0 GB of 8\.0 GB/);
+
+  harness.renderResources({
+    gpu: null,
+    gpu_status: "absent",
+    ram: { used_mb: 4096, total_mb: 16384, used_pct: 25 },
+    sampled_at: Date.now() / 1000,
+  });
+  assert.equal(meters().length, 2);
+  assert.match(text(meters()[0]), /not available/);
+  assert.deepEqual(tips("#metrics-resources"), []);
+  assert.deepEqual(tips("#progress-resources"), []);
+
+  bySelector("#result-count");
+  harness.state.historyTotal = 0;
+  harness.realUpdateResultNav();
+  assert.equal(bySelector("#result-count").textContent, "0 / 0");
 
   bySelector("#result-media");
   bySelector("#result-empty");

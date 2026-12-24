@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import mimetypes
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,6 +20,30 @@ class ComfyError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.detail = detail
+
+
+class ComfyFolderPathsUnsupported(ComfyError):
+    """The renderer does not expose its internal model folder paths."""
+
+
+class ComfyTargetedInterruptUnsupported(ComfyError):
+    """The renderer predates prompt-scoped `/interrupt` support."""
+
+
+#: ComfyUI added the optional `prompt_id` body to `/interrupt` in v0.3.57.
+#: Older servers ignore the body and would interrupt whatever is running, so
+#: stop falls back to not interrupting shared execution on those versions.
+COMFY_TARGETED_INTERRUPT_MIN_VERSION = (0, 3, 57)
+
+
+def _version_tuple(value: Any) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(value or "").strip().lstrip("vV").split("."):
+        match = re.match(r"\d+", piece)
+        if not match:
+            break
+        parts.append(int(match.group()))
+    return tuple(parts)
 
 
 @dataclass(frozen=True)
@@ -79,6 +104,34 @@ class ComfyClient:
             ) from exc
         if not isinstance(payload, dict):
             raise ComfyError("ComfyUI returned invalid node definitions")
+        return payload
+
+    async def folder_paths(self, *, timeout: float | None = None) -> dict[str, Any]:
+        """Return ComfyUI's internal model folder paths without touching the local FS."""
+        try:
+            response = await (
+                self._client.get("/internal/folder_paths")
+                if timeout is None
+                else self._client.get("/internal/folder_paths", timeout=timeout)
+            )
+        except httpx.HTTPError as exc:
+            raise ComfyError("ComfyUI folder paths are unavailable") from exc
+        if response.status_code in {404, 405, 501}:
+            raise ComfyFolderPathsUnsupported(
+                "ComfyUI does not expose internal folder paths",
+                status_code=response.status_code,
+            )
+        if not response.is_success:
+            raise ComfyError(
+                "ComfyUI folder paths are unavailable",
+                status_code=response.status_code,
+            )
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+            raise ComfyError("ComfyUI returned invalid folder paths") from exc
+        if not isinstance(payload, dict):
+            raise ComfyError("ComfyUI returned invalid folder paths")
         return payload
 
     async def upload_image(self, path: str | Path, name: str) -> str:
@@ -160,6 +213,39 @@ class ComfyClient:
     async def interrupt(self) -> None:
         await self._client.post("/interrupt")
 
+    async def supports_targeted_interrupt(self) -> bool:
+        """Whether ComfyUI is new enough to scope `/interrupt` to a prompt id."""
+        try:
+            stats = await self.system_stats(timeout=3.0)
+        except Exception:
+            return False
+        system = stats.get("system") if isinstance(stats, dict) else None
+        version = system.get("comfyui_version") if isinstance(system, dict) else None
+        parsed = _version_tuple(version)
+        if not parsed:
+            return False
+        padded = parsed + (0,) * max(0, 3 - len(parsed))
+        return padded >= COMFY_TARGETED_INTERRUPT_MIN_VERSION
+
+    async def interrupt_prompt(self, prompt_id: str) -> None:
+        """Ask ComfyUI to interrupt one specific running prompt."""
+        prompt_id = str(prompt_id or "").strip()
+        if not prompt_id:
+            raise ComfyError("A prompt id is required to interrupt a prompt")
+        if not await self.supports_targeted_interrupt():
+            raise ComfyTargetedInterruptUnsupported(
+                "ComfyUI 0.3.57 or newer is required for prompt-scoped interrupt"
+            )
+        response = await self._client.post(
+            "/interrupt", json={"prompt_id": prompt_id}
+        )
+        if not response.is_success:
+            raise ComfyError(
+                "ComfyUI did not accept the prompt interrupt",
+                status_code=response.status_code,
+                detail=response.text[:500],
+            )
+
     async def free_models(
         self,
         *,
@@ -210,7 +296,8 @@ class ComfyClient:
                     "was unavailable; release could not be verified."
                 ),
             )
-        after = before
+        after: int | None = None
+        after_at = 0.0
         while time.monotonic() < deadline:
             if cancelled and cancelled():
                 return ComfyFreeResult(
@@ -226,24 +313,18 @@ class ComfyClient:
                 )
             remaining = deadline - time.monotonic()
             await asyncio.sleep(min(poll_interval_s, max(0.0, remaining)))
-            after = await self._vram_free(
+            reading = await self._vram_free(
                 timeout_s=min(
                     request_timeout_s,
                     max(0.001, deadline - time.monotonic()),
                 )
             )
-            if after is None:
-                return ComfyFreeResult(
-                    outcome="unavailable",
-                    accepted=True,
-                    vram_free_before=before,
-                    vram_free_after=None,
-                    freed_bytes=None,
-                    warning=(
-                        "ComfyUI accepted the unload request, but VRAM release "
-                        "could not be verified."
-                    ),
-                )
+            if reading is None:
+                # ComfyUI may be busy unloading, and the last poll has almost
+                # no time left; neither discards an earlier reading.
+                continue
+            after = reading
+            after_at = time.monotonic()
             freed = max(0, after - before)
             if freed >= release_threshold_bytes:
                 return ComfyFreeResult(
@@ -253,13 +334,26 @@ class ComfyClient:
                     vram_free_after=after,
                     freed_bytes=freed,
                 )
-        freed = max(0, after - before) if after is not None else None
+        # "Unchanged" needs a reading from the last poll cycle, not an early one
+        # followed by failures.
+        if after is None or deadline - after_at > request_timeout_s + poll_interval_s:
+            return ComfyFreeResult(
+                outcome="unavailable",
+                accepted=True,
+                vram_free_before=before,
+                vram_free_after=None,
+                freed_bytes=None,
+                warning=(
+                    "ComfyUI accepted the unload request, but VRAM release "
+                    "could not be verified."
+                ),
+            )
         return ComfyFreeResult(
             outcome="unchanged",
             accepted=True,
             vram_free_before=before,
             vram_free_after=after,
-            freed_bytes=freed,
+            freed_bytes=max(0, after - before),
             warning=(
                 "ComfyUI accepted the unload request, but no measurable VRAM "
                 "release was observed; the runtime may already be cold or idle."

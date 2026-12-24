@@ -6,8 +6,8 @@ in `.opencode/agents/kira-guide.md` and `kira-admin.md`.
 
 Curated orientation for Kira. Read this first, then only the files a question
 actually needs. `AGENTS.md` is the short project guide; the detail is in
-[operations.md](operations.md), [reference.md](reference.md), [studio.md](studio.md)
-and [kira.md](kira.md).
+[operations.md](guides/operations.md), [reference.md](reference/reference.md), [studio.md](guides/studio.md)
+and [kira.md](guides/kira.md).
 
 ## Read-first order
 
@@ -25,19 +25,22 @@ and [kira.md](kira.md).
 | `app/comfy.py` | minimal ComfyUI HTTP/WebSocket client, including remote input uploads |
 | `app/backends.py` | backend registry: `backends.json`, Local/Paid routing, probes |
 | `app/workflows.py` | profile registry; `manifest.json` + `workflow.json` templating |
+| `app/model_inventory.py` | read-only model folder inventory, near-miss matching, warnings, bounded chat snapshot, paged complete scans |
+| `app/model_sources.py` | read-only extra model source registry, auto-detect candidates, renderer evidence and exact requirement resolution |
 | `app/presets.py` | quality / aspect / creativity → concrete params |
 | `app/loras.py`, `app/lora_cli.py` | LoRA catalogue, selection, graph insertion, `kiyora lora` |
 | `app/media.py` | uploads, thumbnails, path safety |
 | `app/db.py` | SQLite schema and queries (`data/kiyora.db`) |
 | `app/stack.py` | start/stop/status for ComfyUI + prompt LLM |
-| `app/sysmon.py` | nvidia-smi + `/proc/meminfo` snapshot |
+| `app/sysmon.py` | nvidia-smi + `/proc/meminfo` (macOS: `vm_stat`) snapshot |
+| `app/setup_repair.py` | Read-only setup/repair detection and confirmed repair actions using existing setup flows |
 | `app/assistant_providers.py` | Inactive provider/capability contract, Qwen Local, OpenAI-compatible and OpenCode adapters |
-| `app/chat.py` | Kira identity, current OpenCode subprocess, streaming, modes, prompt rewrite |
+| `app/chat.py` | Kira identity, OpenCode model discovery/cache, streaming, modes, prompt rewrite |
 | `app/sandbox.py` | bubblewrap mount policy: staged Guide runtime, read-only Admin, workspace clones |
 | `app/actions.py` | per-turn tokens for Kira's typed stack tools |
 | `app/kira_cli.py` | `kiyora kira list` / `kiyora kira land` workspace landing |
-| `app/agent_tools.py` | Agent tool definitions (generation, Studio), shared by `kiyora mcp` and Kira |
-| `app/mcp_server.py` | `kiyora mcp`: MCP server for external agents, see `docs/mcp.md` |
+| `app/agent_tools.py` | Agent tool definitions (generation, Studio, model onboarding), shared by `kiyora mcp` and Kira |
+| `app/mcp_server.py` | `kiyora mcp`: MCP server for external agents, see `docs/guides/mcp.md` |
 | `app/paid.py` | paid GPU budget ledger and NSFW gate |
 | `app/studio.py` | Studio projects, items, cast, templates, anchor resolution |
 | `app/studio_transfer.py` | Cross-project cast/pin/look import and zip bundles |
@@ -66,12 +69,26 @@ and [kira.md](kira.md).
   and `POST /api/outputs/{job_id}/open` (reveal on the Kiyora machine).
 - Profiles/workflows: `GET /api/profiles`, `POST /api/profiles/reload`,
   `POST /api/profiles/{id}/resolve`.
-- Jobs: `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/{id}/events` (SSE),
+- Setup/models: `GET /api/setup`, `POST /api/setup/preview`, `POST /api/setup`,
+  `GET /api/setup/repair` (read-only detection), `POST /api/setup/repair`
+  (requires `confirmed: true` and the current `plan_token`), `GET /api/models`,
+  `GET /api/models/inventory` (read-only model folder inventory; `?full=1&cursor=`
+  pages the complete listing), `/api/models/sources`,
+  `/api/models/sources/preview`, `/api/models/detect`,
+  `/api/models/sources/{id}/rescan`, `/api/models/scans/{id}` and
+  `/api/models/scans/{id}/cancel` (read-only extra-source management and scans),
+  `POST /api/models/open` (reveal the configured models root or a known model
+  folder), `POST /api/models/operations`, and the setup/model operation status
+  and control routes under `/api/setup/llm/operations` and
+  `/api/models/operations`.
+- Jobs: `POST /api/jobs`, `GET /api/jobs`, `GET /api/jobs/{id}/neighbors`
+  (full-history adjacent results for the Result view),
+  `GET /api/jobs/{id}/events` (SSE),
   `POST /api/jobs/{id}/{cancel|retry|revise|upscale}`, `DELETE /api/jobs/{id}`.
 - Studio: `GET /api/studio/templates`, `GET|POST /api/studio/projects`,
   `GET|PATCH|DELETE /api/studio/projects/{id}`,
-  `POST /api/studio/projects/{id}/{draft|lock|unlock|items|batch|stitch|export}`,
-  `POST /api/studio/projects/{id}/items/{item_id}/{generate|accept|retry|revise}`,
+  `POST /api/studio/projects/{id}/{draft|lock|unlock|items|batch|batch-pause|stitch|export}`,
+  `POST /api/studio/projects/{id}/items/{item_id}/{generate|accept|retry|revise|recipe}`,
   `POST /api/studio/projects/{id}/assets`,
   `POST|DELETE /api/studio/projects/{id}/assets/{asset_id}`,
   `POST /api/studio/projects/{id}/pins` and
@@ -94,54 +111,113 @@ and [kira.md](kira.md).
 
 ## UI map (`templates/index.html`, `static/app.js`)
 
-- Header: `#mode-switch` with `#mode-local` / `#mode-paid`, the
-  `#btn-mode-setup` CTA, `#view-switch` with `#view-create-btn` /
-  `#view-studio-btn`, `#btn-chat` and `#btn-docs` as icon buttons, the settings
-  gear (`#btn-settings`), the read-only `#kiyora-status` pill (`#kiyora-dot`,
-  `#kiyora-label`; Ready/Generating/Starting/Partial/Offline/Error; it names the
-  other scope when only that scope is busy), `#brand-home`.
-  The active scope lives in `state.mode` and `?mode=local|paid`; Paid tints the
-  mark, the mode chip and Generate gold. The view toggle follows `?view=` and
-  replaces the old Studio button and back link.
-- Create panel: `#profile`, `#prompt`, `#negative`, `#lora-mode`,
-  `#btn-enhance`, `#btn-generate`, preset chips, `#param-<field>` advanced
-  inputs, and the collapsible `#recipes-tray` with `#recipe-list`,
-  `#btn-save-recipe`, `#btn-import-recipe` and `#btn-refresh-recipes`.
-  Paid profiles put model filenames behind `#weights-mode` (Default / Custom);
-  the inputs live in `#weights-inputs` and Default sends no overrides.
-- Result panel: `#result-media`, `#result-error`, `#result-actions`,
-  `#btn-result-prev`/`#btn-result-next` (left/right arrows) and the icon group
+- Header: `#brand-home`, the `#btn-cmdk` command bar (opens `#cmdk`, with
+  `#cmdk-input` and `#cmdk-list`; ⌘K / Ctrl+K), `#view-switch` with
+  `#view-create-btn` / `#view-studio-btn` (follows `?view=`), the read-only
+  `#kiyora-status` pill (`#kiyora-dot`, `#kiyora-label`; Ready / Generating /
+  Starting / Partial / Offline / Error), and the icon buttons `#btn-chat` (Kira),
+  `#btn-theme`, `#btn-docs` and `#btn-settings`, plus `#btn-setup-repair` (hidden
+  until `/api/setup/repair` detects incomplete setup or fixable issues; opens
+  `#setup-repair-modal` with `#setup-repair-issues`, `#setup-repair-actions`,
+  `#setup-repair-result`, `#setup-repair-error`, `#btn-cancel-setup-repair`,
+  `#btn-refresh-setup-repair` and `#btn-run-setup-repair`; service readiness
+  polls `/api/stack` and the result box shows each started service as
+  starting/ready, closing once the refreshed plan is complete. Failed plan
+  refreshes hide stale actions and offer Retry refresh. There is no Local / Paid scope
+  switch: a Paid profile shows a gold coin chip and Generate carries its
+  estimate; `state.mode` and `?mode=` follow the selected profile. At 700 px and
+  below the nav moves to the bottom bar `#phone-tabs` (Create, Studio, History,
+  Kira).
+- Create is three panes in `#view-create`. The **Composer** (left) holds
+  `#profile`, the recipe line (`#recipe-line`, `#recipe-active`,
+  `#btn-recipes-tab`), `#prompt` with `#btn-enhance`, the reference dropzone,
+  preset chips, the collapsible Advanced group (`#negative`, `#lora-mode`,
+  `#param-<field>` inputs and notifiers) and `#btn-generate`. Paid profiles put
+  model filenames behind `#weights-mode` (Default / Custom, built in
+  `static/app.js`); `#weights-inputs` holds the inputs and Default sends no
+  overrides. When the selected profile's models are missing, `#profile-warnings`
+  renders a structured **Missing models** warning with exact filenames and
+  **Copy required filenames**, **Open models folder**, **Reload profiles** and
+  **Ask Kira** actions.
+- Result (centre, `#monitor`): the state chip `#monitor-job-status`,
+  `#monitor-profile`, `#result-recipe-badge`, `#result-empty`, `#result-media`,
+  `#result-error`, `#result-count` (n / N), `#result-actions`,  `#btn-result-prev`/`#btn-result-next` (left/right arrows: left toward latest, right toward past across all results independently of History pagination; Left/Right keys work on the focused Result view) and the icon group
   `#result-icon-group` with `#btn-download`, `#btn-open-folder`, `#btn-delete`
-  and `#btn-retry`, plus `#btn-use-input`, `#btn-upscale-2`,
+  and `#btn-retry`, the `#result-zoom` controls (`#btn-result-zoom-out`,
+  `#btn-result-zoom-reset`, `#btn-result-zoom-in`) and drag-to-pan on `#monitor`,
+  plus `#btn-use-input`, `#btn-upscale-2`,
   `#btn-compare-parent`, `#btn-compare-reference`, `#btn-cancel`,
-  `#btn-describe-prompt`, `#btn-stop-decode` (centered under the output).
+  `#btn-describe-prompt`, `#btn-save-result-recipe`, `#btn-stop-decode`
+  (under the output). The status bar `#create-status-bar` spans the full width of
+  Create below all three panes and holds
+  `#metrics-resources` (GPU / VRAM / RAM meters), `#statusbar-stats` and
+  `#btn-free-memory`.
   **Details** has `#btn-reuse`, the prompt box + `#btn-copy-prompt`, and
   `#result-negative-text` + `#btn-copy-negative`. **Revise** is the folded
   `#revise-block` with `#revise-profile`, `#revise-input`, `#revise-refs`,
   `#btn-add-revise-ref`, `#revise-compare` and `#btn-revise-submit`.
 - Compare modal/tray: `#compare-modal`, overlay/side-by-side/difference modes,
-  slots A and B, metadata diff; compare items can be results or references.
-- History: `#history-list` (12 per page), `#history-pager`, `#btn-history-prev`,
-  `#btn-history-next`, `#history-page`, `#btn-refresh`, `#btn-see-all`
-  (opens `/outputs`). `#btn-history-select` starts select mode
-  (`#history-select-bar`: `#btn-history-download`, `#btn-history-compare`,
-  `#btn-history-delete`, `#btn-history-select-done`).
-- Metrics pane (above Result): `#metrics-panel`, `#job-status` (clickable
-  last-run chip: status + age/progress; failed opens the error log),
-  `#metrics-cards` (today + success rate, avg, queue, then P95 in Local or the
-  settled spend in Paid),
-  `#metrics-resources`, `#btn-free-memory`;
-  `#btn-metrics-open` links to `/metrics`.
-- Settings modal: `#settings-modal`, sections **Services**, **Generation**,
-  **Notifications**, **Paid** (global, visible in both scopes), **Policy**
-  (adult/NSFW flag). **Paid** holds
-  `#paid-backend-list` (per-backend dot, URL, NSFW/token flags and a **Test**
-  button), `#paid-confirm`, and `#paid-ledger` (last five rows). Paths and
-  intake moved to Docs. **Settings → Services** holds the inline
-  `#stack-toggle`, `#comfy-svc` and `#llm-svc` pills plus `#btn-restart-kiyora`
-  and red `#btn-stop-kiyora` on the service-status row (`#kiyora-stopped` is the
-  full-page stopped notice); `#btn-free-memory` moved to the Metrics pane;
-  `#enhance-engine`, `#default-enhance` and `#studio-notes` are in **Generation**.
+  zoom icons/percentage (`#btn-compare-zoom-out`, `#btn-compare-zoom-in`,
+  `#btn-compare-zoom-reset`) and drag-to-pan on the zoomed stage, slots A and B,
+  metadata diff; compare items can be results or references.
+- Right pane, tabs `#create-tab-history`, `#create-tab-metrics` and
+  `#create-tab-recipes` with panels `#create-panel-history`,
+  `#create-panel-metrics` and `#create-panel-recipes`.
+  - History: **Up** / **Down** arrows browse results while focus is in
+    `#create-panel-history`; `#history-list`, `#history-pager`, `#history-page`,
+    `#history-page-size` (5, 10, 15 or 20 per page), `#btn-history-first`,
+    `#btn-history-prev`, `#btn-history-next`, `#btn-refresh`,
+    `#btn-see-all` (in `#history-bar`, opens `/outputs`).
+    `#btn-history-select` starts select mode (`#history-select-bar`,
+    `#history-select-all`: `#btn-history-download`, `#btn-history-compare`,
+    `#btn-history-delete`, `#btn-history-select-done`). Row action icons
+    download, compare and delete/stop each job.
+  - Metrics: `#job-status` (clickable last-run chip: status + age / progress;
+    failed opens the error log), `#metrics-cards` (today + success rate, avg,
+    queue, then P95 in Local or the settled spend in Paid) and
+    `#metrics-panel-resources` (live GPU / VRAM / RAM meters, rendered alongside
+    `#metrics-resources` from `[data-resource-grid]`); `#btn-metrics-open`
+    links to `/metrics`.
+  - Recipes: `#recipe-list`, `#btn-save-recipe`, `#btn-import-recipe` and
+    `#btn-refresh-recipes`.
+- Settings modal `#settings-modal`, tabs `services`, `models`, `assistant` and
+  `paid` (`data-settings-tab`; `#btn-save-settings` saves).
+  - **Services** holds the inline `#stack-toggle`, `#comfy-svc` and `#llm-svc`
+    pills, `#btn-restart-kiyora` and red `#btn-stop-kiyora` on the
+    service-status row (`#kiyora-stopped` is the full-page stopped notice), then
+    the **Generation** (`#default-enhance`, `#studio-notes`), **Notifications**,
+    **Workflows** (`#btn-import-workflow`) and **Policy** (rated-overlay
+    consent) sections.
+  - **Models**: the **Custom models** read-only onboarding card
+    (`#custom-models-card`, root `#custom-models-root`, folders
+    `#custom-models-folders`, warnings `#custom-models-warnings`, missing
+    profiles `#custom-models-missing`, inventory `#custom-models-inventory`,
+    near misses `#custom-models-near-misses`, operations
+    `#custom-models-operations`, extra source section `#custom-models-sources`
+    (`#models-source-list`, `#btn-models-detect`, `#btn-models-source-manual`,
+    `#models-detect-candidates`, `#models-source-manual-form`,
+    `#models-source-path`, `#models-source-category`,
+    `#models-source-preview`, `#models-source-error`,
+    `#btn-models-source-preview`, `#btn-models-source-save`,
+    `#models-source-scan-status`, `#btn-models-scan-cancel`) and full inventory
+    progress/pager (`#models-inventory-progress`, `#models-inventory-pager`)
+    with **Copy path**
+    (`#btn-custom-models-copy`), **Open folder**
+    (`#btn-custom-models-open`), **Reload profiles**
+    (`#btn-custom-models-reload`), **Read model guide**
+    (`#btn-custom-models-guide`), **Review workflow import**
+    (`#btn-custom-models-import`) and **Refresh inventory**
+    (`#btn-custom-models-refresh`); then the Model Manager with fit labels,
+    downloads, verify and repair (`#btn-refresh-models`).
+  - **Assistant**: `#assistant-provider`, `#assistant-model` (with
+    `#assistant-model-options` datalist), `#assistant-endpoint`,
+    `#assistant-api-key-env`, `#btn-test-assistant`, `#assistant-status`,
+    `#assistant-capabilities`, `#assistant-model-source` (OpenCode catalog vs
+    built-in fallback) and `#enhance-engine` (stored metadata only; the provider
+    decides Enhance).
+  - **Paid** (global) holds `#paid-backend-list` (per-backend dot, URL, flags and
+    a **Test** button), `#paid-confirm` and `#paid-ledger` (last five rows).
+  Paths and inbound intake live in the Docs modal.
 - Docs modal: `#docs-modal`, tabs `guide` (README) and `paths`; `#btn-docs` in the
   header; `#btn-see-all` in History opens the `/outputs` gallery.
 - Studio view: `#view-studio` (the Create view is `#view-create`), with
@@ -163,8 +239,11 @@ and [kira.md](kira.md).
   `#studio-cast-new`, plus the item's `#studio-item-cast-slot`), `#studio-batch`
   (`#studio-batch-prompts`, `#btn-studio-batch-add`,
   `#btn-studio-batch-generate`), `#studio-item-params` (profile fields and preset
-  axes), `#studio-item-refs` (reference checkboxes), `#studio-item-cast` (cast
-  checkboxes), `#studio-strip`, `#studio-export` (`#studio-stitch`,
+  axes), `#studio-item-recipe` (`#studio-item-recipe-select`,
+  `#btn-studio-apply-recipe`), `#studio-item-refs` (reference checkboxes),
+  `#studio-item-cast` (cast checkboxes), `#studio-edit-batch`
+  (`#studio-edit-profile` stored on new items), `#btn-studio-batch-pause`
+  (Pause/Resume pending Batch Edit takes), `#studio-strip`, `#studio-export` (`#studio-stitch`,
   `#studio-stitch-link`, `#studio-stitch-note`, `#studio-export-sheet`,
   `#studio-export-zip`, `#studio-export-mp4`, `#studio-export-link`) and
   `#studio-unlock`. The legacy-session tray and its import controls are gone.
@@ -172,10 +251,12 @@ and [kira.md](kira.md).
   `#studio-cast-role`, `#studio-cast-prompt`, `#studio-cast-negative`,
   `#studio-cast-delete`) saves a take, the anchor or a prompt-only member and
   edits it later.
-- Recipe modals: `#recipe-form-modal` and `#recipe-import-modal`, opened from
-  the Create recipes tray.
+- Recipe modals: `#recipe-form-modal` (`#recipe-prompt`, `#recipe-suffix`),
+  `#recipe-import-modal` and `#recipe-view-modal`, opened from the Create
+  Recipes tab; recipe rows label by name without showing the saved prompt.
 - Kira drawer: `#chat-drawer`, `#chat-log`, `#chat-input`, `#chat-admin`,
-  `#chat-workspace`, `#chat-workspace-wrap`, `#chat-model`, `#chat-context`
+  `#chat-workspace`, `#chat-workspace-wrap`, `#chat-model` (populated from
+  OpenCode's live catalog, built-in fallback on failure), `#chat-context`
   (amber at 60%, red at 85%) inside `#chat-context-view`, whose hover/focus
   reveals `#btn-chat-compact`; `#chat-suggest` is rendered context-aware (max 3,
   horizontal scroll) by `renderChatSuggestions` from
@@ -187,7 +268,7 @@ and [kira.md](kira.md).
 
 Panels are toggled by adding/removing `hidden`; Create and Studio are full-page
 views (`#view-create`, `#view-studio`), and `#settings-modal`,
-`#docs-modal`, `#compare-modal`, `#recipe-form-modal`,
+`#docs-modal`, `#compare-modal`, `#setup-repair-modal`, `#recipe-form-modal`,
 `#recipe-import-modal` and `#studio-project-modal` are the `.modal` elements.
 
 ### Deep links
@@ -195,16 +276,18 @@ views (`#view-create`, `#view-studio`), and `#settings-modal`,
 All are plain URLs on the Kiyora root; they open the matching panel or result on
 load and the address bar stays in sync as panels open:
 
-- `/?mode=paid` — switch the studio to the Paid scope (Local is the default).
-- `/?mode=paid&job=<job_id>` — open a job and switch to its scope.
+- `/?mode=paid` — prefer Paid profiles when the page loads (Local is the default).
+- `/?mode=paid&job=<job_id>` — open a job; its mode follows the backend it ran on.
 
 - `/?panel=settings` — Settings; add `&tab=services|models|assistant|paid` (legacy `content`, `notifications`, `workflows` and `policy` map into Services)
   to scroll to that section.
 - `/?view=studio&project=<id>` — open a Studio project (omit `project` to open
   the most recent one). `&item=<id>` selects an item.
-- `/?panel=studio&tab=recipes` — opens the Create recipes tray (legacy link).
+- `/?panel=studio&tab=recipes` — opens the Create Recipes tab (legacy link).
 - `/?job=<job_id>` — load that job in the Result panel and watch it if running.
 - `/?chat=1` — open the Assistant drawer.
+- `/?chat=1&ask=<text>` — open the Assistant drawer with the text prefilled in
+  `#chat-input` without sending it.
 
 Prefer these over describing a click path in answers.
 
@@ -214,9 +297,10 @@ Prefer these over describing a click path in answers.
   `data/outputs/<project-slug>-<job-id>/` for Studio jobs.
 - `data/thumbnails/`; `data/logs/app.log`, `data/logs/events.jsonl`.
 - `data/chat/catalog.json` generated profile/LoRA/recipe catalogue plus Studio
-  templates and recent projects; `data/chat/ui-state.json` live snapshot
-  (browser open panel/tab, visible `elements`, and the open project under
-  `studio`); `data/chat/screens/` images.
+  templates, recent projects and a bounded `models` inventory block;
+  `data/chat/ui-state.json` live snapshot
+  (browser open panel/tab, visible `elements`, the open project under
+  `studio`, and a smaller `models` inventory block); `data/chat/screens/` images.
 - `data/logs/errors/` error artifacts; `data/kiyora.db` SQLite (WAL).
 
 ## Profiles
@@ -227,16 +311,19 @@ Image: `sdxl_fast` (SDXL Fast), `sdxl_photo` (SDXL Juggernaut),
 `wan_t2v`, `wan_i2v`,
 `wan_t2v_paid`, `wan_i2v_paid`, `wan_t2v_paid_fast`, `wan_i2v_paid_fast`,
 `vace_edit`. Utility:
-`remove_bg`, `upscale`. A profile is available only when every path in its
-`requires_models` exists under `KIYORA_MODELS_DIR` (`/mnt/ai`). Paid profiles
-omit `requires_models` because the remote host owns its model files. The Paid
+`remove_bg`, `upscale`. A profile is available when every path in its
+`requires_models` exists under `KIYORA_MODELS_DIR` (`/mnt/ai`) or an approved
+read-only source visible to the active local ComfyUI renderer. The model
+inventory is read-only: ComfyUI-reported folders are display context and never
+become write targets, and near-misses only suggest file moves or symlinks. Paid
+profiles omit `requires_models` because the remote host owns its model files. The Paid
 Wan profiles run the A14B high/low-noise pair and split
 steps across two samplers, with `lora_base` listed for both models so the LoRA
 chain lands on each sampler; the `_fast` pair bakes the 4-step LightX2V LoRA
 pair into the graph. `vace_edit_paid` is the 14B VACE edit profile and the
 Paid video revise default. `backends.json` may carry a `paid-local` standard
 stand-in for testing the Paid scope against this machine. `paid-gpu` is a
-disabled remote stub and `docs/paid-backend.md` is the setup guide.
+disabled remote stub and `docs/guides/paid-backend.md` is the setup guide.
 
 ## Where to change what
 
@@ -244,6 +331,13 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
   no Python change. Reload with `POST /api/profiles/reload`.
 - **Change presets:** `app/presets.py`; dimensions preview via
   `POST /api/profiles/{id}/resolve`.
+- **Change model inventory/onboarding:** `app/model_inventory.py`,
+  `app/model_sources.py`, the `/api/models/*` routes in `app/main.py`, the
+  four model tools in `app/agent_tools.py`, and `docs/guides/custom-models.md`.
+- **Change model-source detection or availability:** `app/model_sources.py`,
+  `app/config.py` (`KIYORA_MODEL_PATHS`), renderer evidence calls in
+  `app/main.py` / `app/jobs.py`, and read-only write precedence in
+  `app/comfy_runtime.py`.
 - **Add an API route:** `app/main.py`; reuse `event()` logging and the
   `HTTPException`/`WorkflowError` handlers.
 - **Change job behaviour:** `app/jobs.py` (`JobManager` worker, ComfyUI polling).
@@ -284,3 +378,8 @@ disabled remote stub and `docs/paid-backend.md` is the setup guide.
   service logs remain available only through the host CLI, and `stop`/`restart` stay
   in Settings → Services. Studio/generation tools live in `app/agent_tools.py` (shared
   with `kiyora mcp`) and are listed per turn by `GET /api/chat/action/tools`.
+- Model onboarding is read-only: `kiyora_models_status`,
+  `kiyora_model_requirements`, `kiyora_find_model_file` and
+  `kiyora_reload_profiles` never download, move, link, delete or write model
+  files. `kiyora_reload_profiles` is marked as a write so MCP read-only mode
+  hides it.

@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import config
+from . import config, hardware
 
 WINDOWS = os.name == "nt"
 RuntimeKind = Literal["managed", "adopted"]
@@ -34,6 +34,14 @@ OperationStatus = Literal["pending", "running", "ready", "cancelled", "failed"]
 
 RUNTIME_SCHEMA_VERSION = 1
 MINIMUM_INSTALL_FREE_BYTES = 4 * 1024 * 1024 * 1024
+# PyPI's default Linux torch wheels need a CUDA 13 driver; CUDA 12 drivers get cu126.
+CUDA12_TORCH_REQUIREMENTS = ("torch==2.14.1", "torchvision==0.29.1")
+CUDA12_TORCH_INDEX = "https://download.pytorch.org/whl/cu126"
+# Runs a kernel: is_available() also passes on GPUs the build has no kernels for.
+TORCH_CUDA_PROBE = (
+    "import sys, torch; x = torch.ones(2, device='cuda'); "
+    "sys.exit(0 if (x + x).sum().item() == 4 else 1)"
+)
 MANAGED_MODEL_FOLDERS = (
     "audio_encoders",
     "checkpoints",
@@ -466,6 +474,7 @@ class RuntimeDetection:
     filesystem_authority: Literal["verified_local", "unknown"]
     renderer_devices: tuple[dict[str, Any], ...] = ()
     detail: str | None = None
+    folder_paths_state: Literal["ok", "unavailable", "unsupported"] = "unavailable"
 
     def descriptor(self, runtime: ComfyRuntimeManager) -> RuntimeDescriptor:
         return RuntimeDescriptor(
@@ -494,16 +503,56 @@ class RuntimeDetection:
             "renderer_devices": list(self.renderer_devices),
             "filesystem_authority": self.filesystem_authority,
             "detail": self.detail,
+            "folder_paths_state": self.folder_paths_state,
         }
+
+
+def _safe_resolve(path: Path) -> Path | None:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+_SLOW_MOUNT_PREFIXES = ("/mnt/c", "/mnt/d", "/mnt/e")
+
+
+def _is_slow_mount_path(value: str | Path) -> bool:
+    text = str(value).replace("\\", "/").lower()
+    return any(
+        text == prefix or text.startswith(prefix + "/")
+        for prefix in _SLOW_MOUNT_PREFIXES
+    )
+
+
+_STAT_ERRORS = (OSError, RuntimeError, ValueError)
+
+
+def _safe_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except _STAT_ERRORS:
+        return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except _STAT_ERRORS:
+        return False
 
 
 def _nearest_existing(path: Path) -> Path | None:
     candidate = path
-    while not candidate.exists():
+    while True:
+        try:
+            if candidate.exists():
+                return candidate
+        except _STAT_ERRORS:
+            return None
         if candidate == candidate.parent:
             return None
         candidate = candidate.parent
-    return candidate
 
 
 def endpoint_identity(url: str) -> str:
@@ -549,8 +598,11 @@ def _native_absolute(path_value: str | Path) -> Path | None:
 
 
 def _contained(path: Path, root: Path) -> bool:
+    resolved_root = _safe_resolve(root)
+    if resolved_root is None:
+        return False
     try:
-        path.relative_to(root.resolve())
+        path.relative_to(resolved_root)
     except ValueError:
         return False
     return True
@@ -574,18 +626,40 @@ def _candidate(path_value: str | Path, authorized_roots: tuple[Path, ...]) -> Fo
             usable=False,
             reason_code="non_native_absolute_path",
         )
-    path = raw.resolve()
+    path = _safe_resolve(raw)
+    if path is None:
+        return FolderCandidate(
+            path=str(raw),
+            exists=False,
+            writable=None,
+            usable=False,
+            reason_code="path_unavailable",
+        )
+    try:
+        from . import model_sources
+
+        overlaps_read_only = model_sources.path_overlaps_read_only_source(path)
+    except Exception:
+        overlaps_read_only = True
+    if overlaps_read_only:
+        return FolderCandidate(
+            path=str(path),
+            exists=_safe_exists(path),
+            writable=False,
+            usable=False,
+            reason_code="read_only_source",
+        )
     if not any(_contained(path, root) for root in authorized_roots):
         return FolderCandidate(
             path=str(path),
-            exists=path.exists(),
+            exists=_safe_exists(path),
             writable=None,
             usable=False,
             reason_code="outside_authority",
         )
     nearest = _nearest_existing(path)
-    exists = path.exists()
-    if nearest is None or not nearest.is_dir():
+    exists = _safe_exists(path)
+    if nearest is None or not _safe_is_dir(nearest):
         return FolderCandidate(
             path=str(path),
             exists=exists,
@@ -593,7 +667,10 @@ def _candidate(path_value: str | Path, authorized_roots: tuple[Path, ...]) -> Fo
             usable=False,
             reason_code="path_unavailable",
         )
-    writable = os.access(nearest, os.W_OK | os.X_OK)
+    try:
+        writable = os.access(nearest, os.W_OK | os.X_OK)
+    except OSError:
+        writable = False
     return FolderCandidate(
         path=str(path),
         exists=exists,
@@ -667,6 +744,8 @@ def resolve_model_folder(
         reason_code = "ready"
     elif not candidates:
         reason_code = "folder_not_reported"
+    elif any(candidate.reason_code == "read_only_source" for candidate in candidates):
+        reason_code = "read_only_source"
     elif any(candidate.reason_code == "not_writable" for candidate in candidates):
         reason_code = "not_writable"
     elif any(candidate.reason_code == "path_unavailable" for candidate in candidates):
@@ -1112,7 +1191,8 @@ class ComfyRuntimeManager:
         return payload
 
     @staticmethod
-    def _normalize_folders(payload: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    def normalize_model_folders(payload: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+        """Normalize a folder-path payload without touching the local filesystem."""
         raw = payload.get("folder_paths", payload)
         if not isinstance(raw, dict):
             return {}
@@ -1156,13 +1236,23 @@ class ComfyRuntimeManager:
             detail = exc.__class__.__name__
 
         folders: dict[str, tuple[str, ...]] = {}
+        folder_paths_state: Literal["ok", "unavailable", "unsupported"] = "unavailable"
         if reachable:
             try:
-                folders = self._normalize_folders(
+                folders = self.normalize_model_folders(
                     await self._http_json("/internal/folder_paths")
+                )
+                folder_paths_state = "ok"
+            except httpx.HTTPStatusError as exc:
+                folders = {}
+                folder_paths_state = (
+                    "unsupported"
+                    if exc.response.status_code in {404, 405, 501}
+                    else "unavailable"
                 )
             except (httpx.HTTPError, ComfyRuntimeError, TimeoutError):
                 folders = {}
+                folder_paths_state = "unavailable"
 
         marker = self._runtime_marker()
         marker_is_current_endpoint = (
@@ -1188,12 +1278,51 @@ class ComfyRuntimeManager:
         ):
             valid_roots = []
             for value in roots:
+                if _is_slow_mount_path(value):
+                    continue
                 path = _native_reported_absolute(value) if isinstance(value, str) else None
                 if path is not None:
-                    valid_roots.append(path.resolve())
+                    resolved = _safe_resolve(path)
+                    if resolved is not None:
+                        valid_roots.append(resolved)
             self.authorized_adopted_roots = tuple(valid_roots)
             if len(valid_roots) == len(roots) and valid_roots:
                 authority = "verified_local"
+
+        # A local ComfyUI that reports folders inside Kiyora's explicitly
+        # configured models directory is using the directory Kiyora manages.
+        # Authorize that root so verify/install/repair can target it without
+        # requiring a separate adoption state file.
+        if (
+            kind == "adopted"
+            and authority != "verified_local"
+            and reachable
+            and self.models_root.is_dir()
+            and RuntimeDescriptor(kind="adopted", url=self.url).local_host
+        ):
+            configured_root = _safe_resolve(self.models_root)
+            if configured_root is not None:
+                for values in folders.values():
+                    matched = False
+                    for value in values:
+                        if _is_slow_mount_path(value):
+                            continue
+                        path = _native_reported_absolute(value)
+                        if path is None:
+                            continue
+                        resolved = _safe_resolve(path)
+                        if resolved is None:
+                            continue
+                        if (
+                            resolved == configured_root
+                            or configured_root in resolved.parents
+                        ):
+                            matched = True
+                            break
+                    if matched:
+                        self.authorized_adopted_roots = (configured_root,)
+                        authority = "verified_local"
+                        break
 
         return RuntimeDetection(
             kind=kind,
@@ -1215,6 +1344,7 @@ class ComfyRuntimeManager:
             renderer_devices=renderer_devices,
             filesystem_authority=authority,
             detail=detail,
+            folder_paths_state=folder_paths_state,
         )
 
     async def adopt(
@@ -1376,6 +1506,24 @@ class ComfyRuntimeManager:
                 self.python_executable,
                 "python",
             ))
+        try:
+            cuda = self._driver_cuda_version()
+        except hardware.NvidiaDriverUnreadable as exc:
+            cuda = None
+            reasons.append(PreflightReason(
+                "nvidia_driver_unknown",
+                True,
+                str(exc),
+            ))
+        if cuda is not None and cuda < (12,):
+            reasons.append(PreflightReason(
+                "nvidia_driver_unsupported",
+                True,
+                "The NVIDIA driver is too old for the managed runtime's PyTorch; "
+                "CUDA 12 or newer is required.",
+                ".".join(str(part) for part in cuda),
+                "12.0",
+            ))
         if self.spec.runtime_id == MACOS_MPS_RUNTIME_ID:
             platform_probe = self._host_platform_probe()
             if platform_probe["system"] != "darwin":
@@ -1448,6 +1596,17 @@ class ComfyRuntimeManager:
             required_bytes=required,
             reasons=tuple(reasons),
         )
+
+    def _driver_cuda_version(self) -> tuple[int, ...] | None:
+        """NVIDIA driver CUDA version on Linux x86_64, or None when not applicable."""
+        if (
+            self.spec.runtime_id == MACOS_MPS_RUNTIME_ID
+            or sys.platform != "linux"
+            or platform.machine().lower() != "x86_64"
+        ):
+            return None
+        version = hardware.nvidia_driver_cuda_version()
+        return tuple(int(part) for part in version.split(".")) if version else None
 
     @staticmethod
     def _macos_version() -> tuple[int, ...] | None:
@@ -2519,6 +2678,26 @@ class ComfyRuntimeManager:
                 ),
                 root,
             )
+        try:
+            cuda = self._driver_cuda_version()
+        except hardware.NvidiaDriverUnreadable as exc:
+            raise ComfyRuntimeCommandError(str(exc)) from exc
+        if cuda is not None and cuda < (13,):
+            # Installed first so the unpinned requirement below keeps this build.
+            await self._run_step(
+                operation,
+                f"{step_prefix}.torch",
+                (
+                    str(environment_python),
+                    "-m",
+                    "pip",
+                    "install",
+                    *CUDA12_TORCH_REQUIREMENTS,
+                    "--index-url",
+                    CUDA12_TORCH_INDEX,
+                ),
+                root,
+            )
         await self._run_step(
             operation,
             f"{step_prefix}.requirements",
@@ -2569,6 +2748,22 @@ class ComfyRuntimeManager:
                     ),
                     root,
                 )
+        if cuda is not None:
+            try:
+                await self._run_step(
+                    operation,
+                    f"{step_prefix}.torch_cuda",
+                    (str(environment_python), "-c", TORCH_CUDA_PROBE),
+                    root,
+                )
+            except ComfyRuntimeCommandError as exc:
+                raise ComfyRuntimeCommandError(
+                    "The installed PyTorch cannot run on the NVIDIA GPU (driver CUDA "
+                    f"{'.'.join(str(part) for part in cuda)}). Either the driver is "
+                    "too old, or this build does not support the GPU: RTX 50 series "
+                    "and newer need a CUDA 13 driver, and GPUs older than Turing "
+                    "cannot use a CUDA 13 driver's build (use your own ComfyUI)."
+                ) from exc
         return environment_python
 
     def _write_model_paths(self, root: Path) -> None:

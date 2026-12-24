@@ -60,9 +60,9 @@ def test_gallery_reference_uses_reviewed_registration_and_prefill_only():
     assert 'reference=gallery' in js
     assert 'sessionStorage.removeItem(GALLERY_HANDOFF_KEY)' in app
     assert "profileAcceptsReference(profile, kind)" in app
-    assert "preferredEditProfile(kind)" in app
-    assert "profile = galleryReferenceProfile(kind)" in app
-    assert "profileAcceptsReference(profile, kind)" in app
+    assert "preferredEditProfile" not in app
+    assert "galleryReferenceProfile" not in app
+    assert "maybeAutoProfile" not in app
     assert "state.uploads = [...base, upload].slice(0, max)" in app
     consume = app[app.index("function consumeGalleryReference"):app.index(
         "/* ---------- jobs ---------- */"
@@ -70,6 +70,8 @@ def test_gallery_reference_uses_reviewed_registration_and_prefill_only():
     assert "generate(" not in consume
     assert "/api/jobs/" not in consume
     assert "Review the prompt, then Generate." in consume
+    assert "Choose a profile that accepts this" in consume
+    assert 'localStorage.setItem(PROFILE_STORAGE' not in consume
 
 
 def test_gallery_preserves_scope_focus_and_both_theme_media_controls():
@@ -86,6 +88,17 @@ def test_gallery_preserves_scope_focus_and_both_theme_media_controls():
     assert "0 0 0 2px #e7eef7, 0 0 0 4px #0a0e14" in css
     assert ".output-card.selected" in css
     assert ".output-card.failed" in css
+
+
+def test_gallery_cards_use_download_and_folder_icons():
+    html = (ROOT / "templates/outputs.html").read_text()
+    js = (ROOT / "static/outputs.js").read_text()
+
+    assert 'actionLink(first.download_url, "download", "Download")' in js
+    assert 'actionButton("folder", "Open output folder")' in js
+    assert "icon-external" not in html
+    assert "icons.svg#icon-download" in html
+    assert "icons.svg#icon-folder" in html
 
 
 def test_gallery_fixture():

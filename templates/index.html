@@ -54,6 +54,12 @@
       </div>
       <span class="sep" aria-hidden="true"></span>
       <div class="top-actions">
+      <button class="ghost small warn hidden" id="btn-setup-repair" type="button"
+              title="Review setup or repair options" aria-controls="setup-repair-modal"
+              aria-expanded="false">
+        <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-wand"></use></svg>
+        <span id="setup-repair-label">Setup</span>
+      </button>
       <button class="icon-btn top-icon" id="btn-chat" type="button"
               title="Open Kira, the Kiyora assistant" aria-label="Open Kira, the Kiyora assistant"
               aria-controls="chat-drawer" aria-expanded="false">
@@ -106,7 +112,11 @@
           <span class="lbl">Profile</span>
           <select id="profile"></select>
         </label>
-        <p class="note hidden" id="profile-notes"></p>
+        <div class="note warn hidden" id="profile-warnings" role="status"></div>
+        <p class="note hidden" id="profile-notes">
+          <span id="profile-description"></span>
+          <span id="profile-tip"></span>
+        </p>
 
         <div class="field recipe-line" id="recipe-line">
           <span class="lbl">Recipe</span>
@@ -187,7 +197,7 @@
       </section>
     </aside>
 
-    <section class="stagecol result" aria-label="Result">
+    <section class="stagecol result" aria-label="Result" tabindex="0">
       <div class="monitor" id="monitor">
         <div class="mon-tl">
           <button class="badge status-chip" id="monitor-job-status" type="button" disabled>
@@ -197,6 +207,16 @@
           <span class="recipe-badge hidden" id="result-recipe-badge"></span>
         </div>
         <div class="mon-tr"><span class="chip sq neutral hidden" id="monitor-profile"></span></div>
+        <div class="compare-zoom result-zoom hidden" id="result-zoom" role="group" aria-label="Zoom and pan">
+          <button class="icon-btn" id="btn-result-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-minus"></use></svg>
+          </button>
+          <button class="ghost small compare-zoom-reset" id="btn-result-zoom-reset" type="button"
+                  title="Reset zoom and pan" aria-label="Reset zoom and pan">100%</button>
+          <button class="icon-btn" id="btn-result-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-plus"></use></svg>
+          </button>
+        </div>
 
         <div class="empty" id="result-empty">
           <div class="empty-art"><svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-image"></use></svg></div>
@@ -218,12 +238,12 @@
       <div class="transport" role="toolbar" aria-label="Result controls">
         <div class="grp">
           <button class="ib" id="btn-result-prev" type="button"
-                  title="Previous result (older)" aria-label="Previous result" disabled>
+                  title="Newer result (towards latest)" aria-label="Newer result (towards latest)" disabled>
             <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-prev"></use></svg>
           </button>
           <span class="count" id="result-count" aria-live="polite">0 / 0</span>
           <button class="ib" id="btn-result-next" type="button"
-                  title="Next result (newer)" aria-label="Next result" disabled>
+                  title="Older result (towards past)" aria-label="Older result (towards past)" disabled>
             <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-next"></use></svg>
           </button>
         </div>
@@ -332,15 +352,6 @@
           </p>
         </div>
       </details>
-
-      <footer class="statusbar" id="create-status-bar" aria-label="Resources and metrics">
-        <div class="sb-resources" id="metrics-resources"></div>
-        <span class="sb-stats" id="statusbar-stats"></span>
-        <button class="btn sm sb-free" id="btn-free-memory" type="button"
-                title="Unload ComfyUI's cached models and empty the CUDA cache">
-          Free memory
-        </button>
-      </footer>
     </section>
 
     <aside class="pane r" aria-label="History, metrics and recipes">
@@ -364,6 +375,9 @@
             <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-check"></use></svg>
             Select
           </button>
+          <a class="btn sm ghost" id="btn-see-all" data-token-link="/outputs"
+             href="/outputs" target="_blank" rel="noopener"
+             title="Browse every result in a new tab">See all</a>
         </div>
         <div class="history-bar selecting hidden" id="history-select-bar"
              role="toolbar" aria-label="Actions for selected results">
@@ -402,14 +416,16 @@
                 <option value="5" selected>5</option>
                 <option value="10">10</option>
                 <option value="15">15</option>
+                <option value="20">20</option>
               </select>
             </label>
-            <a class="btn sm ghost" id="btn-see-all" data-token-link="/outputs"
-               href="/outputs" target="_blank" rel="noopener"
-               title="Browse every result in a new tab">See all</a>
             <button class="ib sm" id="btn-refresh" type="button"
                     title="Refresh history" aria-label="Refresh history">
               <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-rerun"></use></svg>
+            </button>
+            <button class="ib sm" id="btn-history-first" type="button"
+                    title="First page" aria-label="First page" disabled>
+              <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-first"></use></svg>
             </button>
             <button class="ib sm" id="btn-history-prev" type="button"
                     title="Newer jobs" aria-label="Newer jobs" disabled>
@@ -437,14 +453,17 @@
           </button>
         </div>
         <div class="metrics-cards" id="metrics-cards"></div>
+        <div class="resource-grid metrics-resources" id="metrics-panel-resources"
+             data-resource-grid role="group" aria-label="Live GPU, VRAM and RAM meters"></div>
         <p class="tiny muted">“Free memory” unloads cached models; the next job reloads them.</p>
       </section>
 
       <section class="tab-panel recipes" id="create-panel-recipes" role="tabpanel"
                aria-labelledby="create-tab-recipes" hidden>
         <p class="tiny muted">
-          A recipe saves the profile, presets, advanced values, LoRAs and negative
-          prompt. Prompts stay separate so one recipe serves many ideas.
+          A recipe saves the prompt, profile, presets, advanced values, LoRAs and
+          negative prompt. Saved prompts restore on apply and appear in the recipe
+          view and editor, not in the recipe row label.
         </p>
         <div class="recipe-toolbar">
           <button class="btn sm" id="btn-save-recipe" type="button"
@@ -465,6 +484,14 @@
       </section>
     </aside>
 
+    <footer class="statusbar" id="create-status-bar" aria-label="Resources and metrics">
+      <div class="sb-resources" id="metrics-resources" data-resource-grid></div>
+      <span class="sb-stats" id="statusbar-stats"></span>
+      <button class="btn sm sb-free" id="btn-free-memory" type="button"
+              title="Unload ComfyUI's cached models and empty the CUDA cache">
+        Free memory
+      </button>
+    </footer>
   </main>
 
   <main class="studio-view hidden" id="view-studio">
@@ -507,6 +534,8 @@
               <span id="studio-batch-toggle-label">Batch add</span>
             </button>
             <button class="ghost small hidden" id="btn-studio-run-pending" type="button">Run pending</button>
+            <button class="ghost small hidden" id="btn-studio-batch-pause" type="button"
+                    title="Pause queued batch edits; the active item keeps running">Pause pending</button>
             <button class="ghost small hidden" id="studio-inspector-open" type="button"
                     title="Open project Draft and Cast settings">Project setup</button>
             <button class="primary small hidden" id="studio-unlock" type="button">Unlock</button>
@@ -573,6 +602,10 @@
             <span>Edit instruction <span class="tiny muted">applied to every source; adjust per item later</span></span>
             <textarea id="studio-edit-prompt" rows="3"
                       placeholder="Warm golden-hour light, keep the composition"></textarea>
+          </label>
+          <label class="field">
+            <span>Edit profile <span class="tiny muted">stored on each new batch item</span></span>
+            <select id="studio-edit-profile"></select>
           </label>
           <div class="row wrap studio-batch-actions">
             <button class="ghost small" id="btn-studio-edit-add" type="button" disabled>Add to board</button>
@@ -811,6 +844,37 @@
     </form>
   </div>
 
+  <div class="modal hidden" id="setup-repair-modal" role="dialog" aria-modal="true"
+       aria-labelledby="setup-repair-title">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2 id="setup-repair-title">Setup &amp; repair</h2>
+        <button class="icon-btn" id="btn-close-setup-repair" type="button"
+                aria-label="Close setup and repair">
+          <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="tiny muted" id="setup-repair-summary"></p>
+        <h3>Detected issues</h3>
+        <div class="setup-repair-issues" id="setup-repair-issues"></div>
+        <h3>What will run</h3>
+        <ul class="setup-repair-actions" id="setup-repair-actions"></ul>
+        <p class="tiny muted" id="setup-repair-note">
+          Nothing runs until you confirm.
+        </p>
+        <div class="tiny setup-repair-result hidden" id="setup-repair-result"
+             role="status"></div>
+        <div class="field-error hidden" id="setup-repair-error" role="alert"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost hidden" id="btn-refresh-setup-repair" type="button">Retry refresh</button>
+        <button class="ghost" id="btn-cancel-setup-repair" type="button">Cancel</button>
+        <button class="primary" id="btn-run-setup-repair" type="button">Run setup</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal hidden" id="settings-modal" role="dialog" aria-modal="true">
     <div class="modal-card wide settings-card">
       <div class="modal-head settings-head">
@@ -975,12 +1039,153 @@
         <section class="settings-panel hidden" id="settings-panel-models" role="tabpanel"
                  aria-labelledby="settings-tab-models" data-settings-panel="models">
         <h3>Models</h3>
+        <section class="custom-models-card" id="custom-models-card"
+                 aria-labelledby="custom-models-title">
+          <div class="custom-models-head">
+            <div>
+              <h4 class="custom-models-title" id="custom-models-title">Custom models</h4>
+              <p class="tiny muted">
+                Add your own model files to the resolved folder, then reload
+                profiles. Kiyora reads the folder only; it never downloads or
+                moves files here.
+              </p>
+            </div>
+            <button class="ghost small" id="btn-custom-models-refresh" type="button">
+              Refresh inventory
+            </button>
+          </div>
+          <div class="custom-models-root-row">
+            <div class="custom-models-root-main">
+              <span class="micro">Resolved models root</span>
+              <code class="custom-models-path" id="custom-models-root">Loading…</code>
+            </div>
+            <span class="custom-models-badge" id="custom-models-root-state"></span>
+          </div>
+          <p class="tiny muted" id="custom-models-root-meta"></p>
+          <div class="row wrap custom-models-actions">
+            <button class="ghost small" id="btn-custom-models-copy" type="button">
+              Copy path
+            </button>
+            <button class="ghost small" id="btn-custom-models-open" type="button">
+              Open folder
+            </button>
+            <button class="ghost small" id="btn-custom-models-reload" type="button">
+              Reload profiles
+            </button>
+            <button class="ghost small" id="btn-custom-models-guide" type="button">
+              Read model guide
+            </button>
+            <button class="ghost small" id="btn-custom-models-import" type="button">
+              Review workflow import
+            </button>
+          </div>
+          <p class="tiny muted custom-models-help">
+            Put each file in the matching subfolder with the exact filename the
+            profile requires. Keep weights on native ext4 storage (never
+            <code>/mnt/c</code>, <code>/mnt/d</code> or <code>/mnt/e</code>,
+            which are about 100× slower); symlinks into the models root are fine.
+            Reload profiles after adding or removing files.
+          </p>
+          <div class="custom-models-status tiny" id="custom-models-status"
+               role="status" aria-live="polite"></div>
+          <div class="field-error hidden" id="custom-models-error" role="alert"></div>
+          <div class="custom-models-section" id="custom-models-sources-section">
+            <h5>Model folders</h5>
+            <div class="custom-models-sources" id="custom-models-sources">
+              <div class="custom-models-source-list" id="models-source-list"></div>
+            </div>
+            <div class="row wrap custom-models-actions">
+              <button class="ghost small" id="btn-models-detect" type="button">
+                Find existing models
+              </button>
+              <button class="ghost small" id="btn-models-source-manual" type="button">
+                Add model folder manually
+              </button>
+            </div>
+            <p class="tiny muted" id="models-detect-status" role="status"></p>
+            <div class="custom-models-candidates hidden" id="models-detect-candidates"></div>
+            <div class="custom-models-manual hidden" id="models-source-manual-form">
+              <label class="field">
+                <span class="micro">Folder path</span>
+                <input id="models-source-path" type="text"
+                       placeholder="/mnt/ai/models" autocomplete="off">
+              </label>
+              <label class="field">
+                <span class="micro">Folder type</span>
+                <select id="models-source-category">
+                  <option value="">Models root (standard subfolders)</option>
+                  <option value="checkpoints">checkpoints</option>
+                  <option value="diffusion_models">diffusion_models</option>
+                  <option value="text_encoders">text_encoders</option>
+                  <option value="vae">vae</option>
+                  <option value="loras">loras</option>
+                  <option value="upscale_models">upscale_models</option>
+                  <option value="controlnet">controlnet</option>
+                  <option value="clip_vision">clip_vision</option>
+                  <option value="embeddings">embeddings</option>
+                </select>
+              </label>
+              <label class="check hidden" id="models-source-slow-wrap">
+                <input type="checkbox" id="models-source-confirm-slow">
+                <span>I understand this is a slow Windows mount</span>
+              </label>
+              <div class="custom-models-preview tiny muted" id="models-source-preview"></div>
+              <div class="field-error hidden" id="models-source-error" role="alert"></div>
+              <div class="row wrap custom-models-actions">
+                <button class="primary small" id="btn-models-source-save" type="button">
+                  Add source
+                </button>
+                <button class="ghost small" id="btn-models-source-preview" type="button">
+                  Preview
+                </button>
+                <button class="ghost small" id="btn-models-source-cancel" type="button">
+                  Cancel
+                </button>
+              </div>
+            </div>
+            <div class="custom-models-scan-row">
+              <div class="custom-models-status tiny" id="models-source-scan-status"
+                   role="status" aria-live="polite"></div>
+              <button class="ghost small hidden" id="btn-models-scan-cancel" type="button">
+                Cancel scan
+              </button>
+            </div>
+          </div>
+          <div class="custom-models-section">
+            <h5>Folders</h5>
+            <div class="custom-models-folders" id="custom-models-folders"></div>
+          </div>
+          <div class="custom-models-section hidden" id="custom-models-warnings-wrap">
+            <h5>Warnings</h5>
+            <div class="custom-models-warnings" id="custom-models-warnings"></div>
+          </div>
+          <div class="custom-models-section hidden" id="custom-models-missing-wrap">
+            <h5>Missing for profiles</h5>
+            <div class="custom-models-missing" id="custom-models-missing"></div>
+          </div>
+          <div class="custom-models-section">
+            <h5>Model files <span class="tiny muted" id="custom-models-inventory-summary"></span></h5>
+            <div class="custom-models-status tiny" id="models-inventory-progress"
+                 role="status" aria-live="polite"></div>
+            <div class="custom-models-inventory" id="custom-models-inventory"></div>
+            <div class="tiny muted" id="models-inventory-pager"></div>
+          </div>
+          <div class="custom-models-section hidden" id="custom-models-near-misses-wrap">
+            <h5>Near misses</h5>
+            <div class="custom-models-near-misses" id="custom-models-near-misses"></div>
+          </div>
+          <div class="custom-models-section hidden" id="custom-models-operations-wrap">
+            <h5>Recent model operations</h5>
+            <div class="custom-models-operations" id="custom-models-operations"></div>
+          </div>
+        </section>
         <div class="model-manager" id="model-manager">
           <div class="model-manager-head">
             <div>
               <p class="tiny muted" id="model-runtime">ComfyUI: checking…</p>
               <p class="tiny muted" id="model-llm">Local Qwen: checking…</p>
               <p class="tiny muted" id="model-hardware"></p>
+              <div class="tiny" id="model-runtime-reasons"></div>
             </div>
             <button class="ghost small" id="btn-refresh-models" type="button">
               Refresh
@@ -997,7 +1202,7 @@
             </button>
             <button class="primary small" id="btn-confirm-model-setup"
                     type="button" disabled aria-describedby="model-selection-summary">
-              Confirm setup
+              Install selected
             </button>
           </div>
           <label class="check hidden" id="model-over-spec-wrap">
@@ -1030,7 +1235,7 @@
             <label class="field">
               <span>Model</span>
               <input id="assistant-model" maxlength="200" autocomplete="off"
-                     placeholder="qwen3">
+                     list="assistant-model-options" placeholder="qwen3">
             </label>
             <label class="field">
               <span>Endpoint</span>
@@ -1056,6 +1261,8 @@
             </p>
           </div>
           <p class="tiny muted" id="assistant-capabilities"></p>
+          <p class="tiny muted" id="assistant-model-source"></p>
+          <datalist id="assistant-model-options"></datalist>
           <input type="hidden" id="enhance-engine" value="qwen3">
         </div>
         </section>
@@ -1229,10 +1436,11 @@
         <p class="tiny muted">
           Paste one recipe object using the <code>POST /api/recipes</code> body:
           <code>profile</code> is required; <code>name</code>, <code>description</code>,
-          <code>presets</code>, <code>params</code>, <code>loras</code>,
-          <code>references</code>, <code>lora_mode</code>, <code>negative</code> and
-          <code>prompt_suffix</code> are optional. A matching <code>id</code> updates
-          the existing recipe; anything else creates a new one.
+          <code>prompt</code>, <code>presets</code>, <code>params</code>,
+          <code>loras</code>, <code>references</code>, <code>lora_mode</code>,
+          <code>negative</code> and <code>prompt_suffix</code> are optional. A
+          matching <code>id</code> updates the existing recipe; anything else creates
+          a new one.
         </p>
         <div class="row wrap">
           <label class="ghost small file-pick">
@@ -1269,6 +1477,11 @@
         <label class="field">
           <span>Name</span>
           <input id="recipe-name" maxlength="80" required autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Prompt</span>
+          <textarea id="recipe-prompt" maxlength="8000" rows="4"
+                    placeholder="Base prompt saved with this recipe"></textarea>
         </label>
         <div id="recipe-form-extra">
           <label class="field">
@@ -1395,7 +1608,7 @@
       <div class="chat-head-meta">
         <div class="chat-head-meta-left">
           <span class="chat-warning hidden" id="chat-warning" role="status"></span>
-          <p class="tiny muted" id="chat-sub">Studio assistant · live UI and stack.</p>
+          <p class="tiny muted" id="chat-sub">Chat · Enhance</p>
         </div>
         <div class="chat-context-view" id="chat-context-view">
           <p class="tiny muted" id="chat-context"></p>
@@ -1409,8 +1622,7 @@
         <p><strong>Ask Kira about Kiyora.</strong></p>
         <p class="tiny muted">
           Bring a prompt, a failed job, or a rough idea. I can see the live UI,
-          diagnose the stack and start services. Admin adds read-only repo access;
-          Workspace adds a throwaway clone for edits.
+          diagnose the stack and start services.
         </p>
       </div>
     </div>
@@ -1448,7 +1660,7 @@
     <div class="sr-only" id="chat-announcer" role="status" aria-live="polite"
          aria-atomic="true"></div>
     <p class="tiny muted chat-foot" id="chat-foot">
-      Guide sees the live UI and stack only. Admin can read the repo; Workspace edits a throwaway clone.
+      Guide sees the live UI and stack only.
     </p>
   </aside>
 
@@ -1461,6 +1673,16 @@
           <button class="ghost small" data-compare-mode="side" aria-pressed="false" type="button">Side by side</button>
           <button class="ghost small" data-compare-mode="diff" aria-pressed="false" type="button">Difference</button>
         </div>
+        <div class="compare-zoom" role="group" aria-label="Zoom and pan">
+          <button class="icon-btn" id="btn-compare-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-minus"></use></svg>
+          </button>
+          <button class="ghost small compare-zoom-reset" id="btn-compare-zoom-reset" type="button"
+                  title="Reset zoom and pan" aria-label="Reset zoom and pan">100%</button>
+          <button class="icon-btn" id="btn-compare-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">
+            <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-plus"></use></svg>
+          </button>
+        </div>
         <button class="ghost small" id="btn-compare-swap" type="button" title="Swap A and B">Swap</button>
         <button class="icon-btn" id="btn-close-compare" type="button" aria-label="Close comparison">
           <svg class="ui-icon" aria-hidden="true"><use href="/static/icons.svg#icon-close"></use></svg>
@@ -1469,11 +1691,15 @@
       <div class="compare-body">
         <div class="compare-stage" id="compare-stage" data-mode="overlay">
           <figure class="compare-pane" data-slot="a">
-            <img id="compare-img-a" alt="Comparison A">
+            <div class="compare-media">
+              <img id="compare-img-a" alt="Comparison A">
+            </div>
             <figcaption><b class="compare-tag">A</b> <span id="compare-label-a"></span></figcaption>
           </figure>
           <figure class="compare-pane compare-pane-b" id="compare-pane-b" data-slot="b">
-            <img id="compare-img-b" alt="Comparison B">
+            <div class="compare-media" id="compare-media-b">
+              <img id="compare-img-b" alt="Comparison B">
+            </div>
             <figcaption><b class="compare-tag">B</b> <span id="compare-label-b"></span></figcaption>
           </figure>
           <div class="compare-divider" id="compare-divider"><span></span></div>
