@@ -1,45 +1,88 @@
-# Kiyora logo: Viewfinder Spark (final)
+# Kiyora logo: segmented ring and diamond weave (adopted)
 
-**Decision (2026-12-18):** the Kiyora logo is **Viewfinder Spark**, and Kira's
-mark is the **Spark** from it. Crop-corner brackets frame a four-point spark,
-an idea caught in the frame. The frame is Kiyora; the spark on its own is
-Kira. This replaces the `◆` glyph tile in the header. The logo
-exploration is not kept in the repository.
+**Decision (2026-12-24):** the Kiyora logo is a segmented circular ring around a
+layered diamond built from folded chevron ribbons. It replaces Viewfinder Spark
+in the header, favicons and app icons. Kira's mark is a standalone faceted
+four-point spark that shares the emblem's colour ladder but never sits inside it.
+
+The source artwork was generated with AI for Kiyora and redrawn as clean SVG on
+a 280 × 280 grid. No third-party stock, commissioned artwork or logo marks are
+used. The emblem is adopted as the Kiyora logo going forward; the earlier
+non-commercial logo restriction no longer applies to it.
 
 ## Files
 
 | File | Use |
 |---|---|
-| `kiyora-mark-currentcolor.svg` | Preferred for inline SVG in templates: the frame takes `currentColor`, the spark keeps its gradient |
-| `kiyora-mark-on-dark.svg` | `<img>` or exports on dark backgrounds (frame `#e7eef7`) |
-| `kiyora-mark-on-light.svg` | `<img>` or exports on light backgrounds (frame `#15171a`, spark solid `#5b5bd6`) |
-| `kiyora-mark-paid-on-dark.svg` | Header mark while the Paid scope is active (gold spark) |
-| `favicon.svg` | Browser favicon and app icon: the mark on a `#0a0e14` rounded tile |
-| `kira-spark-currentcolor.svg` | Preferred for Kira in the UI (assistant button, drawer header, message avatar) |
-| `kira-spark.svg` | Kira on dark backgrounds (`#67e8f9`, the same cyan as the Kiyora spark) |
-| `kira-spark-on-light.svg` | Kira on light backgrounds (`#5b5bd6`, which passes AA for non-text contrast) |
+| `kiyora-mark-on-dark.svg` | Standalone Tide master: cyan ribbon ladder (`#67e8f9` family), neutral arc `#e7eef7`; same geometry as `static/brand/kiyora-mark.svg` |
+| `kiyora-mark-on-light.svg` | Standalone Mist master: purple ribbon ladder (`#5b5bd6` family), neutral arc `#0c1622`; same geometry as `static/brand/kiyora-mark-on-light.svg` |
+| `favicon.svg` | Browser favicon and rounded app icon: cyan mark on a `#0a0e14` rounded tile |
+| `logo-preview.png` | Preview sheet: Tide and Mist headers, large mark, transparent master, icon sizes and lockups |
+| `kira-spark.svg` | Faceted Kira on dark backgrounds: Tide ladder, neutral core `#e7eef7`; same geometry as `static/brand/kira-mark.svg` |
+| `kira-spark-on-light.svg` | Faceted Kira on light backgrounds: Mist ladder, core `#0c1622`; same geometry as `static/brand/kira-mark-on-light.svg` |
+| `kira-spark-currentcolor.svg` | Flat single-colour spark for 12 px and other places too small for the facets |
+
+The inline header mark lives in `templates/_brand_mark.html` and is shared by
+`templates/index.html`, `templates/outputs.html` and `templates/metrics.html`.
+It uses CSS classes (`mk-neutral`, `mk-stop-*`) mapped to the `--mk-*` tokens in
+`static/app.css`, so the mark follows the active theme without swapping files.
+The partial also carries the motion layers described under
+[Motion and effects](#motion-and-effects): a clipped progress stroke on the white
+arc, a masked ring sweep and a masked diamond glint, all hidden at rest.
+
+Kira's inline mark lives in `templates/_kira_mark.html` (header button, phone tab
+bar and drawer header) and in a `<template id="kira-mark-template">` that
+`static/app.js` clones for reply avatars and `static/palette.js` clones for the
+command palette. Its facets take the same `--mk-*` tokens.
+
+`static/brand/` holds the runtime copies, including
+`app-icon-fullbleed.svg`; `static/` holds the exported favicon and app-icon PNGs.
 
 ## Geometry
 
-- Mark viewBox `0 0 64 64`.
-  - Frame path: `M8 22V8h14M42 8h14v14M56 42v14H42M22 56H8V42`, stroke 4, square caps.
-  - Spark path: `M32 15c1.3 9.6 7.4 15.7 17 17-9.6 1.3-15.7 7.4-17 17-1.3-9.6-7.4-15.7-17-17 9.6-1.3 15.7-7.4 17-17z`.
-- Kira viewBox `0 0 24 24`, path
-  `M12 1.5c.9 6.4 4.1 9.6 10.5 10.5-6.4.9-9.6 4.1-10.5 10.5C11.1 16.1 7.9 12.9 1.5 12 7.9 11.1 11.1 7.9 12 1.5z`.
-- Clear space: at least one bracket arm (14 units on the 64 grid) on every side.
-- Minimum size: 16px for the mark and 12px for Kira. Below 20px, drop the
-  Kira glow and animation.
+- Mark viewBox `0 0 280 280`. The artwork spans x 11–269 and y 11–269, leaving
+  11 units of clear space on every side.
+- Outer ring: four annular arcs on a common centre, with the supplied gaps and
+  slightly different arc thicknesses (about 14–18 units) retained.
+- Inner mark: six filled shapes forming the layered diamond and folded ribbon
+  weave. Edges are straight; no strokes, filters or raster effects.
+- Master geometry is in `kiyora-mark-on-dark.svg` and
+  `kiyora-mark-on-light.svg`. The inline partial uses the same shapes with the
+  master's `translate(-40.8 -8)` baked into the coordinates, so the ring centre
+  is (140, 140) for transforms.
+- Minimum size: 16 px for the mark and 12 px for Kira (flat spark below 16 px).
+
+### Kira geometry
+
+- viewBox `0 0 100 100`, centred on (50, 50). Four kite-shaped points, each split
+  into a lit and a shaded facet, are pushed 4 units out from the centre so gaps
+  open between them; tips sit at 4 and 96.
+- A diamond core 6 units across sits in the gap at the centre.
+- Facet colours, light from the top left: top-left `--mk-bright`; top-right
+  `--mk-mid`; right-top and left-top `--mk-soft`; right-bottom and bottom-left
+  `--mk-low`; left-bottom `--mk-deep`; bottom-right `--mk-floor-c`; core
+  `--mk-neutral`.
 
 ## Colour
 
-| Part | Local / default | Paid scope |
+| Part | Tide (dark) | Mist (light) |
 |---|---|---|
-| Frame | Text colour (`--text` `#e7eef7` dark; `#15171a` light) | Unchanged |
-| Spark | Dark: `--accent` → `--accent-3` (`#6ee7b7` → `#67e8f9`, 135°). Light: solid `#5b5bd6` | `--paid-1` → `--paid-2` (`#fde047` → `#eab308`) |
-| Kira | Matches the Kiyora spark: `#67e8f9` (dark), `#5b5bd6` (light) | Unchanged (Kira is never gold) |
+| Bright ribbon start | `#67e8f9` (`--mk-bright`) | `#5b5bd6` (`--mk-bright`) |
+| Soft ribbon mid | `#5cdff2` (`--mk-soft`) | `#5555d0` (`--mk-soft`) |
+| Mid ribbon | `#4fd2e9` (`--mk-mid`) | `#4c4cc4` (`--mk-mid`) |
+| Deep-mid ribbon | `#39bbd4` (`--mk-deep`) | `#3e3eb0` (`--mk-deep`) |
+| Low ribbon | `#1f89a2` (`--mk-low`) | `#2c2c8c` (`--mk-low`) |
+| Ribbon end | `#135a70` (`--mk-deeper`) | `#1d1d5c` (`--mk-deeper`) |
+| Bottom chevron | `#196c82` → `#1e8096` → `#2494aa` (`--mk-floor-a/b/c`) | `#2d2d80` → `#17173f` → `#0c1622` (`--mk-floor-a/b/c`) |
+| Neutral right arc | `#e7eef7` (`--mk-neutral`) | `#0c1622` (`--mk-neutral`) |
 
-The Paid swap mirrors today's behaviour, where the logo tile turns gold in
-Paid. Gold stays reserved for Paid; never use it on Kira or outside that scope.
+- The Tide ladder matches the current cyan (`#67e8f9`); the Mist ladder matches
+  the current purple mark colour (`#5b5bd6`). The bottom chevron's floor is lifted
+  on Tide so every ribbon remains visible on `#0a0e14`.
+- The mark does **not** change with a paid profile. Gold stays on the profile chip
+  and Generate; there is no gold product-mark file. Kira never becomes gold.
+- The favicon and app icons always use the Tide cyan artwork on a `#0a0e14` tile,
+  independent of the browser theme.
 
 ## Wordmark and lockup
 
@@ -48,20 +91,57 @@ Paid. Gold stays reserved for Paid; never use it on Kira or outside that scope.
   `"Avenir Next Condensed", "DIN Condensed", "Arial Narrow", sans-serif`.
   It is set as live text, not outlined, to avoid a web-font dependency. At
   header size, 15–17px works.
-- Lockup: the mark at 1.6× the cap height, then a gap of 0.5× the mark width,
-  then the wordmark. Keep the version label (`v0.x`) separate and muted.
-- Kira's name sits next to the spark in sentence case ("Kira") in the UI font.
+- Lockup: the mark at 26 px in the 44 px header, gap `10px` (`.brand`), then the
+  wordmark. Keep the version label (`v0.x`) separate and muted.
+- Kira's name sits next to the faceted spark in sentence case ("Kira") in the UI
+  font.
 
-## Motion
+## Motion and effects
 
-- Kira spark: a gentle opacity pulse (about 2.4s ease-in-out) while Kira is
-  thinking or streaming. Static when idle.
-- Optionally, the header spark can take the same pulse during **Generating**,
-  in place of today's pulsing dot.
-- Disable all of it under `prefers-reduced-motion`.
+The emblem is static at rest. It moves only on events, never ambiently, and its
+orientation never changes. `prefers-reduced-motion` removes every animation and
+transition; progress still updates.
+
+| Event | Effect |
+|---|---|
+| First load of a session | The four arcs swing 38° into place in sequence, then the six ribbons drop in (about 1.2 s). A `sessionStorage` flag keeps it to once per session |
+| Hover or focus on the home link | Each arc moves 5 units out from the centre (350 ms ease-out) and returns on leave |
+| Queue busy, before the first step | The white arc dims to a track and a short segment scans along it |
+| Queue busy, running | The white arc fills clockwise from its top-right end with run progress: (finished jobs + the running job's `progress_value / progress_max`) ÷ every job seen in the run, so a Studio batch reads as one bar. A highlight sweeps round the whole ring every 2.4 s: white over the coloured arcs, the primary tint (`--mk-bright`) over the progress arc |
+| Job decoding | The filled part of the arc pulses |
+| Job succeeded | One light band crosses the diamond (0.8 s); quick completions do not stack |
+| Job failed | The arc turns `--danger` at the point it reached and the sweep stops; after 1.5 s it resets, or carries on if more jobs are queued |
+| Queue idle | The arc returns to solid; the emblem looks as it does at rest |
+
+`static/app.js` drives the header emblem (`kickBrandProgress`, polling
+`/api/jobs` for the running and queued jobs while the queue is active) and hands
+the same phase and percentage to `static/tab-icon.js`. The tab icon draws the
+same arc, sweep and failure colour as SVG frames on a 220 ms timer (favicons
+cannot run CSS or SMIL animation reliably), caches them by phase, 2 % progress
+step and sweep angle, and restores the stock icons when idle. Its halo is cyan
+only.
+
+Kira's mark animates with Kira's state:
+
+| State | Effect |
+|---|---|
+| Idle | Static |
+| Drawer opens | One quarter turn settling from 80 % scale (500 ms); the spark is four-fold symmetric, so it ends where it started |
+| Thinking | A dimming wave runs clockwise round the eight facets while the core breathes (1.6 s loop) |
+| Replying | The spark contracts to 86 % on each beat while the core flares (1.1 s loop) |
+| Unread reply | Quarter turn plus a core glint, with the button's green glow |
+| Caution | Amber facets with one gentle swell, then static. Reason in a tooltip on hover or focus and as a notice in the open drawer |
+| Error | Danger facets with one short shake, then static |
+| Unavailable | Muted facets, hollow core, dashed outline |
 
 ## Don'ts
 
-- Don't recolour the frame with an accent, or put the spark in a box.
-- Don't rotate the spark, or add a fifth point or extra sparkles.
-- Don't use the K-based marks from earlier exploration.
+- Don't recolour the mark outside the Tide cyan and Mist purple ladders, and
+  don't swap the two theme variants in the app.
+- Don't box or crop the ring, rotate the mark, or remove the built-in clear space.
+- Don't add extra points, sparkles or orbits, don't add ambient or decorative
+  motion, and don't place Kira's spark inside the ring.
+- Don't colour the progress arc other than the neutral colour while running and
+  `--danger` on failure, and don't show progress anywhere but the white arc.
+- Don't use the retired Viewfinder Spark or K marks, and don't create a gold
+  product-mark variant.
