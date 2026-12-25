@@ -6,10 +6,11 @@ caller presents the exact plan token and confirms execution.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from . import config, db, engine_setup, model_sources, setup_guidance, stack
 from .engines import stable_diffusion_cpp_runtime as sdcpp_runtime
@@ -27,6 +28,9 @@ class SetupRepairError(RuntimeError):
 
 
 class SetupRepairService:
+    service_start_retry_timeout = 10.0
+    service_start_retry_interval = 0.5
+
     def __init__(
         self,
         *,
@@ -900,13 +904,18 @@ class SetupRepairService:
                 "There is no automatic setup or repair action to run.",
             )
         results: list[dict[str, Any]] = []
+        started_services: set[str] = set()
         for action in actions:
             try:
-                outcome = await self._execute_action(
+                outcome = await self._execute_with_service_retry(
                     action,
                     plan=plan,
                     reviewed=reviewed,
+                    started_services=started_services,
                 )
+                service_id = self._service_for_action(action)
+                if service_id:
+                    started_services.add(service_id)
                 results.append({
                     "id": action["id"],
                     "title": action["title"],
@@ -958,6 +967,88 @@ class SetupRepairService:
             "plan": refreshed,
         }
 
+    SERVICE_ACTIONS: ClassVar[dict[str, str]] = {
+        "start_comfy": "comfy",
+        "start_llm": "llm",
+        "start_stable_diffusion_cpp": "stable_diffusion_cpp",
+    }
+
+    @classmethod
+    def _service_for_action(cls, action: dict[str, Any]) -> str | None:
+        action_id = str(action.get("id") or "")
+        default_service = cls.SERVICE_ACTIONS.get(action_id)
+        if default_service is None:
+            return None
+        return str(action.get("service") or default_service)
+
+    async def _peer_service_active(
+        self,
+        service_id: str,
+        started_services: set[str],
+    ) -> bool:
+        peers = started_services - {service_id}
+        if not peers:
+            return False
+        try:
+            state = await self.stack_manager.all_status()
+        except Exception:
+            return False
+        services = state.get("services") if isinstance(state, dict) else None
+        if not isinstance(services, dict):
+            return False
+        return any(
+            str((services.get(peer) or {}).get("state") or "")
+            in {"starting", "running"}
+            for peer in peers
+        )
+
+    async def _execute_with_service_retry(
+        self,
+        action: dict[str, Any],
+        *,
+        plan: dict[str, Any],
+        reviewed: dict[str, Any],
+        started_services: set[str],
+    ) -> dict[str, Any]:
+        service_id = self._service_for_action(action)
+        loop = asyncio.get_running_loop()
+        deadline: float | None = None
+        pending_error: SetupRepairError | None = None
+        while True:
+            if pending_error is not None:
+                remaining = (
+                    deadline - loop.time()
+                    if deadline is not None
+                    else 0.0
+                )
+                if remaining <= 0:
+                    raise pending_error
+                await asyncio.sleep(
+                    min(self.service_start_retry_interval, remaining)
+                )
+                if deadline is None or loop.time() >= deadline:
+                    raise pending_error
+                pending_error = None
+            try:
+                return await self._execute_action(
+                    action,
+                    plan=plan,
+                    reviewed=reviewed,
+                )
+            except SetupRepairError as exc:
+                if (
+                    exc.code != "SERVICE_START_FAILED"
+                    or service_id is None
+                    or not await self._peer_service_active(
+                        service_id,
+                        started_services,
+                    )
+                ):
+                    raise
+                pending_error = exc
+                if deadline is None:
+                    deadline = loop.time() + self.service_start_retry_timeout
+
     async def _start_service(self, service_id: str) -> dict[str, Any]:
         service = stack.SERVICES.get(service_id)
         label = service.label if service is not None else service_id
@@ -965,6 +1056,13 @@ class SetupRepairService:
             status = await self.stack_manager.start(service_id)
         except SetupRepairError:
             raise
+        except stack.StackCleanupError as exc:
+            raise SetupRepairError(
+                "SERVICE_START_CLEANUP_FAILED",
+                f"{label} startup failed and its process group could not "
+                f"be stopped: {exc}",
+                status_code=409,
+            ) from exc
         except Exception as exc:
             detail = (
                 getattr(exc, "message", None)
@@ -1193,19 +1291,8 @@ class SetupRepairService:
                 else "Local Qwen is already ready."
             )
             return {"message": message, "operations": operations}
-        if action_id in {
-            "start_comfy",
-            "start_llm",
-            "start_stable_diffusion_cpp",
-        }:
-            default_service = {
-                "start_comfy": "comfy",
-                "start_llm": "llm",
-                "start_stable_diffusion_cpp": "stable_diffusion_cpp",
-            }[action_id]
-            service_id = str(
-                action.get("service") or default_service
-            )
+        if action_id in self.SERVICE_ACTIONS:
+            service_id = self._service_for_action(action) or ""
             started = await self._start_service(service_id)
             return {
                 "message": f"{started['label']} is {started['state']}.",

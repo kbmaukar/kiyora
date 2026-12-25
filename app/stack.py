@@ -26,6 +26,15 @@ class StackError(RuntimeError):
     """A service could not be started or stopped."""
 
 
+class StackCleanupError(StackError):
+    """A failed service launch left a process group that could not be stopped."""
+
+
+# Failed startup cleanup stays guarded in memory even when the on-disk marker
+# cannot be written, so later start attempts cannot spawn a duplicate group.
+_PENDING_CLEANUPS: dict[Path, int] = {}
+
+
 @dataclass(frozen=True)
 class Service:
     id: str
@@ -109,6 +118,10 @@ def _pid_path(service: Service) -> Path:
 
 def _identity_path(service: Service) -> Path:
     return STATE_DIR / f"{service.id}.json"
+
+
+def _pending_cleanup_path(service: Service) -> Path:
+    return STATE_DIR / f"{service.id}.cleanup.json"
 
 
 def _read_pid(service: Service) -> int | None:
@@ -363,8 +376,12 @@ class StackManager:
             if response.is_success:
                 return True, None
             return False, f"HTTP {response.status_code}"
-        except Exception as exc:
-            return False, exc.__class__.__name__
+        except httpx.ConnectError:
+            return False, "not accepting connections yet"
+        except httpx.TimeoutException:
+            return False, "health check timed out"
+        except Exception:
+            return False, "health check failed"
 
     def _status_sync(self, service: Service, pid: int | None) -> dict:
         pid = pid if _owned(service, pid) else None
@@ -500,6 +517,7 @@ class StackManager:
             raise StackError(f"unknown service: {service_id}")
         service = SERVICES[service_id]
         async with self._locks[service_id]:
+            self._assert_no_unstopped_startup(service)
             current = await self.status(service_id)
             if current["state"] in {"running", "starting"}:
                 return current
@@ -597,6 +615,7 @@ class StackManager:
     async def _start_service(self, service_id: str, service: Service) -> dict:
         if not service.command:
             raise StackError(f"{service.label} start command is not configured.")
+        self._assert_no_unstopped_startup(service)
         service.working_dir.mkdir(parents=True, exist_ok=True)
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         log_path = STATE_DIR / service.log_name
@@ -612,23 +631,167 @@ class StackManager:
                 start_new_session=True,
                 env=env,
             )
-        identity = _process_identity(process.pid)
-        if identity is None:
-            process.terminate()
-            raise StackError(
-                f"could not verify the spawned {service.label} process identity"
+        try:
+            identity = _process_identity(process.pid)
+            if identity is None:
+                raise StackError(
+                    f"could not verify the spawned {service.label} process "
+                    "identity"
+                )
+            _pid_path(service).write_text(str(process.pid))
+            _identity_path(service).write_text(
+                json.dumps(
+                    identity,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
             )
-        _pid_path(service).write_text(str(process.pid))
-        _identity_path(service).write_text(
-            json.dumps(
-                identity,
-                sort_keys=True,
+            await asyncio.sleep(0.05)
+            exit_code = self._process_poll(process)
+            status: dict | None = None
+            if exit_code is None:
+                status = await self.status(service_id)
+                exit_code = self._process_poll(process)
+            if exit_code is not None:
+                raise StackError(
+                    f"{service.label} exited during startup with code "
+                    f"{exit_code}"
+                )
+        except BaseException as exc:
+            cleaned = await self._cleanup_spawned_process(process)
+            if not cleaned:
+                self._record_pending_cleanup(service, process.pid)
+                raise StackCleanupError(
+                    f"could not stop the failed {service.label} startup "
+                    f"process group (pid {process.pid})"
+                ) from exc
+            self._clear_pending_cleanup(service)
+            self._clear_service_records(service)
+            raise
+        return status
+
+    @staticmethod
+    def _process_poll(process: object) -> int | None:
+        poll = getattr(process, "poll", None)
+        return poll() if callable(poll) else None
+
+    @staticmethod
+    def _clear_service_records(service: Service) -> None:
+        for path in (_pid_path(service), _identity_path(service)):
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+    @staticmethod
+    def _clear_pending_cleanup(service: Service) -> None:
+        path = _pending_cleanup_path(service)
+        _PENDING_CLEANUPS.pop(path, None)
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+    @classmethod
+    def _record_pending_cleanup(cls, service: Service, pid: int) -> None:
+        path = _pending_cleanup_path(service)
+        _PENDING_CLEANUPS[path] = int(pid)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps({"pid": int(pid)}) + "\n",
+                encoding="utf-8",
             )
-            + "\n",
-            encoding="utf-8",
-        )
-        await asyncio.sleep(0.05)
-        return await self.status(service_id)
+        except OSError as exc:
+            raise StackCleanupError(
+                f"could not stop the failed {service.label} startup process "
+                f"group (pid {pid}) and could not record it before a retry: "
+                f"{exc}"
+            ) from exc
+
+    @classmethod
+    def _assert_no_unstopped_startup(cls, service: Service) -> None:
+        path = _pending_cleanup_path(service)
+        pids: list[int] = []
+        pending_pid = _PENDING_CLEANUPS.get(path)
+        if pending_pid is not None:
+            pids.append(pending_pid)
+        if path.exists():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                pid = payload.get("pid") if isinstance(payload, dict) else None
+            except (OSError, json.JSONDecodeError):
+                pid = None
+            if not isinstance(pid, int) or pid <= 0:
+                if not pids:
+                    raise StackCleanupError(
+                        f"cannot start {service.label}: the failed startup cleanup "
+                        "could not be verified. Confirm the old process group is gone "
+                        f"before removing {path}."
+                    )
+            elif pid not in pids:
+                pids.append(pid)
+        if not pids:
+            return
+        for pid in pids:
+            if not cls._group_gone(pid):
+                raise StackCleanupError(
+                    f"cannot start {service.label}: the process group from a "
+                    f"failed startup (pid {pid}) could not be stopped. Stop it "
+                    "manually before retrying."
+                )
+        cls._clear_pending_cleanup(service)
+        cls._clear_service_records(service)
+
+    @staticmethod
+    def _group_gone(pid: int) -> bool:
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return False
+
+    @staticmethod
+    def _signal_spawned_group(pid: int, sig: int) -> None:
+        # Spawned commands lead their own session (start_new_session=True).
+        # Signal the group so wrapper children cannot survive a failed launch
+        # and collide with a retry as unmanaged duplicates.
+        with contextlib.suppress(OSError):
+            os.killpg(pid, sig)
+
+    @classmethod
+    async def _cleanup_spawned_process(
+        cls,
+        process: subprocess.Popen,
+    ) -> bool:
+        cls._signal_spawned_group(process.pid, signal.SIGTERM)
+        if await cls._wait_spawned_group_exit(process, timeout=2.0):
+            return True
+        cls._signal_spawned_group(process.pid, signal.SIGKILL)
+        return await cls._wait_spawned_group_exit(process, timeout=2.0)
+
+    @classmethod
+    async def _wait_spawned_group_exit(
+        cls,
+        process: subprocess.Popen,
+        *,
+        timeout: float,
+    ) -> bool:
+        deadline = time.monotonic() + timeout
+        while True:
+            if cls._spawned_group_gone(process):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+
+    @classmethod
+    def _spawned_group_gone(cls, process: object) -> bool:
+        if (
+            callable(getattr(process, "poll", None))
+            and cls._process_poll(process) is None
+        ):
+            return False
+        return cls._group_gone(process.pid)
 
     async def start_all(self) -> dict:
         keys = active_service_ids()
