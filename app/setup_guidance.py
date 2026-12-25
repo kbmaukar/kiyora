@@ -71,12 +71,39 @@ def _python_install_hint(
     return f"{base}, then rerun `kiyora setup --plan`."
 
 
+def _macos_managed_python_hint(reason: Mapping[str, Any]) -> str:
+    version = _python_version(reason) or "3.12"
+    return (
+        f"Install native arm64 Python {version} alongside the Python running "
+        f"Kiyora: `brew install python@{version}`, or install uv and run setup "
+        "again."
+    )
+
+
 def remediation_for_reason(reason: Mapping[str, Any]) -> str | None:
     """Return a concrete next step for a blocking setup reason."""
     code = str(reason.get("code") or "")
     detected = reason.get("detected")
     required = reason.get("required")
 
+    managed_mps_python = code in {
+        "mps_python_unverified",
+        "mps_python_version_unsupported",
+    } or (
+        code == "python_unavailable"
+        and isinstance(required, (list, tuple))
+        and len(required) == 2
+        and all(isinstance(item, int) for item in required)
+    )
+    if (
+        platform.system().lower() == "darwin"
+        and code in {
+            "python_unavailable",
+            "mps_python_unverified",
+            "mps_python_version_unsupported",
+        }
+    ) or managed_mps_python:
+        return _macos_managed_python_hint(reason)
     if code == "python_unavailable":
         detected_value = str(detected or "").replace("\\", "/")
         executable = detected_value.rsplit("/", 1)[-1] or None
