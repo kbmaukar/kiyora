@@ -79,6 +79,116 @@ def test_recipe_prompt_is_a_field_and_stays_out_of_recipe_list_labels():
     assert '"Prompt"' not in tile
 
 
+def test_recipes_capture_reference_pointers_and_use_available_pane_space():
+    js = (ROOT / "static/app.js").read_text()
+    css = (ROOT / "static/app.css").read_text()
+
+    tile_start = js.index("function buildRecipeTile(recipe)")
+    tile_end = js.index("function renderRecipes()", tile_start)
+    tile = js[tile_start:tile_end]
+    assert "refs.length ? `ref: ${refs.length}` : null" in tile
+    assert "Expected references:" not in tile
+
+    payload_start = js.index("function currentRecipePayload(extra = {})")
+    payload_end = js.index("function saveCurrentRecipe()", payload_start)
+    payload = js[payload_start:payload_end]
+    assert 'prompt: $("#prompt").value.trim()' in payload
+    assert "upload_id: upload.id" in payload
+
+    apply_start = js.index("async function applyRecipe(")
+    apply_end = js.index("function currentRecipePayload", apply_start)
+    apply = js[apply_start:apply_end]
+    assert "resolveRecipeUploads(state.expectedRefs, previousUploads)" in apply
+    assert apply.count("if (applyToken !== state.recipeApplyToken) return null;") == 2
+    assert "missingRecipeRefLabels()" in apply
+    assert "/api/uploads/" in js[js.index("async function resolveRecipeUploads") : apply_start]
+    assert "invalidateRecipeApply();" in js[
+        js.index("function deselectRecipe(recipe)") : js.index("function recipeRefLabel")
+    ]
+    uploads = js[js.index("async function uploadFiles"):js.index("function profileAcceptsReference")]
+    assert "invalidateRecipeApply();" in uploads
+    assert "if (uploadToken !== state.recipeApplyToken) return;" in uploads
+    assert "placeReferenceUpload(upload, target);" in uploads
+    preview = js[js.index("function renderPreview()"):js.index("async function uploadFiles")]
+    assert "state.referenceReplaceTarget = upload;" in preview
+
+    assert ".create .pane.r:has(#create-panel-recipes:not([hidden]))" in css
+    assert "align-self: start;" in css[
+        css.index(".create .pane.r:has(#create-panel-recipes:not([hidden]))") :
+    ][:120]
+    menu = css[css.index(".recipe-menu-pop {"):]
+    assert "position: fixed;" in menu[: menu.index("}")]
+    assert "max-height: calc(100vh - 16px);" in menu[: menu.index("}")]
+    assert "placeRecipeMenu(summary, pop)" in js
+    assert 'window.addEventListener("resize", closeRecipeMenus)' in js
+    assert "max-height: calc(100vh - 44px - 37px);" in css
+
+
+def test_recipe_apply_race_and_partial_references_fixture():
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/recipe-apply-fixture.js")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert "Recipe apply fixture: PASS" in result.stdout
+
+
+def test_reference_slot_replacement_and_stale_upload_fixture():
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/reference-slot-fixture.js")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert "Reference slot replacement fixture: PASS" in result.stdout
+
+
+def test_profile_reload_discards_pending_upload_fixture():
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/profile-reload-upload-fixture.js")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert "Profile reload upload fixture: PASS" in result.stdout
+    js = (ROOT / "static/app.js").read_text()
+    load = js[js.index("async function loadProfiles()"):js.index("function renderProfileHint")]
+    assert load.count("invalidateRecipeApply();") == 2
+
+
+def test_engine_cards_use_the_radio_without_duplicate_select_buttons():
+    js = (ROOT / "static/app.js").read_text()
+    render = js[js.index("function renderEngines()"):js.index("async function loadEngines()")]
+    assert 'radio.type = "radio"' in render
+    assert 'radio.addEventListener("change", () => selectEngine(engineId))' in render
+    assert "engine-select-" not in render
+    assert "useButton" not in render
+    assert 'info.active ? "Active" :' not in render
+
+
+def test_header_command_bar_resizes_without_overlapping_right_controls():
+    css = (ROOT / "static/app.css").read_text()
+    topbar = css[css.index("\n.topbar {") :]
+    topbar = topbar[: topbar.index("}")]
+    assert (
+        "grid-template-columns: minmax(max-content, 1fr) minmax(0, 440px) minmax(max-content, 1fr);"
+        in topbar
+    )
+    tablet = css[css.index("@media (max-width: 1060px)"):]
+    assert "grid-template-columns: max-content minmax(0, 1fr) max-content;" in tablet[:1500]
+    cmd = css[css.index("\n.cmd {") :]
+    cmd = cmd[: cmd.index("}")]
+    assert "width: 100%;" in cmd
+    assert "min-width: 0;" in cmd
+
+
 def test_status_bar_spans_create_below_the_panes():
     html = (ROOT / "templates/index.html").read_text()
     css = (ROOT / "static/app.css").read_text()
@@ -254,8 +364,14 @@ def test_result_navigation_keys_walk_toward_latest_and_past():
     assert 'class="stagecol result" aria-label="Result" tabindex="0"' in html
     assert '$("#btn-result-prev").addEventListener("click", () => navigateResult(1))' in js
     assert '$("#btn-result-next").addEventListener("click", () => navigateResult(-1))' in js
-    assert '$(".stagecol.result")?.addEventListener("keydown", handleResultKeydown)' in js
+    assert 'resultView?.addEventListener("keydown", handleResultSectionKeydown)' in js
+    assert 'document.addEventListener("keydown", handleResultDocumentKeydown)' in js
     assert "function handleResultKeydown(event)" in js
+    assert "function handleResultSectionKeydown(event)" in js
+    assert "function handleResultDocumentKeydown(event)" in js
+    assert "function resultViewIsActive(target)" in js
+    section = js[js.index("function handleResultSectionKeydown(event)"):js.index("function handleHistoryKeydown")]
+    assert section.count("resultViewIsActive(event.target)") == 2
     assert 'event.key === "ArrowLeft" ? 1 : -1' in js
     start = js.index("async function navigateResult(direction)")
     end = js.index("\nfunction handleResultKeydown", start)

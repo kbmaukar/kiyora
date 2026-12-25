@@ -5,7 +5,9 @@ The full behaviour of the Create view, result viewer, history, compare and metri
 
 **Header**
 
-- **Command bar (⌘K / Ctrl+K)** — search, run a command or ask Kira.
+- **Command bar (⌘K / Ctrl+K)** — search, run a command or ask Kira. It shrinks
+  between the brand and the right-hand controls as the window narrows, so it never
+  overlaps the Create / Studio switch.
 - **Create / Studio** — switches between the prompt workspace and the project
   workspace.
 - **Status pill** — Ready, Starting, Partial, Offline or Error for the active local
@@ -46,8 +48,12 @@ The full behaviour of the Create view, result viewer, history, compare and metri
   overrides, Custom reveals the editable paths.
 - **Recipes** — a compact tray above Prompt for saved configurations
   (prompt included); apply, save, import or manage from the item's icon menu
-  without leaving Create. The prompt appears as an editable field in the recipe
-  form and view, not in the recipe row label.
+  without leaving Create. Recipe rows show `ref: N` when references are saved;
+  the prompt appears as an editable field in the recipe form and view, not in
+  the recipe row label. Applying a recipe restores usable references in saved
+  order and marks missing or unavailable slots **Needs replacement** with their
+  Ref name. Each **Replace** button fills that Ref slot, and delayed uploads are
+  ignored after a recipe change, profile change or profile reload.
 - **Generate** — queues the job. `Ctrl/Cmd+Enter` works too. A reference staged
   while a text-only profile is selected stays visible in the Reference card with
   its remove button so it can be dropped or used after picking a compatible
@@ -58,8 +64,8 @@ The full behaviour of the Create view, result viewer, history, compare and metri
 Live progress, the output, and actions. The header keeps **Download**,
 **Open in folder**, **Delete** and **Re-run** as icons beside the left/right
 result arrows. The left arrow walks toward the latest result and the right
-arrow toward past results; with focus on the Result view, **Left** and **Right**
-arrow keys follow the same order. The arrows walk every saved result, independent
+arrow toward past results; while the Result view is active (clicked or focused),
+**Left** and **Right** arrow keys follow the same order. The arrows walk every saved result, independent
 of the History tab's current page and page size. The output itself has the same zoom controls
 as Compare (− / percentage / +, 25% to 500%): click and drag a zoomed image or
 video to pan, and reset returns to 100% with pan cleared. On a zoomed video the
@@ -128,7 +134,8 @@ History pane, **Up** and **Down** arrows browse to the next newer or older resul
 and move focus with the selected row. **See all** opens a browser gallery of
 every output, with thumbnails and a filter box. Clicking a thumbnail reopens that
 job in the Result pane; extra file chips open inline. Each card has download,
-open-folder, reference, organize and delete actions in its top-right corner.
+open-folder, reference, organize and delete icon actions in a footer at the
+bottom of each card, below its details.
 
 **Compare** — hover any result image and click **Compare**, or use the ⇄ button
 on a history row, to fill slots A and B. The modal switches between an overlay

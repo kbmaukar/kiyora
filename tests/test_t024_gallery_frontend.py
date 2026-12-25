@@ -63,7 +63,7 @@ def test_gallery_reference_uses_reviewed_registration_and_prefill_only():
     assert "preferredEditProfile" not in app
     assert "galleryReferenceProfile" not in app
     assert "maybeAutoProfile" not in app
-    assert "state.uploads = [...base, upload].slice(0, max)" in app
+    assert "placeReferenceUpload(upload)" in app
     consume = app[app.index("function consumeGalleryReference"):app.index(
         "/* ---------- jobs ---------- */"
     )]
@@ -99,6 +99,25 @@ def test_gallery_cards_use_download_and_folder_icons():
     assert "icon-external" not in html
     assert "icons.svg#icon-download" in html
     assert "icons.svg#icon-folder" in html
+
+
+def test_gallery_actions_sit_below_output_details():
+    html = (ROOT / "templates/outputs.html").read_text()
+    js = (ROOT / "static/outputs.js").read_text()
+    css = (ROOT / "static/outputs.css").read_text()
+
+    card = html[html.index('<article class="output-card"') : html.index("</article>")]
+    assert card.index('class="output-body"') < card.index('class="output-actions"')
+    render = js[js.index("  function renderCard(item)"):js.index("  function renderGrid()")]
+    assert render.index("card.appendChild(cardBody);") < render.index("card.appendChild(actions);")
+    actions_css = css[css.index(".output-actions {"):]
+    rule = actions_css[: actions_css.index("}")]
+    assert "position: absolute" not in rule
+    assert "\n  top:" not in rule
+    assert "\n  right:" not in rule
+    assert "\n  z-index:" not in rule
+    assert "margin-top: auto;" in rule
+    assert "padding: 0 12px 12px;" in rule
 
 
 def test_gallery_fixture():

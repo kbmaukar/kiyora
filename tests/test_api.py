@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -46,6 +47,13 @@ def test_app_boots_and_profiles(temp_db_for_api, monkeypatch):
         upload = response.json()
         assert upload["kind"] == "file"
         assert client.get(f"/media/inputs/{upload['id']}").status_code == 200
+        detail = client.get(f"/api/uploads/{upload['id']}")
+        assert detail.status_code == 200
+        assert detail.json()["id"] == upload["id"]
+        assert client.get("/api/uploads/missing").status_code == 404
+        Path(detail.json()["path"]).unlink()
+        assert client.get(f"/api/uploads/{upload['id']}").status_code == 404
+        assert client.get(f"/media/inputs/{upload['id']}").status_code == 404
 
 
 def test_compare_view_is_wired(temp_db_for_api):
@@ -521,6 +529,32 @@ def test_jobs_api_paginates_with_total(temp_db_for_api):
     assert page["limit"] == 2
     assert page["offset"] == 1
     assert len(page["jobs"]) == 2
+    assert page["complete"] is True
+
+
+def test_jobs_api_pages_the_full_history_beyond_one_thousand(temp_db_for_api):
+    from app.main import app
+
+    for index in range(1005):
+        temp_db_for_api.create_job({
+            "id": f"capjob{index:04d}",
+            "profile": "sdxl_fast",
+            "prompt": f"cap {index}",
+            "status": "succeeded",
+        })
+    with TestClient(app) as client:
+        first = client.get("/api/jobs?limit=200&offset=0").json()
+        beyond = client.get("/api/jobs?limit=200&offset=1000").json()
+        filtered = client.get("/api/jobs?status=failed&limit=5").json()
+    assert first["complete"] is True
+    assert first["total"] == 1005
+    assert len(first["jobs"]) == 200
+    assert beyond["total"] == 1005
+    assert [job["id"] for job in beyond["jobs"]] == [
+        f"capjob{index:04d}" for index in range(4, -1, -1)
+    ]
+    assert filtered["total"] == 0
+    assert filtered["jobs"] == []
 
 
 def test_job_neighbors_walk_all_results_beyond_a_history_page(temp_db_for_api):
@@ -899,7 +933,7 @@ def test_recipe_import_uses_the_post_body_schema(temp_db_for_api, tmp_path, monk
         "presets": {"quality": "standard", "aspect": "2:3"},
         "params": {"width": 832, "height": 1216},
         "loras": [{"id": "sdxl-realism", "weight": 0.85}],
-        "references": [{"kind": "image", "name": "pose.png"}],
+        "references": [{"kind": "image", "name": "pose.png", "upload_id": "pose-1"}],
         "lora_mode": "manual",
         "negative": "blurry",
         "prompt_suffix": "soft window light",
@@ -911,6 +945,7 @@ def test_recipe_import_uses_the_post_body_schema(temp_db_for_api, tmp_path, monk
         assert entry["name"] == payload["name"]
         assert entry["prompt"] == payload["prompt"]
         assert entry["loras"] == payload["loras"]
+        assert entry["references"] == payload["references"]
         listed = client.get("/api/recipes").json()["recipes"]
         assert [item["id"] for item in listed] == [entry["id"]]
         invalid = client.post("/api/recipes", json={"name": "No profile"})

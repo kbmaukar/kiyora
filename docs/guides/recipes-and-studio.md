@@ -8,18 +8,31 @@ Saved configurations and the Studio project workflow (draft, lock, produce). The
 **Recipes** are saved configurations: base prompt, profile, preset picks,
 Advanced values, LoRA selection/mode, negative prompt and optional prompt
 suffix. Because the LoRA list is stored, a recipe carries your own adapters
-into a repeatable preset. Reference inputs are saved as an ordered set of kinds
-and original file names, never as upload ids. Applying a recipe restores its
-saved prompt and shows the expected Ref 1…N names, warning if the attached
-files differ so you can replace them or confirm before generating instead of
-silently reusing a stale upload.
+into a repeatable preset. Reference inputs are saved in order with their kind,
+original file name and, when available, an `upload_id` pointer to the existing
+upload; the image bytes are never copied into the recipe. Applying a recipe
+restores every usable pointer upload in its saved slot, reuses a matching
+attached file for a name-only reference when possible, and marks unavailable or
+missing-file slots as **Needs replacement** with the expected Ref name. Replace
+them in place at the chosen Ref slot or remove the recipe; a stale file record
+is never silently reused. A slower recipe apply finishes only while it still
+owns the composer, so a later recipe, an unselect or a manual reference edit is
+not overwritten. A delayed upload that resolves after a recipe change, profile
+change or profile reload is likewise discarded instead of filling a newer slot
+or trimming its references.
 
 Recipes live in the **Recipes** tray above Prompt in the Create panel. Save the
 current configuration or apply a recipe with its check icon; the item's icon
 menu holds **Update from current**, edit its name/description/prompt/suffix,
 duplicate or delete. Recipe rows label each recipe by name and keep the saved
-prompt out of the row text; open **View** or **Edit** to read or change it.
-**Import** accepts one recipe object matching the `POST /api/recipes` body,
+prompt out of the row text; their meta shows `ref: N` when references are saved
+and omits it otherwise. Open **View** or **Edit** to read or change the prompt.
+The actions menu floats above the pane and flips or scrolls near a viewport
+edge, and the Recipes pane fits its cards up to the viewport and shrinks again
+after a recipe is deleted. **Update from current** captures the composer prompt,
+profile, presets, Advanced values, selected LoRAs, negative prompt and staged
+reference pointers. **Import** accepts one recipe object matching the
+`POST /api/recipes` body,
 pasted or loaded from a `.json` file (the files in `samples/` work as-is).
 Applying a recipe selects it; generating then stamps that recipe's name on the
 result, and the result's action becomes **Update recipe** (replacing **Save as
