@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -142,8 +143,51 @@ def test_brand_mark_motion_is_event_driven_and_reduced_motion_safe():
     assert "BRAND_FAIL_MS = 1500" in js
     assert 'sessionStorage.getItem("kiyora_brand_intro")' in js
     assert "setProgress(progress)" in tab_icon
+    assert "glint()" in tab_icon
+    assert "KiyoraTabIcon?.glint()" in js
+    assert "#1e8096" in tab_icon
     assert "#6ee7b7" not in tab_icon
     assert "setBusy" not in js and "setBusy" not in tab_icon
+    for template in ("index.html", "outputs.html", "metrics.html"):
+        html = (ROOT / "templates" / template).read_text()
+        for icon in ("favicon.svg", "favicon-32.png", "icon-512.png", "apple-touch-icon-180.png"):
+            assert f'/static/{icon}?v={{{{ asset_version }}}}' in html, (template, icon)
+
+
+def test_tab_icon_frames_follow_emblem_motion_fixture():
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/tab-icon-fixture.js")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert "tab icon fixture: PASS" in result.stdout
+
+
+def test_asset_version_tracks_icon_content_even_older_than_js(tmp_path, monkeypatch):
+    from app import main
+
+    app_js = tmp_path / "app.js"
+    app_js.write_text("")
+    app_stamp = 2_000_000_000
+    os.utime(app_js, ns=(app_stamp, app_stamp))
+    icons = ("favicon.svg", "favicon-32.png", "icon-512.png", "apple-touch-icon-180.png")
+    for icon in icons:
+        path = tmp_path / icon
+        path.write_bytes(b"before")
+        os.utime(path, ns=(1, 1))
+    monkeypatch.setattr(main.config, "STATIC_DIR", tmp_path)
+    assert main._asset_version().startswith(f"{app_stamp}-")
+    for index, icon in enumerate(icons):
+        before = main._asset_version()
+        path = tmp_path / icon
+        path.write_bytes(f"after-{index}".encode())
+        os.utime(path, ns=(1, 1))
+        after = main._asset_version()
+        assert after != before, icon
+        assert after.startswith(f"{app_stamp}-"), icon
 
 
 def test_kira_mark_is_one_faceted_partial_on_the_mark_ladder():
