@@ -9,6 +9,14 @@ from fastapi.testclient import TestClient
 from app import config, db, studio, studio_transfer
 
 
+@pytest.fixture(autouse=True)
+def _studio_profiles_ready():
+    from app import main
+
+    if not main.registry.profiles:
+        main.registry.reload()
+
+
 class FakeProfile:
     def __init__(self, profile_id: str = "sdxl_edit", max_inputs: int = 2,
                  input_kind: str = "image"):
@@ -1690,6 +1698,138 @@ def test_studio_ui_snapshot_describes_the_open_project(temp_db):
     assert "anchor" not in snapshot
 
 
+def test_studio_ui_snapshot_reports_selected_area_without_points(temp_db):
+    import json
+
+    from app import main
+
+    _file_upload("area-src", "area.png")
+    project = studio.create_project("Area snapshot", "edit")
+    item = studio.add_items(project["id"], [{
+        "kind": "edit",
+        "label": "Scene",
+        "reference_ids": ["area-src"],
+    }])[0]
+    region = {
+        "shape": "lasso",
+        "points": [[0.2, 0.3], [0.7, 0.3], [0.2, 0.8]],
+        "x": 0.2,
+        "y": 0.3,
+        "w": 0.5,
+        "h": 0.5,
+        "source": "upload:area-src",
+    }
+    db.update_project_item(item["id"], params={"region": region})
+    snapshot = main._studio_ui_snapshot({
+        "project_id": project["id"],
+        "item_id": item["id"],
+    })
+    assert snapshot["selected_item"]["area"] == {
+        "shape": "lasso",
+        "w": 0.5,
+        "h": 0.5,
+        "stale": False,
+    }
+    assert "points" not in json.dumps(snapshot)
+
+
+def test_studio_ui_snapshot_area_is_none_without_region(temp_db):
+    from app import main
+
+    project = studio.create_project("Plain snapshot", "comic")
+    item = db.list_project_items(project["id"])[0]
+    snapshot = main._studio_ui_snapshot({
+        "project_id": project["id"],
+        "item_id": item["id"],
+    })
+    assert snapshot["selected_item"]["area"] is None
+
+
+def test_studio_ui_snapshot_flags_stale_area(temp_db):
+    from app import main
+
+    _file_upload("current-src", "current.png")
+    _file_upload("old-src", "old.png")
+    project = studio.create_project("Stale area", "edit")
+    item = studio.add_items(project["id"], [{
+        "kind": "edit",
+        "label": "Scene",
+        "reference_ids": ["current-src"],
+    }])[0]
+    region = {
+        "shape": "rect",
+        "x": 0.1,
+        "y": 0.1,
+        "w": 0.4,
+        "h": 0.4,
+        "source": "upload:old-src",
+    }
+    db.update_project_item(item["id"], params={"region": region})
+    snapshot = main._studio_ui_snapshot({
+        "project_id": project["id"],
+        "item_id": item["id"],
+    })
+    assert snapshot["selected_item"]["area"]["stale"] is True
+
+
+def test_studio_detail_area_source_follows_chosen_take(temp_db):
+    from app import main
+
+    _file_upload("drawn-source", "drawn.png")
+    project = studio.create_project("Area source", "edit")
+    item = studio.add_items(project["id"], [{
+        "kind": "edit",
+        "label": "Scene",
+        "reference_ids": ["drawn-source"],
+    }])[0]
+    region = {
+        "shape": "rect",
+        "x": 0.1,
+        "y": 0.1,
+        "w": 0.4,
+        "h": 0.4,
+        "source": "upload:drawn-source",
+    }
+    db.update_project_item(item["id"], params={"region": region})
+
+    detail = main._studio_detail(project["id"])
+    assert detail["items"][0]["area_source"] == {
+        "key": "upload:drawn-source",
+        "url": "/media/inputs/drawn-source",
+    }
+    snapshot = main._studio_ui_snapshot({
+        "project_id": project["id"],
+        "item_id": item["id"],
+    })
+    assert snapshot["selected_item"]["area"]["stale"] is False
+
+    take_id = "e" * 32
+    db.create_job({
+        "id": take_id,
+        "profile": "sdxl_edit",
+        "prompt": "take",
+        "status": "succeeded",
+        "backend": "local",
+        "project_id": project["id"],
+        "item_id": item["id"],
+        "created_at": db.now_iso(),
+    })
+    db.update_job(take_id, outputs=[f"{take_id}/out.png"])
+    db.update_project_item(item["id"], chosen_job_id=take_id)
+
+    detail = main._studio_detail(project["id"])
+    assert detail["items"][0]["area_source"] == {
+        "key": f"job:{take_id}",
+        "url": f"/media/outputs/{take_id}/out.png",
+    }
+    assert detail["items"][0]["area_source"]["key"] != region["source"]
+    snapshot = main._studio_ui_snapshot({
+        "project_id": project["id"],
+        "item_id": item["id"],
+    })
+    assert snapshot["selected_item"]["area"]["stale"] is True
+
+
 def test_studio_ui_snapshot_falls_back_to_the_latest_project(temp_db):
     from app import main
 
@@ -2400,6 +2540,51 @@ def test_bundle_manifest_version_must_be_a_positive_integer(temp_db_for_api, ver
         studio_transfer.read_bundle("target", buffer.getvalue())
 
 
+def test_normalize_region_accepts_lasso_and_derives_bbox():
+    region = studio.normalize_region({
+        "shape": "lasso", "source": "job:abc", "x": 0.9, "w": 0.9,
+        "points": [[0.1, 0.2], [0.5, 0.2], [0.30004, 0.6]],
+    })
+    assert region == {
+        "shape": "lasso", "points": [[0.1, 0.2], [0.5, 0.2], [0.3, 0.6]],
+        "x": 0.1, "y": 0.2, "w": 0.4, "h": 0.4, "source": "job:abc",
+    }
+
+
+def test_normalize_region_accepts_self_intersecting_lasso():
+    figure8 = [[0.1, 0.1], [0.5, 0.5], [0.1, 0.5], [0.5, 0.1]]
+    assert studio.normalize_region({"shape": "lasso", "points": figure8})["w"] == 0.4
+
+
+@pytest.mark.parametrize("points", [
+    [[0.1, 0.1], [0.2, 0.2]],
+    [[0.1, 0.1], [0.2, 0.2], [1.2, 0.3]],
+    [[0.1, 0.1], [0.2, "a"], [0.3, 0.3]],
+    [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+    [[0.1, 0.1], [0.105, 0.1], [0.1, 0.105]],
+    [[0.5, 0.5]] * 257,
+    "nope",
+])
+def test_normalize_region_rejects_bad_lasso(points):
+    with pytest.raises(studio.StudioError):
+        studio.normalize_region({"shape": "lasso", "points": points})
+
+
+def test_normalize_region_rejects_unknown_shape():
+    with pytest.raises(studio.StudioError, match="rectangle or a free-drawn"):
+        studio.normalize_region({"shape": "circle", "x": 0, "y": 0, "w": 0.5, "h": 0.5})
+
+
+def test_normalize_region_rejects_rounded_straight_stroke():
+    points = [
+        [round((50 + 4 * index) / 600, 4), round((50 + 2 * index) / 600, 4)]
+        for index in range(81)
+    ]
+    assert studio._polygon_area(points) >= studio.LASSO_MIN_AREA
+    with pytest.raises(studio.StudioError, match="enclose an area"):
+        studio.normalize_region({"shape": "lasso", "points": points})
+
+
 def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_api):
     from app import main
 
@@ -2415,6 +2600,15 @@ def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_
         assert saved.status_code == 200
         assert saved.json()["params"]["region"]["w"] == 0.5
 
+        lasso = {
+            "shape": "lasso",
+            "points": [[0.2, 0.3], [0.7, 0.3], [0.2, 0.8]],
+            "source": "job:abc",
+        }
+        saved_lasso = client.post(url, json={"params": {"region": lasso}})
+        assert saved_lasso.status_code == 200
+        assert saved_lasso.json()["params"]["region"]["shape"] == "lasso"
+
         for bad in (
             {"x": 0.8, "y": 0, "w": 0.5, "h": 0.5},
             {"x": 0, "y": 0, "w": 0.001, "h": 0.5},
@@ -2427,7 +2621,7 @@ def test_item_region_is_validated_stored_and_kept_out_of_generation(temp_db_for_
 
     resolved = studio.resolve_generation(
         {"id": "p", "settings": {}, "anchor": {}},
-        {"params": {"region": region}, "prompt": "x", "asset_ids": []},
+        {"params": {"region": lasso}, "prompt": "x", "asset_ids": []},
         FakeProfile(max_inputs=0),
     )
     assert "region" not in resolved["params"]
@@ -2475,6 +2669,181 @@ def test_region_edit_crops_then_composites_only_inside_the_area(tmp_path):
     assert out.getpixel((395, 295)) == (20, 90, 160)
 
 
+RECT_COMPOSITE_SHA256 = "20af8e0336e62523a0ecd02a33cc38eb3e36621783474b0ac5340e64cff59d8e"
+
+
+def test_region_edit_rect_composite_bytes_are_unchanged(tmp_path):
+    import hashlib
+    import io
+
+    from PIL import Image
+
+    from app import region_edit
+
+    source = tmp_path / "src.png"
+    gradient = Image.linear_gradient("L").transpose(Image.Transpose.ROTATE_90).resize((400, 300))
+    Image.merge("RGB", (gradient, gradient, gradient)).save(source)
+    prepared = region_edit.prepare(source, {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5})
+    generated = io.BytesIO()
+    Image.new("RGB", tuple(prepared.plan["crop_size"]), (250, 10, 10)).save(generated, "PNG")
+    out_bytes = region_edit.composite(source, prepared.plan, generated.getvalue())
+    decoded = Image.open(io.BytesIO(out_bytes)).tobytes()
+    assert hashlib.sha256(decoded).hexdigest() == RECT_COMPOSITE_SHA256
+
+
+def _lasso_plan(source_path, region, points):
+    from app import region_edit
+
+    prepared = region_edit.prepare(source_path, region)
+    plan = {
+        **prepared.plan,
+        "region": {**region, "shape": "lasso", "points": points},
+    }
+    return prepared, plan
+
+
+def _solid_png(size, color):
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", tuple(size), color).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _decoded_edit(source_path, plan, generated):
+    import io
+
+    from PIL import Image
+
+    from app import region_edit
+
+    out = region_edit.composite(source_path, plan, generated)
+    return Image.open(io.BytesIO(out)).convert("RGB")
+
+
+def test_region_edit_lasso_composites_only_inside_polygon(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "src.png"
+    Image.new("RGB", (400, 300), (20, 90, 160)).save(source)
+    region = {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}
+    points = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75]]
+    prepared, plan = _lasso_plan(source, region, points)
+    generated = _solid_png(prepared.plan["crop_size"], (250, 10, 10))
+    out = _decoded_edit(source, plan, generated)
+    assert out.size == (400, 300)
+    assert out.getpixel((130, 100)) == (250, 10, 10)
+    assert out.getpixel((280, 200)) == (20, 90, 160)
+    assert out.getpixel((5, 5)) == (20, 90, 160)
+
+
+def test_region_edit_lasso_touching_edge_reaches_border(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "src.png"
+    Image.new("RGB", (400, 300), (20, 90, 160)).save(source)
+    region = {"x": 0, "y": 0.2, "w": 0.5, "h": 0.6}
+    points = [[0, 0.2], [0.5, 0.5], [0, 0.8]]
+    prepared, plan = _lasso_plan(source, region, points)
+    generated = _solid_png(prepared.plan["crop_size"], (250, 10, 10))
+    out = _decoded_edit(source, plan, generated)
+    assert out.getpixel((0, 150)) == (250, 10, 10)
+
+
+def test_region_edit_lasso_self_intersecting_does_not_crash(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "src.png"
+    Image.new("RGB", (400, 300), (20, 90, 160)).save(source)
+    region = {"x": 0.1, "y": 0.1, "w": 0.4, "h": 0.4}
+    points = [[0.1, 0.1], [0.5, 0.5], [0.1, 0.5], [0.5, 0.1]]
+    prepared, plan = _lasso_plan(source, region, points)
+    generated = _solid_png(prepared.plan["crop_size"], (250, 10, 10))
+    out = _decoded_edit(source, plan, generated)
+    assert out.size == (400, 300)
+    assert out.getpixel((120, 60)) == (250, 10, 10)
+    assert out.getpixel((120, 120)) == (250, 10, 10)
+    assert out.getpixel((120, 90)) != (20, 90, 160)
+    assert out.getpixel((60, 90)) == (20, 90, 160)
+    assert out.getpixel((180, 90)) == (20, 90, 160)
+
+
+def test_region_edit_lasso_feather_stays_inside_outline(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "src.png"
+    Image.new("RGB", (200, 200), (20, 90, 160)).save(source)
+    region = {"x": 0.2, "y": 0.2, "w": 0.6, "h": 0.6}
+    pentagon = [
+        [0.3, 0.2], [0.7, 0.2], [0.8, 0.5], [0.5, 0.8], [0.2, 0.5],
+    ]
+    prepared, plan = _lasso_plan(source, region, pentagon)
+    generated = _solid_png(prepared.plan["crop_size"], (250, 10, 10))
+    out = _decoded_edit(source, plan, generated)
+    assert out.getpixel((100, 100)) == (250, 10, 10)
+    for point in ((100, 39), (152, 70), (131, 131), (68, 132), (48, 70)):
+        assert out.getpixel(point) == (20, 90, 160), point
+
+    bar_region = {"x": 0.2, "y": 0.46, "w": 0.6, "h": 0.08}
+    bar = [[0.2, 0.46], [0.8, 0.46], [0.8, 0.54], [0.2, 0.54]]
+    prepared, plan = _lasso_plan(source, bar_region, bar)
+    generated = _solid_png(prepared.plan["crop_size"], (250, 10, 10))
+    out = _decoded_edit(source, plan, generated)
+    assert out.getpixel((100, 100)) == (250, 10, 10)
+    for point in ((100, 91), (100, 109), (39, 100), (161, 100)):
+        assert out.getpixel(point) == (20, 90, 160), point
+
+    border_region = {"x": 0, "y": 0.25, "w": 0.4, "h": 0.5}
+    border_shape = [[0, 0.25], [0.4, 0.25], [0.4, 0.75], [0, 0.75]]
+    prepared, plan = _lasso_plan(source, border_region, border_shape)
+    generated = _solid_png(prepared.plan["crop_size"], (250, 10, 10))
+    out = _decoded_edit(source, plan, generated)
+    assert out.getpixel((0, 100)) == (250, 10, 10)
+
+
+def test_region_edit_lasso_border_vertex_does_not_move_sloping_edges(tmp_path):
+    from PIL import Image
+
+    source = tmp_path / "src.png"
+    Image.new("RGB", (160, 200), (20, 90, 160)).save(source)
+    generated = _solid_png((160, 200), (250, 10, 10))
+    plan = {
+        "source_size": [160, 200],
+        "box": [0, 0, 160, 200],
+        "inner": [0, 50, 100, 150],
+        "crop_size": [160, 200],
+        "region": {
+            "shape": "lasso",
+            "points": [[0, 0.5], [0.625, 0.25], [0.625, 0.75]],
+            "x": 0,
+            "y": 0.25,
+            "w": 0.625,
+            "h": 0.5,
+        },
+    }
+    out = _decoded_edit(source, plan, generated)
+    assert out.getpixel((10, 90)) == (20, 90, 160)
+    assert out.getpixel((80, 100)) == (250, 10, 10)
+
+    border_plan = {
+        **plan,
+        "inner": [0, 40, 60, 160],
+        "region": {
+            "shape": "lasso",
+            "points": [[0, 0.2], [0.375, 0.2], [0.375, 0.8], [0, 0.8]],
+            "x": 0,
+            "y": 0.2,
+            "w": 0.375,
+            "h": 0.6,
+        },
+    }
+    out = _decoded_edit(source, border_plan, generated)
+    for y in range(50, 151):
+        assert out.getpixel((0, y)) == (250, 10, 10), y
+
+
 def test_studio_job_with_area_sends_crop_and_full_image_and_needs_an_edit_profile(
     temp_db_for_api, monkeypatch,
 ):
@@ -2510,6 +2879,104 @@ def test_studio_job_with_area_sends_crop_and_full_image_and_needs_an_edit_profil
 
         text_only = client.post(f"{base}/items/{item['id']}/generate", json={"profile": "sdxl_fast"})
         assert text_only.status_code == 400
+
+
+def test_studio_job_with_lasso_area_keeps_points_in_plan(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _real_png_upload("lasso-src")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Lasso", "template": "edit",
+        }).json()
+        base = f"/api/studio/projects/{project['id']}"
+        item = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["lasso-src"], "prompt": "make the sky violet",
+            "profile": "flux3_edit",
+        }).json()["items"][0]
+        points = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75]]
+        region = {
+            "shape": "lasso",
+            "points": points,
+            "source": "upload:lasso-src",
+        }
+        saved = client.post(f"{base}/items/{item['id']}", json={"params": {"region": region}})
+        assert saved.status_code == 200, saved.text
+
+        made = client.post(f"{base}/items/{item['id']}/generate", json={})
+        assert made.status_code == 200, made.text
+        job = db.get_job(made.json()["id"])
+        assert job["params"]["region_edit"]["region"]["points"] == points
+        assert job["params"]["region_edit"]["inner"] == [100, 75, 300, 225]
+        assert "region" not in job["params"]
+
+
+def test_studio_job_with_stale_lasso_source_is_rejected(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _real_png_upload("lasso-stale")
+    with TestClient(main.app) as client:
+        project = client.post("/api/studio/projects", json={
+            "name": "Stale lasso", "template": "edit",
+        }).json()
+        base = f"/api/studio/projects/{project['id']}"
+        item = client.post(f"{base}/batch-edit", json={
+            "upload_ids": ["lasso-stale"], "prompt": "make the sky violet",
+            "profile": "flux3_edit",
+        }).json()["items"][0]
+        region = {
+            "shape": "lasso",
+            "points": [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75]],
+            "source": "upload:missing",
+        }
+        saved = client.post(f"{base}/items/{item['id']}", json={"params": {"region": region}})
+        assert saved.status_code == 200, saved.text
+
+        made = client.post(f"{base}/items/{item['id']}/generate", json={})
+        assert made.status_code == 400
+        assert "select it again" in made.text
+
+
+def test_studio_job_with_deleted_area_source_is_rejected(temp_db_for_api, monkeypatch):
+    from app import main
+
+    original_get = main.registry.get
+    monkeypatch.setattr(
+        main.registry, "get",
+        lambda profile_id, check_models=True: original_get(profile_id, check_models=False),
+    )
+    _real_png_upload("kept-src")
+    _real_png_upload("deleted-src")
+    project = studio.create_project("Deleted source", "edit")
+    item = studio.add_items(project["id"], [{
+        "kind": "edit",
+        "label": "Scene",
+        "prompt": "make the sky violet",
+        "profile": "flux3_edit",
+        "reference_ids": ["kept-src"],
+    }])[0]
+    region = {"x": 0.1, "y": 0.1, "w": 0.4, "h": 0.3, "source": "upload:deleted-src"}
+    db.update_project_item(item["id"], params={"region": region})
+    with db.connect() as conn:
+        conn.execute("DELETE FROM uploads WHERE id = ?", ("deleted-src",))
+
+    with TestClient(main.app) as client:
+        made = client.post(
+            f"/api/studio/projects/{project['id']}/items/{item['id']}/generate",
+            json={},
+        )
+        assert made.status_code == 400
+        assert "select it again" in made.text
 
 
 @pytest.mark.asyncio
@@ -2559,6 +3026,69 @@ async def test_save_outputs_pastes_area_edit_back_into_the_source(temp_db_for_ap
         assert out.size == (400, 300)
         assert out.getpixel((200, 150)) == (250, 10, 10)
         assert out.getpixel((2, 2)) == (20, 90, 160)
+
+
+@pytest.mark.asyncio
+async def test_save_outputs_area_edit_returns_source_dimensions(temp_db_for_api):
+    import io
+
+    from PIL import Image
+
+    import app.main as main
+    from app import region_edit
+    from app.jobs import JobManager
+
+    record = _real_png_upload("dims-src", size=(64, 48))
+    region = {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}
+    base_plan = region_edit.prepare(record["path"], region).plan
+    plans = {
+        "rect-dims": {**base_plan},
+        "lasso-dims": {
+            **base_plan,
+            "region": {
+                **region,
+                "shape": "lasso",
+                "points": [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75]],
+            },
+        },
+    }
+    worker = JobManager(main.registry, main.backends, main.lora_registry)
+
+    class Client:
+        def __init__(self, payload):
+            self.payload = payload
+
+        async def view(self, filename, subfolder="", type_="output"):
+            return self.payload
+
+    class Backend:
+        id = "local"
+        is_local = True
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def client(self):
+            return Client(self.payload)
+
+    for suffix, plan in plans.items():
+        job_id = f"area-{suffix}"
+        db.create_job({
+            "id": job_id, "profile": "flux3_edit", "prompt": "x", "status": "running",
+            "policy_rating": "public", "policy_origin": "core", "backend": "local",
+            "mode": "local", "params": {"region_edit": {**plan, "source_upload_id": record["id"]}},
+        })
+        generated = io.BytesIO()
+        Image.new("RGB", tuple(plan["crop_size"]), (250, 10, 10)).save(generated, "PNG")
+        payload = generated.getvalue()
+        worker._owned_outputs[job_id] = set()
+        entry = {"outputs": {"9": {"images": [
+            {"filename": "gen.jpg", "subfolder": "", "type": "output"}
+        ]}}}
+        outputs = await worker._save_outputs(job_id, entry, Backend(payload))
+        assert outputs[0].endswith(".png")
+        with Image.open(config.OUTPUT_DIR / outputs[0]) as out:
+            assert out.size == (64, 48)
 
 
 def test_studio_recipe_apply_copies_look_profile_and_generation_stamp(

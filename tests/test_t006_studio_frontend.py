@@ -142,6 +142,51 @@ def test_studio_recipe_params_and_profile_choice_fixture():
     assert "Studio recipe params and profile choice fixture: PASS" in result.stdout
 
 
+def test_studio_region_lasso_fixture():
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/studio-region-lasso-fixture.js")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert "Studio area lasso fixture: PASS" in result.stdout
+
+
+def test_studio_region_modal_has_mode_toggle():
+    html = (ROOT / "templates/index.html").read_text()
+    js = (ROOT / "static/studio-region.js").read_text()
+
+    assert 'id="btn-region-mode-rect"' in html
+    assert 'id="btn-region-mode-lasso"' in html
+    assert 'id="region-lasso"' in html
+    assert 'id="region-hint"' in html
+    assert '<kbd class="kbd">Esc</kbd>' in html
+    assert '"Drag a box. ← → ↑ ↓ move, Alt + arrows resize."' in js
+    assert (
+        '"Drag to trace the area to change. Pointer only; use Rectangle for keyboard."'
+        in js
+    )
+    assert "hint.textContent = regionHint(mode);" in js
+
+
+def test_studio_region_area_threshold_matches_server():
+    js = (ROOT / "static/studio-region.js").read_text()
+    py = (ROOT / "app/studio.py").read_text()
+    assert "const LASSO_MIN_AREA = 0.0001;" in js
+    assert "LASSO_MIN_AREA = 0.0001" in py
+    assert "const LASSO_COLLINEAR_TOLERANCE = 0.0002;" in js
+    assert "LASSO_COLLINEAR_TOLERANCE = 0.0002" in py
+
+
+def test_studio_region_preview_uses_shared_mark():
+    js = (ROOT / "static/studio.js").read_text()
+
+    assert "StudioRegion.mark(region, stale)" in js
+    assert 'mark.className = "region-mark"' not in js
+
+
 def test_studio_collect_params_preserves_recipe_look_keys():
     js = (ROOT / "static/studio.js").read_text()
 

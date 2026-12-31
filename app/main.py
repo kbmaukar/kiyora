@@ -3687,6 +3687,79 @@ async def _diagnostics(stack_state: dict) -> dict:
     }
 
 
+def _studio_region_source(region: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve the image an area was drawn on, or None when it is gone.
+
+    Upload sources return the stored upload; job sources return the job and
+    its resolved output path. Registration is left to the caller so read-only
+    snapshots do not copy files.
+    """
+    kind, _, ident = str(region.get("source") or "").partition(":")
+    if kind == "upload":
+        upload = db.get_upload(ident)
+        if upload and _upload_allowed(upload) and upload.get("kind") == "image":
+            return {"kind": "upload", "id": ident, "upload": upload, "path": upload["path"]}
+        return None
+    if kind == "job":
+        job = db.get_job(ident)
+        if not job or not _job_allowed(job) or not job.get("outputs"):
+            return None
+        path = _registered_output_path(str(job["outputs"][0] or ""))
+        if path is None or media.classify(None, path.name) != "image":
+            return None
+        return {"kind": "job", "id": ident, "job": job, "path": str(path)}
+    return None
+
+
+def _studio_area_source(project: dict, item: dict) -> dict[str, str] | None:
+    """The key and preview URL for the image an item's area is drawn on."""
+    succeeded = [
+        job
+        for job in item.get("jobs") or []
+        if job.get("status") == "succeeded"
+        and (job.get("outputs") or [])
+        and job["outputs"][0].get("kind") == "image"
+    ]
+    chosen = next(
+        (job for job in succeeded if job["id"] == item.get("chosen_job_id")),
+        None,
+    )
+    if chosen:
+        return {"key": f"job:{chosen['id']}", "url": chosen["outputs"][0]["url"]}
+    if item.get("kind") == "edit" and (item.get("reference_ids") or []):
+        upload_id = item["reference_ids"][0]
+        return {"key": f"upload:{upload_id}", "url": f"/media/inputs/{upload_id}"}
+    anchor = project.get("anchor") or {}
+    if anchor.get("upload_id") and (anchor.get("media") or "image") == "image":
+        upload_id = anchor["upload_id"]
+        return {"key": f"upload:{upload_id}", "url": f"/media/inputs/{upload_id}"}
+    if succeeded:
+        return {"key": f"job:{succeeded[0]['id']}", "url": succeeded[0]["outputs"][0]["url"]}
+    return None
+
+
+def _studio_area_snapshot(project: dict, item: dict) -> dict[str, Any] | None:
+    region = (item.get("params") or {}).get("region")
+    if not isinstance(region, dict) or not region:
+        return None
+    source = str(region.get("source") or "")
+    current = _studio_area_source(project, item)
+    stale = _studio_region_source(region) is None or (
+        current is not None and source != current["key"]
+    )
+    try:
+        width = float(region.get("w") or 0.0)
+        height = float(region.get("h") or 0.0)
+    except (TypeError, ValueError):
+        width = height = 0.0
+    return {
+        "shape": "lasso" if region.get("shape") == "lasso" else "rect",
+        "w": width,
+        "h": height,
+        "stale": stale,
+    }
+
+
 def _studio_ui_snapshot(ui: dict | None) -> dict | None:
     """The open Studio project, so Kira can answer without reading the page."""
     browser = ui or {}
@@ -3767,6 +3840,7 @@ def _studio_ui_snapshot(ui: dict | None) -> dict | None:
             "continuation": anchor.get("continuation"),
         }
     if selected:
+        selected_view = _studio_item_view(selected)
         snapshot["selected_item"] = {
             "id": selected["id"],
             "label": selected.get("label") or "",
@@ -3777,6 +3851,7 @@ def _studio_ui_snapshot(ui: dict | None) -> dict | None:
                 for asset in db.list_project_assets(project["id"])
                 if asset["id"] in (selected.get("asset_ids") or [])
             ],
+            "area": _studio_area_snapshot(project, selected_view),
         }
     return snapshot
 
@@ -6958,7 +7033,11 @@ def _studio_item_view(item: dict) -> dict:
 
 def _studio_detail(project_id: str) -> dict:
     project = _require_studio_project(project_id)
-    items = [_studio_item_view(item) for item in db.list_project_items(project_id)]
+    items = []
+    for item in db.list_project_items(project_id):
+        view = _studio_item_view(item)
+        view["area_source"] = _studio_area_source(project, view)
+        items.append(view)
     template = studio.get_template(project.get("template") or studio.DEFAULT_TEMPLATE) or {}
     active = db.count_active_project_jobs(project_id)
     clips = 0
@@ -7067,21 +7146,13 @@ async def _studio_region_inputs(
             "An area can only be applied with an image-edit profile "
             "(for example Flux 3 Klein (Ref)). Pick one, or clear the area.",
         )
-    kind, _, ident = str(region.get("source") or "").partition(":")
-    if kind == "job":
-        job = db.get_job(ident)
-        if not job or not _job_allowed(job) or not job.get("outputs"):
-            raise HTTPException(400, "The image this area was drawn on is gone; select it again")
-        path = _registered_output_path(str(job["outputs"][0] or ""))
-        if path is None or media.classify(None, path.name) != "image":
-            raise HTTPException(400, "The image this area was drawn on is missing; select it again")
-        full = _register_output_as_upload(ident, path)
-    elif kind == "upload":
-        full = db.get_upload(ident)
-        if not full or not _upload_allowed(full) or full.get("kind") != "image":
-            raise HTTPException(400, "The image this area was drawn on is gone; select it again")
+    source = _studio_region_source(region)
+    if source is None:
+        raise HTTPException(400, "The image this area was drawn on is gone; select it again")
+    if source["kind"] == "job":
+        full = _register_output_as_upload(source["id"], Path(source["path"]))
     else:
-        raise HTTPException(400, "Select the area again so it is tied to an image")
+        full = source["upload"]
     try:
         prepared = await asyncio.to_thread(region_edit.prepare, full["path"], region)
     except region_edit.RegionEditError as exc:
@@ -7102,10 +7173,13 @@ async def _studio_region_inputs(
             "This image is a crop of a larger picture. Keep lighting, style, "
             "perspective and the crop's edges consistent."
         )
+    plan_region = {key: region[key] for key in ("x", "y", "w", "h")}
+    if region.get("shape") == "lasso":
+        plan_region["points"] = region["points"]
     plan = {
         "source_upload_id": full["id"],
         **prepared.plan,
-        "region": {key: region[key] for key in ("x", "y", "w", "h")},
+        "region": plan_region,
     }
     return ordered, f"{prompt}\n\n{hint}".strip(), plan
 
