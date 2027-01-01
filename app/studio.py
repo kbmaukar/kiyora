@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import config, db, overlays, prompt_style, rating_policy
+from . import color_palette, config, db, overlays, prompt_style, rating_policy
 
 MAX_ITEMS = 200
 
@@ -53,6 +53,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "prompt_suffix": "",
     "batch_paused": False,
     "description": "",
+    "palette": None,
     "pins": [],
 }
 
@@ -190,6 +191,15 @@ def _settings(template: dict[str, Any], overrides: dict[str, Any] | None) -> dic
                     merged[key] = value
                 else:
                     merged[key] = value
+    if "palette" in merged:
+        try:
+            palette = color_palette.normalize(merged["palette"])
+        except color_palette.PaletteError as exc:
+            raise StudioError(str(exc)) from exc
+        if palette is None:
+            merged.pop("palette", None)
+        else:
+            merged["palette"] = palette
     kind = str(template.get("kind") or "image")
     if kind in {"image", "video"} and not (overrides or {}).get("output_media"):
         merged["output_media"] = kind
@@ -280,6 +290,7 @@ def add_items(project_id: str, specs: list[dict[str, Any]]) -> list[dict[str, An
         params = spec.get("params") or {}
         if not isinstance(params, dict):
             raise StudioError("params must be an object")
+        params = clean_item_params(params)
         created.append(db.create_project_item({
             "id": uuid.uuid4().hex,
             "project_id": project_id,
@@ -374,11 +385,13 @@ def set_batch_paused(project_id: str, paused: bool) -> dict[str, Any]:
 
 
 def recipe_look_params(item: dict[str, Any], recipe: dict[str, Any]) -> dict[str, Any]:
-    """Copy a recipe's look into item params, keeping the item's area selection."""
+    """Copy a recipe's look into item params, keeping the item's area and palette."""
+    existing = item.get("params") if isinstance(item.get("params"), dict) else {}
     params = dict(recipe.get("params") or {})
     for key in (
         "presets", "loras", "lora_mode", "negative", "prompt_suffix",
-        "style", "style_negative", "region", "region_edit",
+        "style", "style_negative", "region", "region_edit", "palette",
+        "palette_grade",
     ):
         params.pop(key, None)
     params["presets"] = {
@@ -394,9 +407,11 @@ def recipe_look_params(item: dict[str, Any], recipe: dict[str, Any]) -> dict[str
     params["negative"] = str(recipe.get("negative") or "")
     params["style"] = str(recipe.get("style") or "")
     params["style_negative"] = str(recipe.get("style_negative") or "")
-    region = (item.get("params") or {}).get("region")
+    region = existing.get("region")
     if region:
         params["region"] = region
+    if "palette" in existing:
+        params["palette"] = existing["palette"]
     return clean_item_params(params)
 
 
@@ -596,6 +611,15 @@ def clean_item_params(params: dict[str, Any]) -> dict[str, Any]:
             del cleaned["region"]
         else:
             cleaned["region"] = normalize_region(cleaned["region"])
+    if "palette" in cleaned:
+        try:
+            palette = color_palette.normalize_override(cleaned["palette"])
+        except color_palette.PaletteError as exc:
+            raise StudioError(str(exc)) from exc
+        if palette is None:
+            cleaned.pop("palette", None)
+        else:
+            cleaned["palette"] = palette
     return cleaned
 
 
@@ -612,6 +636,31 @@ def resolve_generation(
     explicit_seed = item_params.get("seed") if "seed" in item_params else None
     # The marked area is applied by the caller (crop, edit, composite), not by a workflow param.
     item_params.pop("region", None)
+
+    has_item_palette = "palette" in item_params
+    raw_item_palette = item_params.pop("palette", None)
+    raw_project_palette = settings.get("palette")
+    try:
+        project_palette = (
+            color_palette.normalize(raw_project_palette)
+            if raw_project_palette not in (None, {})
+            else None
+        )
+    except color_palette.PaletteError as exc:
+        raise StudioError(str(exc)) from exc
+    if has_item_palette:
+        try:
+            override = color_palette.normalize_override(raw_item_palette)
+        except color_palette.PaletteError as exc:
+            raise StudioError(str(exc)) from exc
+        if override is False:
+            palette = None
+        elif override is None:
+            palette = project_palette
+        else:
+            palette = override
+    else:
+        palette = project_palette
 
     presets = item_params.pop("presets", None)
     if not isinstance(presets, dict):
@@ -652,9 +701,11 @@ def resolve_generation(
     if not isinstance(anchor_params, dict):
         anchor_params = {}
     anchor_params = _portable_anchor_params(anchor_params, profile)
+    anchor_params.pop("palette", None)
     settings_params = settings.get("params")
     if not isinstance(settings_params, dict):
         settings_params = {}
+    settings_params = {key: value for key, value in settings_params.items() if key != "palette"}
     params = dict(anchor_params)
     params.update(settings_params)
     params.update(item_params)
@@ -743,6 +794,7 @@ def resolve_generation(
         "lora_mode": lora_mode,
         "reference_ids": refs,
         "seed_mode": seed_mode,
+        "palette": palette,
     }
 
 

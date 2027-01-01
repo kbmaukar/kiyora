@@ -2,6 +2,10 @@
 const STUDIO = {
   projects: [],
   recipes: [],
+  palettes: [],
+  palettesLoaded: null,
+  paletteProjectSaves: new Map(),
+  settingsRevisions: new Map(),
   labelEdit: null,
   templates: [],
   project: null,
@@ -47,6 +51,7 @@ const STUDIO_ACTION_ICONS = {
 };
 
 const STUDIO_RAIL_STORAGE = "kiyora_studio_rail";
+const paletteItemSaveTimers = new Map();
 
 function studioRailState() {
   if (!STUDIO.rail) {
@@ -231,6 +236,22 @@ async function loadStudioRecipes() {
     console.warn("studio recipes failed", error);
     STUDIO.recipes = [];
   }
+}
+
+async function loadStudioPalettes() {
+  if (!STUDIO.palettesLoaded) {
+    STUDIO.palettesLoaded = api("/api/studio/palettes")
+      .then((data) => {
+        STUDIO.palettes = data.presets || [];
+        return STUDIO.palettes;
+      })
+      .catch((error) => {
+        console.warn("studio palettes failed", error);
+        STUDIO.palettes = [];
+        return STUDIO.palettes;
+      });
+  }
+  return STUDIO.palettesLoaded;
 }
 
 function renderStudioProjectTemplates(media = null) {
@@ -466,6 +487,7 @@ async function openStudioView(projectId = null) {
     loadStudioTemplates(),
     loadStudioProjects(),
     loadStudioRecipes(),
+    loadStudioPalettes(),
   ]);
   const target = projectId || STUDIO.projects[0]?.id || null;
   if (requestedItem) STUDIO.selectedItemId = requestedItem;
@@ -521,12 +543,32 @@ async function openStudioProject(projectId) {
 async function refreshStudioProject({ quiet = false } = {}) {
   if (!STUDIO.project || STUDIO.loading) return;
   const projectId = STUDIO.project.id;
+  const startedRevision = studioSettingsRevision(projectId);
   let filed = false;
   STUDIO.loading = true;
   try {
     const project = await api("/api/studio/projects/" + encodeURIComponent(projectId));
     if (STUDIO.project?.id !== projectId) return;
+    const localSettings = STUDIO.project.settings || {};
+    const localPalette = Object.prototype.hasOwnProperty.call(localSettings, "palette")
+      ? localSettings.palette
+      : null;
+    const localHasDescription = Object.prototype.hasOwnProperty.call(
+      localSettings,
+      "description",
+    );
+    const localDescription = localSettings.description;
+    const pendingSave = Boolean(STUDIO.paletteProjectSaves?.has(projectId));
+    const newerSettings = studioSettingsRevision(projectId) !== startedRevision;
     STUDIO.project = project;
+    if (pendingSave || newerSettings) {
+      reconcileStudioProjectSetting(projectId, "palette", localPalette);
+      reconcileStudioProjectSetting(
+        projectId,
+        "description",
+        localHasDescription ? localDescription : null,
+      );
+    }
     if (!(project.items || []).some(
       (item) => item.id === STUDIO.selectedItemId,
     )) {
@@ -1006,13 +1048,8 @@ function renderStudioBrief() {
   list.innerHTML = "";
   const pins = project.pins || [];
   const summary = $("#studio-brief-summary");
-  if (summary) {
-    const text = (project.settings?.description || "").trim();
-    summary.textContent = [
-      text ? text.slice(0, 80) + (text.length > 80 ? "…" : "") : "No description",
-      `${pins.length} pinned`,
-    ].join(" · ");
-  }
+  if (summary) summary.textContent = studioBriefSummaryText(project);
+  renderStudioBriefPalette(project);
   if (!pins.length) {
     const empty = document.createElement("p");
     empty.className = "tiny muted";
@@ -1051,18 +1088,190 @@ function renderStudioBrief() {
   }
 }
 
-async function saveStudioDescription() {
-  if (!STUDIO.project) return;
-  const value = $("#studio-project-description")?.value.trim() || "";
-  const settings = { ...(STUDIO.project.settings || {}), description: value };
-  try {
-    await api("/api/studio/projects/" + encodeURIComponent(STUDIO.project.id), {
-      method: "PATCH",
-      json: { settings },
+function studioBriefSummaryText(project = STUDIO.project) {
+  if (!project) return "";
+  const text = (project.settings?.description || "").trim();
+  const pins = project.pins || [];
+  const palette = window.KiyoraColorPalette?.summary(project.settings?.palette) || "None";
+  return [
+    text ? text.slice(0, 80) + (text.length > 80 ? "…" : "") : "No description",
+    `${pins.length} pinned`,
+    `Palette: ${palette}`,
+  ].join(" · ");
+}
+
+function renderStudioBriefPalette(project) {
+  const host = $("#studio-palette");
+  if (!host || !project) return;
+  const active = document.activeElement;
+  if (
+    host.dataset.paletteProject === project.id
+    && active
+    && host.contains(active)
+  ) {
+    return;
+  }
+  host.dataset.paletteProject = project.id;
+  const paletteApi = window.KiyoraColorPalette;
+  if (!paletteApi) return;
+  paletteApi.render(host, {
+    value: project.settings?.palette || null,
+    presets: STUDIO.palettes || [],
+    scope: "project",
+    inherited: null,
+    onChange: (palette) => saveStudioProjectPalette(palette),
+  });
+}
+
+function studioSettingsRevision(projectId) {
+  if (!STUDIO.settingsRevisions) STUDIO.settingsRevisions = new Map();
+  return STUDIO.settingsRevisions.get(projectId) || 0;
+}
+
+function bumpStudioSettingsRevision(projectId) {
+  if (!STUDIO.settingsRevisions) STUDIO.settingsRevisions = new Map();
+  const next = (STUDIO.settingsRevisions.get(projectId) || 0) + 1;
+  STUDIO.settingsRevisions.set(projectId, next);
+  return next;
+}
+
+function reconcileStudioProjectSetting(projectId, key, value) {
+  if (STUDIO.project?.id !== projectId) return;
+  const settings = { ...(STUDIO.project.settings || {}) };
+  if (value === null || value === undefined) delete settings[key];
+  else settings[key] = value;
+  STUDIO.project.settings = settings;
+  const summary = $("#studio-brief-summary");
+  if (summary) summary.textContent = studioBriefSummaryText(STUDIO.project);
+}
+
+function studioProjectSettingsSave(projectId) {
+  if (!STUDIO.paletteProjectSaves) STUDIO.paletteProjectSaves = new Map();
+  let entry = STUDIO.paletteProjectSaves.get(projectId);
+  if (entry) return entry;
+  const project = STUDIO.project?.id === projectId ? STUDIO.project : null;
+  const initial = { ...(project?.settings || {}) };
+  entry = {
+    projectId,
+    timer: null,
+    dirty: false,
+    revision: 0,
+    promise: null,
+    error: null,
+    palette: initial.palette || null,
+    settings: initial,
+  };
+  entry.flush = () => {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (!entry.promise) {
+      entry.promise = (async () => {
+        while (entry.dirty) {
+          if (entry.timer) {
+            clearTimeout(entry.timer);
+            entry.timer = null;
+          }
+          const revision = entry.revision;
+          const palette = entry.palette;
+          const base = STUDIO.project?.id === entry.projectId
+            ? (STUDIO.project.settings || {})
+            : (entry.settings || {});
+          const settings = { ...base };
+          if (palette) settings.palette = palette;
+          else delete settings.palette;
+          const hasDescription = Object.prototype.hasOwnProperty.call(
+            settings,
+            "description",
+          );
+          const description = settings.description;
+          entry.settings = settings;
+          entry.dirty = false;
+          try {
+            await api(
+              "/api/studio/projects/" + encodeURIComponent(entry.projectId),
+              { method: "PATCH", json: { settings } },
+            );
+            entry.error = null;
+            bumpStudioSettingsRevision(entry.projectId);
+          } catch (error) {
+            entry.error = error;
+            entry.dirty = true;
+            throw error;
+          }
+          if (entry.revision === revision) {
+            reconcileStudioProjectSetting(entry.projectId, "palette", palette || null);
+            reconcileStudioProjectSetting(
+              entry.projectId,
+              "description",
+              hasDescription ? description : null,
+            );
+          } else {
+            entry.dirty = true;
+          }
+        }
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        if (STUDIO.paletteProjectSaves?.get(entry.projectId) === entry) {
+          STUDIO.paletteProjectSaves.delete(entry.projectId);
+        }
+      })().finally(() => {
+        entry.promise = null;
+      });
+    }
+    return entry.promise;
+  };
+  STUDIO.paletteProjectSaves.set(projectId, entry);
+  return entry;
+}
+
+function saveStudioProjectPalette(palette) {
+  const project = STUDIO.project;
+  if (!project) return;
+  const projectId = project.id;
+  const entry = studioProjectSettingsSave(projectId);
+  const settings = { ...(project.settings || {}) };
+  if (palette) settings.palette = palette;
+  else delete settings.palette;
+  project.settings = settings;
+  entry.palette = palette || null;
+  entry.settings = settings;
+  entry.revision += 1;
+  entry.dirty = true;
+  entry.error = null;
+  bumpStudioSettingsRevision(projectId);
+  const summary = $("#studio-brief-summary");
+  if (summary) summary.textContent = studioBriefSummaryText(project);
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    entry.timer = null;
+    entry.flush().catch((error) => {
+      toast(error.message, "error");
     });
-    STUDIO.project.settings = settings;
+  }, 400);
+}
+
+async function saveStudioDescription() {
+  const project = STUDIO.project;
+  if (!project) return;
+  const projectId = project.id;
+  const value = $("#studio-project-description")?.value.trim() || "";
+  const entry = studioProjectSettingsSave(projectId);
+  const settings = { ...(project.settings || {}), description: value };
+  project.settings = settings;
+  entry.settings = settings;
+  entry.palette = settings.palette || null;
+  entry.revision += 1;
+  entry.dirty = true;
+  entry.error = null;
+  bumpStudioSettingsRevision(projectId);
+  try {
+    await entry.flush();
   } catch (error) {
-    toast(error.message, "error");
+    if (STUDIO.project?.id === projectId) toast(error.message, "error");
   }
 }
 
@@ -1565,6 +1774,137 @@ async function applyStudioRecipe(item, recipeId) {
   }
 }
 
+async function saveStudioItemPalette(item, override) {
+  if (!STUDIO.project) return;
+  const projectId = STUDIO.project.id;
+  const params = { ...(item.params || {}) };
+  if (override === undefined) delete params.palette;
+  else params.palette = override;
+  const key = String(item.id || "");
+  const timer = paletteItemSaveTimers.get(key);
+  if (timer) clearTimeout(timer);
+  paletteItemSaveTimers.delete(key);
+  try {
+    await api(
+      "/api/studio/projects/" + encodeURIComponent(projectId) +
+      "/items/" + encodeURIComponent(item.id),
+      { method: "POST", json: { params } },
+    );
+    item.params = params;
+    await refreshStudioProject({ quiet: true });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function scheduleStudioItemPaletteSave(item, palette) {
+  if (!STUDIO.project) return;
+  const projectId = STUDIO.project.id;
+  const key = String(item.id || "");
+  const existing = paletteItemSaveTimers.get(key);
+  if (existing) clearTimeout(existing);
+  paletteItemSaveTimers.set(key, setTimeout(async () => {
+    paletteItemSaveTimers.delete(key);
+    const params = { ...(item.params || {}), palette };
+    try {
+      await api(
+        "/api/studio/projects/" + encodeURIComponent(projectId) +
+        "/items/" + encodeURIComponent(item.id),
+        { method: "POST", json: { params } },
+      );
+      item.params = params;
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }, 400));
+}
+
+function renderStudioPalette(item) {
+  const paletteApi = window.KiyoraColorPalette;
+  const projectPalette = STUDIO.project?.settings?.palette || null;
+  const params = item.params || {};
+  const hasOverride = Object.prototype.hasOwnProperty.call(params, "palette");
+  const raw = hasOverride ? params.palette : undefined;
+  const mode = raw === false
+    ? "off"
+    : (raw && typeof raw === "object" ? "custom" : "inherit");
+  const box = document.createElement("details");
+  box.className = "studio-params studio-palette-item";
+  box.id = "studio-item-palette";
+  box.open = mode !== "inherit";
+  const summary = document.createElement("summary");
+  const projectLabel = paletteApi ? paletteApi.summary(projectPalette) : "None";
+  const sceneLabel = mode === "off"
+    ? "None"
+    : mode === "custom"
+      ? (paletteApi ? paletteApi.summary(raw) : "Custom")
+      : `Project · ${projectLabel}`;
+  summary.textContent = `Color palette · ${sceneLabel}`;
+  box.appendChild(summary);
+
+  const field = document.createElement("label");
+  field.className = "field";
+  const label = document.createElement("span");
+  label.textContent = "This scene";
+  const select = document.createElement("select");
+  select.id = "studio-item-palette-mode";
+  for (const [value, text] of [
+    ["inherit", `Project (${projectLabel})`],
+    ["off", "None"],
+    ["custom", "Custom"],
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    select.appendChild(option);
+  }
+  select.value = mode;
+  select.addEventListener("change", () => {
+    if (select.value === "inherit") {
+      box.open = false;
+      saveStudioItemPalette(item, undefined);
+      return;
+    }
+    if (select.value === "off") {
+      box.open = true;
+      saveStudioItemPalette(item, false);
+      return;
+    }
+    box.open = true;
+    const seed = raw && typeof raw === "object"
+      ? raw
+      : projectPalette && typeof projectPalette === "object"
+        ? { ...projectPalette, preset: "custom" }
+        : {
+          preset: "custom",
+          include: ["#F4F6F8"],
+          avoid: [],
+          strength: 35,
+          apply: "both",
+        };
+    saveStudioItemPalette(item, seed);
+  });
+  field.append(label, select);
+  box.appendChild(field);
+
+  if (mode === "custom" && paletteApi) {
+    const editor = document.createElement("div");
+    editor.className = "palette-editor-host";
+    box.appendChild(editor);
+    paletteApi.render(editor, {
+      value: raw,
+      presets: STUDIO.palettes || [],
+      scope: "item",
+      inherited: projectPalette,
+      onChange: (palette) => {
+        item.params = { ...(item.params || {}), palette };
+        scheduleStudioItemPaletteSave(item, palette);
+      },
+    });
+  }
+  return box;
+}
+
 function renderStudioInspector({ preserveEditor = false } = {}) {
   const headBox = $("#studio-inspector-head");
   const body = $("#studio-inspector-body");
@@ -1723,7 +2063,13 @@ function renderStudioInspector({ preserveEditor = false } = {}) {
     if (castBox) castSlot.appendChild(castBox);
   }
   const recipeBox = renderStudioRecipe(item);
-  body.append(recipeBox, paramsBox, refsBox, renderStudioRegion(item, selectedProfile));
+  body.append(
+    recipeBox,
+    renderStudioPalette(item),
+    paramsBox,
+    refsBox,
+    renderStudioRegion(item, selectedProfile),
+  );
   if (candidates.length) body.appendChild(actions);
   body.appendChild(takes);
 }
@@ -2087,8 +2433,8 @@ function collectStudioParams(item, profile) {
   if (profile) {
     const allowed = new Set((profile.fields || []).map((field) => field.key));
     const preserved = new Set([
-      "seed", "region", "negative", "prompt_suffix", "style", "style_negative",
-      "loras", "lora_mode",
+      "seed", "region", "palette", "negative", "prompt_suffix", "style",
+      "style_negative", "loras", "lora_mode",
     ]);
     for (const key of Object.keys(base)) {
       if (!preserved.has(key) && !allowed.has(key)) delete base[key];
@@ -2458,6 +2804,45 @@ function renderStudioTake(job, item) {
   prompt.className = "tiny muted studio-take-prompt";
   prompt.textContent = (job.prompt || "").slice(0, 140);
   info.append(status, prompt);
+
+  const gradedOutput = (job.outputs || [])[0];
+  const originalOutput = (job.original_outputs || [])[0];
+  if (gradedOutput && originalOutput && job.status === "succeeded") {
+    const toggle = document.createElement("div");
+    toggle.className = "seg studio-take-grade";
+    const gradedButton = document.createElement("button");
+    gradedButton.type = "button";
+    gradedButton.textContent = "Graded";
+    const originalButton = document.createElement("button");
+    originalButton.type = "button";
+    originalButton.textContent = "Original";
+    const showGrade = (graded) => {
+      const output = graded ? gradedOutput : originalOutput;
+      const src = withToken(output.url);
+      if (clip) {
+        thumb.src = src;
+        if (typeof thumb.load === "function") thumb.load();
+      } else {
+        thumb.src = src;
+      }
+      gradedButton.classList.toggle("on", graded);
+      gradedButton.setAttribute("aria-pressed", String(graded));
+      originalButton.classList.toggle("on", !graded);
+      originalButton.setAttribute("aria-pressed", String(!graded));
+    };
+    gradedButton.addEventListener("click", () => showGrade(true));
+    originalButton.addEventListener("click", () => showGrade(false));
+    toggle.append(gradedButton, originalButton);
+    info.appendChild(toggle);
+    showGrade(true);
+  }
+  if (job.palette_grade_error) {
+    const skipped = document.createElement("span");
+    skipped.className = "chip warn studio-take-grade-error";
+    skipped.textContent = "Grade skipped";
+    skipped.title = String(job.palette_grade_error);
+    info.appendChild(skipped);
+  }
 
   const actions = document.createElement("div");
   actions.className = "studio-take-actions";
@@ -2852,6 +3237,8 @@ async function draftStudioTakes() {
   STUDIO.draftRequests.add(projectId);
   syncStudioDraftButton();
   try {
+    const pendingPalette = STUDIO.paletteProjectSaves?.get(projectId);
+    if (pendingPalette) await pendingPalette.flush();
     const result = await api(
       "/api/studio/projects/" + encodeURIComponent(projectId) + "/draft",
       {
@@ -2939,6 +3326,8 @@ function studioProfile(profileId) {
 }
 
 async function generateStudioItem(item) {
+  if (!STUDIO.project) return;
+  const projectId = STUDIO.project.id;
   const prompt = $("#studio-item-prompt")?.value ?? item.prompt;
   const label = $("#studio-item-label")?.value ?? item.label;
   const profile = $("#studio-item-profile")?.value || null;
@@ -2947,25 +3336,30 @@ async function generateStudioItem(item) {
   const references = collectStudioReferences();
   const assets = collectStudioCast();
   try {
+    const pendingPalette = STUDIO.paletteProjectSaves?.get(projectId);
+    if (pendingPalette) await pendingPalette.flush();
+    if (STUDIO.project?.id !== projectId) return;
     const body = { prompt, label, params };
     if (chosenProfile) body.profile = chosenProfile;
     if (references) body.reference_ids = references;
     if (assets) body.asset_ids = assets;
     await api(
-      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/api/studio/projects/" + encodeURIComponent(projectId) +
       "/items/" + encodeURIComponent(item.id),
       { method: "POST", json: body },
     );
+    if (STUDIO.project?.id !== projectId) return;
     await api(
-      "/api/studio/projects/" + encodeURIComponent(STUDIO.project.id) +
+      "/api/studio/projects/" + encodeURIComponent(projectId) +
       "/items/" + encodeURIComponent(item.id) + "/generate",
       { method: "POST", json: chosenProfile ? { profile: chosenProfile } : {} },
     );
+    if (STUDIO.project?.id !== projectId) return;
     delete STUDIO.itemProfiles[item.id];
     toast("Queued", "ok");
     await refreshStudioProject();
   } catch (error) {
-    toast(error.message, "error");
+    if (STUDIO.project?.id === projectId) toast(error.message, "error");
   }
 }
 
@@ -3059,6 +3453,8 @@ async function batchStudioItems(generate) {
   syncStudioBatchControls();
   button.textContent = generate ? "Queuing…" : "Adding…";
   try {
+    const pendingPalette = STUDIO.paletteProjectSaves?.get(projectId);
+    if (pendingPalette) await pendingPalette.flush();
     const result = await api(
       "/api/studio/projects/" + encodeURIComponent(projectId) + "/batch",
       {
@@ -3328,6 +3724,8 @@ async function toggleStudioBatchPause() {
   STUDIO.batchRequests.set(project.id, { token: Symbol("studio-pause") });
   renderStudioEditPanel();
   try {
+    const pendingPalette = STUDIO.paletteProjectSaves?.get(project.id);
+    if (pendingPalette) await pendingPalette.flush();
     const updated = await api(
       "/api/studio/projects/" + encodeURIComponent(project.id) + "/batch-pause",
       { method: "POST", json: { paused } },
@@ -3395,6 +3793,8 @@ async function submitStudioBatchEdit(generate) {
   STUDIO.batchRequests.set(projectId, { token: Symbol("studio-edit") });
   renderStudioEditPanel();
   try {
+    const pendingPalette = STUDIO.paletteProjectSaves?.get(projectId);
+    if (pendingPalette) await pendingPalette.flush();
     const result = await api(
       "/api/studio/projects/" + encodeURIComponent(projectId) + "/batch-edit",
       {
@@ -3444,6 +3844,8 @@ async function runStudioPending() {
   STUDIO.batchRequests.set(project.id, { token: Symbol("studio-run") });
   renderStudioEditPanel();
   try {
+    const pendingPalette = STUDIO.paletteProjectSaves?.get(project.id);
+    if (pendingPalette) await pendingPalette.flush();
     const resume = STUDIO.resume.get(project.id);
     const body = resume ? { ...resume.options, item_ids: resume.ids } : {};
     if (!resume && studioIsEdit(project)) {
@@ -3552,8 +3954,9 @@ async function loadStudioTransferSource(projectId) {
     const assets = detail.assets || [];
     const pins = detail.pins || [];
     const settings = detail.settings || {};
-    const hasLook = ["negative", "prompt_suffix", "lora_mode"].some((key) => settings[key])
-      || (settings.loras || []).length > 0;
+    const hasLook = ["negative", "prompt_suffix", "lora_mode", "palette"].some(
+      (key) => settings[key],
+    ) || (settings.loras || []).length > 0;
     if (!assets.length && !pins.length && !hasLook) {
       const empty = document.createElement("p");
       empty.className = "tiny muted";
@@ -3571,7 +3974,7 @@ async function loadStudioTransferSource(projectId) {
     }
     if (hasLook) {
       pick.appendChild(studioTransferRow(
-        "look", "Look", "negative, suffix, LoRAs, presets", false,
+        "look", "Look", "negative, suffix, palette, LoRAs, presets", false,
       ));
     }
     $("#btn-studio-transfer-import").disabled = false;
