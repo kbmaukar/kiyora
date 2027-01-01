@@ -1443,6 +1443,25 @@ function renderStudioRecipe(item) {
     : "Recipe";
   box.appendChild(summary);
 
+  const params = item.params || {};
+  const style = typeof params.style === "string" ? params.style.trim() : "";
+  const styleNegative =
+    typeof params.style_negative === "string" ? params.style_negative.trim() : "";
+  let look = null;
+  if (style || styleNegative) {
+    look = document.createElement("dl");
+    look.className = "recipe-view-grid studio-recipe-look";
+    for (const [labelText, value] of [["Style", style], ["Style negative", styleNegative]]) {
+      if (!value) continue;
+      const term = document.createElement("dt");
+      term.textContent = labelText;
+      const detail = document.createElement("dd");
+      detail.textContent = value.length > 80 ? value.slice(0, 80) + "…" : value;
+      detail.title = value;
+      look.append(term, detail);
+    }
+  }
+
   const target = studioTargetMedia(STUDIO.project);
   const recipes = (STUDIO.recipes || []).filter((recipe) => {
     const profile = state.profiles.find((entry) => entry.id === recipe.profile);
@@ -1458,6 +1477,7 @@ function renderStudioRecipe(item) {
     empty.className = "tiny muted";
     empty.textContent = "No recipes yet. Save one from Create → Recipes first.";
     box.appendChild(empty);
+    if (look) box.appendChild(look);
     return box;
   }
 
@@ -1498,8 +1518,10 @@ function renderStudioRecipe(item) {
   const note = document.createElement("p");
   note.className = "tiny muted";
   note.textContent =
-    "Copies the recipe's prompt, profile, presets, parameters, LoRAs, negative and suffix to this scene. References stay Studio-managed.";
-  box.append(field, row, note);
+    "Copies the recipe's prompt, profile, presets, parameters, LoRAs and negative to this scene. The Style is added to the scene prompt when generating. References stay Studio-managed.";
+  box.append(field, row);
+  if (look) box.appendChild(look);
+  box.appendChild(note);
   return box;
 }
 
@@ -1911,7 +1933,8 @@ function collectStudioParams(item, profile) {
   if (profile) {
     const allowed = new Set((profile.fields || []).map((field) => field.key));
     const preserved = new Set([
-      "seed", "region", "negative", "prompt_suffix", "loras", "lora_mode",
+      "seed", "region", "negative", "prompt_suffix", "style", "style_negative",
+      "loras", "lora_mode",
     ]);
     for (const key of Object.keys(base)) {
       if (!preserved.has(key) && !allowed.has(key)) delete base[key];

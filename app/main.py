@@ -68,6 +68,7 @@ from . import (
     overlay_plugins,
     paid,
     postprocess,
+    prompt_style,
     rating_policy,
     recipes,
     region_edit,
@@ -2249,19 +2250,31 @@ def _make_job(data: JobCreate) -> dict:
             raise WorkflowError("Parent job not found")
     input_id = inputs[0] if inputs else None
 
+    prompt = prompt_style.compose_prompt(data.prompt, data.style)
+    negative = prompt_style.merge_negative(data.negative, data.style_negative)
+    if len(prompt) > 8000:
+        raise WorkflowError("Prompt with style is too long (max 8000 characters).")
+    if (
+        data.style.strip()
+        and prompt_style.is_blank(prompt)
+        and not profile.prompt_optional
+    ):
+        raise WorkflowError(
+            "The style has no text of its own. Add a prompt or edit the style."
+        )
     for manual_lora in data.loras:
         lora_id = str(manual_lora.get("id") or "").strip()
         if lora_id and lora_registry.get(lora_id) is None:
             raise WorkflowError(f"LoRA is unavailable under the active policy: {lora_id}")
     selected = loras.resolve(
-        lora_registry, profile.id, data.lora_mode, data.prompt, data.loras
+        lora_registry, profile.id, data.lora_mode, prompt, data.loras
     )
-    prompt = data.prompt
     injected: list[str] = []
     if selected:
         prompt, injected = lora_engine.inject_triggers(prompt, selected)
     params, chosen_presets = preset_engine.resolve(profile, data.params or {}, data.presets)
     params = profile.normalize_params_for_engine(params, engine_id)
+    params.pop("style", None)
     if editor_normalized is not None:
         params["editor"] = {
             "contract": editor_normalized["contract"],
@@ -2278,8 +2291,13 @@ def _make_job(data: JobCreate) -> dict:
         params["presets"] = chosen_presets
     if injected:
         params["trigger_injected"] = injected
+    style_parts = prompt_style.style_record(
+        data.prompt, data.negative, data.style, data.style_negative
+    )
+    if style_parts is not None:
+        params["style"] = style_parts
     with engine_context(engine_id):
-        validate_request(profile, prompt, data.negative, params, inputs)
+        validate_request(profile, prompt, negative, params, inputs)
     callback_url = (data.callback_url or "").strip() or None
     if callback_url:
         try:
@@ -2341,7 +2359,7 @@ def _make_job(data: JobCreate) -> dict:
         "engine": engine_id,
         "mode": mode,
         "prompt": prompt.strip(),
-        "negative": data.negative,
+        "negative": negative,
         "params": params,
         "input_id": input_id,
         "inputs": inputs,
@@ -3853,6 +3871,10 @@ def _studio_ui_snapshot(ui: dict | None) -> dict | None:
             ],
             "area": _studio_area_snapshot(project, selected_view),
         }
+        selected_params = selected.get("params") or {}
+        style = selected_params.get("style") if isinstance(selected_params, dict) else ""
+        if isinstance(style, str) and style.strip():
+            snapshot["selected_item"]["style"] = style[:300]
     return snapshot
 
 
@@ -3896,6 +3918,19 @@ def _assistant_browser_state(ui: dict | None) -> dict:
                     str(key): str(value)[:200]
                     for key, value in advanced.items()
                 }
+
+    recipe_id = str(source.get("recipe_id") or "").strip()
+    if recipe_id:
+        recipe = next(
+            (item for item in _allowed_recipes() if item.get("id") == recipe_id),
+            None,
+        )
+        if recipe is not None:
+            state["recipe"] = {
+                "id": recipe.get("id"),
+                "name": recipe.get("name"),
+                "style": str(recipe.get("style") or "")[:300],
+            }
 
     project_id = str(source.get("project_id") or "").strip()
     project = db.get_project(project_id) if project_id else None
@@ -4028,7 +4063,8 @@ async def _live_ui_state(ui: dict | None, admin: bool) -> dict:
                 "presets": item.get("presets") or {},
                 "loras": [lora.get("id") for lora in item.get("loras") or []],
                 "negative": (item.get("negative") or "")[:200],
-                "prompt_suffix": (item.get("prompt_suffix") or "")[:200],
+                "style": (item.get("style") or "")[:200],
+                "style_negative": (item.get("style_negative") or "")[:200],
             }
             for item in _allowed_recipes()[:20]
         ],
@@ -5221,7 +5257,14 @@ async def delete_job(job_id: str, keep_files: bool = False):
 async def retry_job(job_id: str, payload: dict | None = None):
     job = _require_job(job_id)
     revision = str((payload or {}).get("revision") or "").strip()
-    prompt = job["prompt"]
+    style_parts = prompt_style.job_style(job)
+    prompt, negative = prompt_style.user_parts(job)
+    if style_parts is not None:
+        style = style_parts["text"]
+        style_negative = style_parts["negative"]
+    else:
+        style = ""
+        style_negative = ""
     if revision:
         if len(revision) > 2000:
             raise HTTPException(400, "Revision is too long (max 2000 characters).")
@@ -5239,7 +5282,9 @@ async def retry_job(job_id: str, payload: dict | None = None):
         contract=contract,
         profile=job["profile"],
         prompt=prompt,
-        negative=job.get("negative", ""),
+        style=style,
+        style_negative=style_negative,
+        negative=negative,
         params=job.get("params", {}),
         input_id=job.get("input_id"),
         inputs=list(job.get("inputs") or []),
@@ -7248,7 +7293,8 @@ async def _studio_job(
         if len(revision) > 2000:
             raise HTTPException(400, "Revision is too long (max 2000 characters).")
         prompt = f"{prompt}\n\nAdditional direction: {revision}" if prompt else revision
-    if not prompt.strip() and not profile.prompt_optional:
+    composed_prompt = prompt_style.compose_prompt(prompt, resolved["style"])
+    if prompt_style.is_blank(composed_prompt) and not profile.prompt_optional:
         raise HTTPException(400, "Give this item a prompt or lock a direction first")
     if len(prompt) > 8000:
         raise HTTPException(400, "Prompt is too long (max 8000 characters).")
@@ -7268,6 +7314,8 @@ async def _studio_job(
     job = await _make_runtime_job(JobCreate(
         profile=profile.id,
         prompt=prompt,
+        style=resolved["style"],
+        style_negative=resolved["style_negative"],
         negative=resolved["negative"],
         params=params,
         presets=resolved["presets"],

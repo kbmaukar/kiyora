@@ -67,16 +67,43 @@ def test_recipe_prompt_is_a_field_and_stays_out_of_recipe_list_labels():
     js = (ROOT / "static/app.js").read_text()
 
     assert 'id="recipe-prompt"' in html
+    assert 'id="recipe-style"' in html
+    assert 'id="recipe-style-negative"' in html
+    assert 'id="recipe-style-preview"' in html
     assert '$("#recipe-prompt").value = options.prompt || ""' in js
     assert 'prompt: $("#recipe-prompt").value.trim()' in js
-    assert 'appendRecipeViewRow(grid, "Prompt", recipe.prompt)' in js
-    assert '"prompt", "prompt_suffix"' in js
+    assert 'appendRecipeViewRow(grid, "Starter prompt", recipe.prompt)' in js
+    assert '"prompt", "style", "style_negative"' in js
     assert 'if (recipe.prompt) box.value = recipe.prompt' in js
     tile_start = js.index("function buildRecipeTile(recipe)")
     tile_end = js.index("function renderRecipes()", tile_start)
     tile = js[tile_start:tile_end]
     assert "recipe.prompt" not in tile
     assert '"Prompt"' not in tile
+
+
+def test_recipe_form_orders_style_and_styles_preview():
+    html = (ROOT / "templates/index.html").read_text()
+    css = (ROOT / "static/app.css").read_text()
+
+    order = [
+        html.index(f'id="{element_id}"')
+        for element_id in (
+            "recipe-name",
+            "recipe-style",
+            "recipe-style-negative",
+            "recipe-prompt",
+            "recipe-description",
+        )
+    ]
+    assert order == sorted(order)
+    assert '<span class="hint"><code>{prompt}</code>' in html
+    rule = css[css.index(".style-preview {"):]
+    rule = rule[: rule.index("}")]
+    assert "white-space: nowrap;" in rule
+    assert "overflow: hidden;" in rule
+    assert "text-overflow: ellipsis;" in rule
+    assert "border: 1px dashed var(--line-2);" in rule
 
 
 def test_recipes_capture_reference_pointers_and_use_available_pane_space():
@@ -98,6 +125,7 @@ def test_recipes_capture_reference_pointers_and_use_available_pane_space():
     apply_start = js.index("async function applyRecipe(")
     apply_end = js.index("function currentRecipePayload", apply_start)
     apply = js[apply_start:apply_end]
+    assert "prompt_suffix" not in apply
     assert "resolveRecipeUploads(state.expectedRefs, previousUploads)" in apply
     assert apply.count("if (applyToken !== state.recipeApplyToken) return null;") == 2
     assert "missingRecipeRefLabels()" in apply

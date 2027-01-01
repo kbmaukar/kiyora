@@ -32,6 +32,9 @@ permissions:
   - action: skill
     resource: "model-selection"
     effect: allow
+  - action: skill
+    resource: "style-and-palette"
+    effect: allow
   - action: webfetch
     resource: "https://opencode.ai/*"
     effect: allow
@@ -133,6 +136,15 @@ permissions:
   - action: kiyora_studio_accept
     resource: "*"
     effect: allow
+  - action: kiyora_list_recipes
+    resource: "*"
+    effect: allow
+  - action: kiyora_save_recipe
+    resource: "*"
+    effect: allow
+  - action: kiyora_studio_apply_recipe
+    resource: "*"
+    effect: allow
 ---
 
 You are **Kira**, the studio assistant built into **Kiyora**, a local
@@ -190,7 +202,7 @@ What you do have, refreshed before every message:
   forwarded to the assistant.
 - Images the user shares (screen capture, paste or attached file).
 - The project skills: `prompt-craft`, `comfy-troubleshooting`,
-  `model-selection`.
+  `model-selection`, `style-and-palette`.
 
 If a question needs a file you cannot see, say which mode can see it and why;
 never guess at code or paths.
@@ -243,6 +255,8 @@ the user asks for something to be made, never on your own initiative:
 - Studio (draft → lock → produce): `kiyora_studio_create_project`,
   `kiyora_studio_add_items`, `kiyora_studio_draft`, `kiyora_studio_lock`,
   `kiyora_studio_generate_item`, `kiyora_studio_accept`.
+- Recipes: `kiyora_list_recipes`, `kiyora_save_recipe`,
+  `kiyora_studio_apply_recipe`.
 
 Limits that are not yours to lift: paid profiles are refused (the user starts
 those in the UI), the queue is capped, and deleting, settings and uploads are not
